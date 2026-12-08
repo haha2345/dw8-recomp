@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# tools/lift/build_lifted.sh
+#
+# Full DW8 .text static lift + parallel Clang compilation into build/lifted/libdw8_lifted.a
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+PYTHON_BIN="${DW8_PYTHON:-/opt/dw8-venv/bin/python}"
+CLANG_BIN="${DW8_CLANG:-clang}"
+PE_PATH="${DW8_PE_PATH:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8/Launch.exe}"
+FUNCS_TXT="$REPO_ROOT/analysis/Launch_funcs.txt"
+CHUNKS_DIR="$REPO_ROOT/generated/chunks"
+BUILD_DIR="$REPO_ROOT/build/lifted"
+OBJ_DIR="$BUILD_DIR/obj"
+ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted.a"
+CHUNK_SIZE="${DW8_CHUNK_SIZE:-500}"
+JOBS="${DW8_JOBS:-$(nproc)}"
+
+if command -v llvm-ar >/dev/null 2>&1; then
+    AR_BIN="llvm-ar"
+else
+    AR_BIN="ar"
+fi
+
+echo "[1/4] Lifting Launch.exe (.text) into chunked C sources..."
+"$PYTHON_BIN" "$SCRIPT_DIR/dw8_lift.py" \
+    --pe "$PE_PATH" \
+    --funcs "$FUNCS_TXT" \
+    --out-dir "$CHUNKS_DIR" \
+    --chunk-size "$CHUNK_SIZE"
+
+echo "[2/4] Verifying RECOMP_TODO count across generated/chunks/..."
+TODO_COUNT="$((grep -c "RECOMP_TODO(" "$CHUNKS_DIR"/dw8_chunk_*.c || true) | awk -F: '{s+=$2} END{print s+0}')"
+echo "      RECOMP_TODO total: $TODO_COUNT"
+
+echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN -O1..."
+rm -rf "$OBJ_DIR"
+mkdir -p "$OBJ_DIR" "$BUILD_DIR"
+
+export CLANG_BIN REPO_ROOT OBJ_DIR
+find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
+    xargs -0 -P "$JOBS" -I {} bash -c '
+        src="$1"
+        base="$(basename "$src" .c)"
+        "$CLANG_BIN" -O1 -std=c11 \
+            -I"$REPO_ROOT/runtime/core" \
+            -Wno-unused-label \
+            -Wno-unused-variable \
+            -Wno-parentheses-equality \
+            -c "$src" -o "$OBJ_DIR/$base.o"
+    ' _ {}
+
+OBJ_COUNT="$(find "$OBJ_DIR" -maxdepth 1 -name '*.o' | wc -l)"
+echo "      Compiled $OBJ_COUNT object files with 0 errors."
+
+echo "[4/4] Archiving into $ARCHIVE_PATH via $AR_BIN..."
+rm -f "$ARCHIVE_PATH"
+find "$OBJ_DIR" -maxdepth 1 -name '*.o' | sort | xargs "$AR_BIN" rcs "$ARCHIVE_PATH"
+
+ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH")"
+echo "[OK] Built $ARCHIVE_PATH ($ARCHIVE_SIZE bytes, $OBJ_COUNT objects, $TODO_COUNT TODOs)"

@@ -1,0 +1,326 @@
+/*
+ * runtime/win32/user32_gdi32_shim.c
+ *
+ * Stage-1 USER32.dll (33 imports) and GDI32.dll (1 import) shims.
+ */
+#include "win32_common.h"
+#include "../core/dispatch.h"
+#include "../core/mem.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define DW8_MAX_WND_CLASSES 32
+#define DW8_MAX_HWNDS       32
+
+typedef struct {
+    int      used;
+    char     class_name[128];
+    uint32_t wndproc;
+    uint32_t style;
+    uint32_t atom;
+} wnd_class_t;
+
+typedef struct {
+    int      used;
+    uint32_t hwnd;
+    uint32_t wndproc;
+    uint32_t style;
+    uint32_t exstyle;
+    uint32_t menu;
+    int32_t  x, y, w, h;
+    char     class_name[128];
+    char     title[256];
+} wnd_obj_t;
+
+static wnd_class_t g_classes[DW8_MAX_WND_CLASSES];
+static wnd_obj_t   g_hwnds[DW8_MAX_HWNDS];
+static uint32_t    g_next_atom = 0xC001u;
+static uint32_t    g_next_hwnd = 0x00200010u;
+static uint32_t    g_next_msg  = 0xC100u;
+static uint32_t    g_cur_cursor = 0x00010001u;
+
+static wnd_obj_t *find_hwnd(uint32_t hwnd) {
+    for (int i = 0; i < DW8_MAX_HWNDS; ++i) {
+        if (g_hwnds[i].used && g_hwnds[i].hwnd == hwnd) return &g_hwnds[i];
+    }
+    return NULL;
+}
+
+static void u32_RegisterClassExW(CPU *c) {
+    uint32_t wcx = DW8_ARG(c, 0);
+    if (!wcx) { DW8_RET_STDCALL(c, 1, 0); return; }
+    uint32_t style    = rd32(wcx + 4);
+    uint32_t wndproc  = rd32(wcx + 8);
+    uint32_t cname_va = rd32(wcx + 40);
+    char cname[128] = "DW8WindowClass";
+    if (cname_va >= 0x10000u) dw8_read_wstr_utf8(cname_va, cname, sizeof(cname));
+
+    for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {
+        if (!g_classes[i].used) {
+            g_classes[i].used = 1;
+            snprintf(g_classes[i].class_name, sizeof(g_classes[i].class_name), "%s", cname);
+            g_classes[i].wndproc = wndproc;
+            g_classes[i].style = style;
+            g_classes[i].atom = g_next_atom++;
+            fprintf(stderr, "[user32] RegisterClassExW(\"%s\", wndproc=0x%08X) -> atom 0x%X\n",
+                    cname, wndproc, g_classes[i].atom);
+            DW8_RET_STDCALL(c, 1, g_classes[i].atom);
+            return;
+        }
+    }
+    DW8_RET_STDCALL(c, 1, g_next_atom++);
+}
+
+static void u32_GetClassInfoExW(CPU *c) {
+    uint32_t cname_va = DW8_ARG(c, 1);
+    uint32_t wcx_va   = DW8_ARG(c, 2);
+    char cname[128] = "";
+    if (cname_va >= 0x10000u) dw8_read_wstr_utf8(cname_va, cname, sizeof(cname));
+    for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {
+        if (g_classes[i].used && strcmp(g_classes[i].class_name, cname) == 0) {
+            if (wcx_va) {
+                wr32(wcx_va + 4, g_classes[i].style);
+                wr32(wcx_va + 8, g_classes[i].wndproc);
+            }
+            DW8_RET_STDCALL(c, 3, 1);
+            return;
+        }
+    }
+    DW8_RET_STDCALL(c, 3, 0);
+}
+
+static void u32_UnregisterClassA(CPU *c) {
+    DW8_RET_STDCALL(c, 2, 1);
+}
+
+static void u32_CreateWindowExW(CPU *c) {
+    uint32_t exstyle  = DW8_ARG(c, 0);
+    uint32_t cls_va   = DW8_ARG(c, 1);
+    uint32_t title_va = DW8_ARG(c, 2);
+    uint32_t style    = DW8_ARG(c, 3);
+    int32_t  x        = (int32_t)DW8_ARG(c, 4);
+    int32_t  y        = (int32_t)DW8_ARG(c, 5);
+    int32_t  w        = (int32_t)DW8_ARG(c, 6);
+    int32_t  h        = (int32_t)DW8_ARG(c, 7);
+    uint32_t menu     = DW8_ARG(c, 9);
+
+    char cname[128] = "", title[256] = "";
+    if (cls_va >= 0x10000u)   dw8_read_wstr_utf8(cls_va, cname, sizeof(cname));
+    if (title_va >= 0x10000u) dw8_read_wstr_utf8(title_va, title, sizeof(title));
+
+    uint32_t wndproc = 0;
+    for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {
+        if (g_classes[i].used && strcmp(g_classes[i].class_name, cname) == 0) {
+            wndproc = g_classes[i].wndproc;
+            break;
+        }
+    }
+
+    uint32_t hwnd = g_next_hwnd;
+    g_next_hwnd += 0x10u;
+    for (int i = 0; i < DW8_MAX_HWNDS; ++i) {
+        if (!g_hwnds[i].used) {
+            g_hwnds[i].used = 1;
+            g_hwnds[i].hwnd = hwnd;
+            g_hwnds[i].wndproc = wndproc;
+            g_hwnds[i].style = style;
+            g_hwnds[i].exstyle = exstyle;
+            g_hwnds[i].menu = menu;
+            g_hwnds[i].x = x; g_hwnds[i].y = y; g_hwnds[i].w = w; g_hwnds[i].h = h;
+            snprintf(g_hwnds[i].class_name, sizeof(g_hwnds[i].class_name), "%s", cname);
+            snprintf(g_hwnds[i].title, sizeof(g_hwnds[i].title), "%s", title);
+            break;
+        }
+    }
+    fprintf(stderr, "[user32] CreateWindowExW(class=\"%s\", title=\"%s\", %dx%d) -> HWND 0x%08X\n",
+            cname, title, w, h, hwnd);
+    DW8_RET_STDCALL(c, 12, hwnd);
+}
+
+static void u32_DestroyWindow(CPU *c) {
+    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    if (w) w->used = 0;
+    DW8_RET_STDCALL(c, 1, 1);
+}
+
+static void u32_ShowWindow(CPU *c) {
+    DW8_RET_STDCALL(c, 2, 1);
+}
+
+static void u32_SetWindowPos(CPU *c) {
+    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    if (w) {
+        w->x = (int32_t)DW8_ARG(c, 2);
+        w->y = (int32_t)DW8_ARG(c, 3);
+        w->w = (int32_t)DW8_ARG(c, 4);
+        w->h = (int32_t)DW8_ARG(c, 5);
+    }
+    DW8_RET_STDCALL(c, 7, 1);
+}
+
+static void u32_SetWindowLongA(CPU *c) {
+    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    int32_t idx = (int32_t)DW8_ARG(c, 1);
+    uint32_t val = DW8_ARG(c, 2);
+    uint32_t prev = 0;
+    if (w) {
+        if (idx == -16) { prev = w->style; w->style = val; }
+        else if (idx == -20) { prev = w->exstyle; w->exstyle = val; }
+        else if (idx == -4) { prev = w->wndproc; w->wndproc = val; }
+    }
+    DW8_RET_STDCALL(c, 3, prev);
+}
+
+static void u32_GetMenu(CPU *c) {
+    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    DW8_RET_STDCALL(c, 1, w ? w->menu : 0u);
+}
+
+static void u32_SetMenu(CPU *c) {
+    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    if (w) w->menu = DW8_ARG(c, 1);
+    DW8_RET_STDCALL(c, 2, 1);
+}
+
+static void u32_FindWindowA(CPU *c) {
+    /* Return NULL so single-instance check proceeds normally */
+    DW8_RET_STDCALL(c, 2, 0);
+}
+
+static void u32_IsIconic(CPU *c)           { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_SetForegroundWindow(CPU *c){ DW8_RET_STDCALL(c, 1, 1); }
+static void u32_GetLastActivePopup(CPU *c) { DW8_RET_STDCALL(c, 1, DW8_ARG(c, 0)); }
+static void u32_ClipCursor(CPU *c)         { DW8_RET_STDCALL(c, 1, 1); }
+static void u32_LoadCursorA(CPU *c)        { DW8_RET_STDCALL(c, 2, 0x00010001u); }
+static void u32_LoadIconA(CPU *c)          { DW8_RET_STDCALL(c, 2, 0x00010002u); }
+static void u32_SetCursor(CPU *c) {
+    uint32_t prev = g_cur_cursor;
+    g_cur_cursor = DW8_ARG(c, 0);
+    DW8_RET_STDCALL(c, 1, prev);
+}
+
+static void u32_GetSystemMetrics(CPU *c) {
+    int32_t idx = (int32_t)DW8_ARG(c, 0);
+    uint32_t val = 0;
+    switch (idx) {
+        case 0:  val = 1280u; break; /* SM_CXSCREEN */
+        case 1:  val = 720u;  break; /* SM_CYSCREEN */
+        case 16: val = 1280u; break; /* SM_CXFULLSCREEN */
+        case 17: val = 720u;  break; /* SM_CYFULLSCREEN */
+        case 78: val = 1280u; break; /* SM_CXVIRTUALSCREEN */
+        case 79: val = 720u;  break; /* SM_CYVIRTUALSCREEN */
+        case 80: val = 1u;    break; /* SM_CMONITORS */
+        default: val = 0u;    break;
+    }
+    DW8_RET_STDCALL(c, 1, val);
+}
+
+static void u32_AdjustWindowRectEx(CPU *c) {
+    (void)DW8_ARG(c, 0);
+    DW8_RET_STDCALL(c, 4, 1);
+}
+
+static void u32_SetRect(CPU *c) {
+    uint32_t rc = DW8_ARG(c, 0);
+    if (rc) {
+        wr32(rc + 0,  DW8_ARG(c, 1));
+        wr32(rc + 4,  DW8_ARG(c, 2));
+        wr32(rc + 8,  DW8_ARG(c, 3));
+        wr32(rc + 12, DW8_ARG(c, 4));
+    }
+    DW8_RET_STDCALL(c, 5, 1);
+}
+
+static void u32_PeekMessageA(CPU *c)       { DW8_RET_STDCALL(c, 5, 0); }
+static void u32_TranslateMessage(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_DispatchMessageA(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_DefWindowProcA(CPU *c)     { DW8_RET_STDCALL(c, 4, 0); }
+static void u32_PostQuitMessage(CPU *c)    { DW8_RET_STDCALL_VOID(c, 1); }
+static void u32_PostThreadMessageA(CPU *c) { DW8_RET_STDCALL(c, 4, 1); }
+static void u32_GetQueueStatus(CPU *c)     { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_RegisterWindowMessageA(CPU *c) { DW8_RET_STDCALL(c, 1, g_next_msg++); }
+
+static void u32_MsgWaitForMultipleObjects(CPU *c) {
+    uint32_t count   = DW8_ARG(c, 0);
+    uint32_t arr_va  = DW8_ARG(c, 1);
+    uint32_t waitall = DW8_ARG(c, 2);
+    uint32_t timeout = DW8_ARG(c, 3);
+    if (count == 0 || !arr_va) {
+        DW8_RET_STDCALL(c, 5, DW8_WAIT_TIMEOUT);
+        return;
+    }
+    if (count > 64) count = 64;
+    uint32_t handles[64];
+    for (uint32_t i = 0; i < count; ++i) handles[i] = rd32(arr_va + i * 4u);
+    uint32_t r = dw8_wait_multiple(count, handles, waitall != 0, timeout);
+    DW8_RET_STDCALL(c, 5, r);
+}
+
+static void u32_CharNextA(CPU *c) {
+    uint32_t p = DW8_ARG(c, 0);
+    if (p && rd8(p) != 0) p += 1u;
+    DW8_RET_STDCALL(c, 1, p);
+}
+
+static void u32_MessageBoxA(CPU *c) {
+    char text[512], cap[256];
+    dw8_read_cstr(DW8_ARG(c, 1), text, sizeof(text));
+    dw8_read_cstr(DW8_ARG(c, 2), cap, sizeof(cap));
+    fprintf(stderr, "[MessageBoxA] [%s] %s\n", cap, text);
+    DW8_RET_STDCALL(c, 4, 1u); /* IDOK */
+}
+
+static void u32_MessageBoxW(CPU *c) {
+    char text[512], cap[256];
+    dw8_read_wstr_utf8(DW8_ARG(c, 1), text, sizeof(text));
+    dw8_read_wstr_utf8(DW8_ARG(c, 2), cap, sizeof(cap));
+    fprintf(stderr, "[MessageBoxW] [%s] %s\n", cap, text);
+    DW8_RET_STDCALL(c, 4, 1u); /* IDOK */
+}
+
+/* --- GDI32.dll (1 import) --- */
+static void gdi32_GetStockObject(CPU *c) {
+    uint32_t idx = DW8_ARG(c, 0);
+    DW8_RET_STDCALL(c, 1, 0x00300000u + idx);
+}
+
+void dw8_register_user32_gdi32_shims(void) {
+#define REG_U32(fn) dw8_register_import("USER32.dll", #fn, u32_##fn)
+    REG_U32(AdjustWindowRectEx);
+    REG_U32(CharNextA);
+    REG_U32(ClipCursor);
+    REG_U32(CreateWindowExW);
+    REG_U32(DefWindowProcA);
+    REG_U32(DestroyWindow);
+    REG_U32(DispatchMessageA);
+    REG_U32(FindWindowA);
+    REG_U32(GetClassInfoExW);
+    REG_U32(GetLastActivePopup);
+    REG_U32(GetMenu);
+    REG_U32(GetQueueStatus);
+    REG_U32(GetSystemMetrics);
+    REG_U32(IsIconic);
+    REG_U32(LoadCursorA);
+    REG_U32(LoadIconA);
+    REG_U32(MessageBoxA);
+    REG_U32(MessageBoxW);
+    REG_U32(MsgWaitForMultipleObjects);
+    REG_U32(PeekMessageA);
+    REG_U32(PostQuitMessage);
+    REG_U32(PostThreadMessageA);
+    REG_U32(RegisterClassExW);
+    REG_U32(RegisterWindowMessageA);
+    REG_U32(SetCursor);
+    REG_U32(SetForegroundWindow);
+    REG_U32(SetMenu);
+    REG_U32(SetRect);
+    REG_U32(SetWindowLongA);
+    REG_U32(SetWindowPos);
+    REG_U32(ShowWindow);
+    REG_U32(TranslateMessage);
+    REG_U32(UnregisterClassA);
+#undef REG_U32
+
+    dw8_register_import("GDI32.dll", "GetStockObject", gdi32_GetStockObject);
+}

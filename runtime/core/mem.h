@@ -1,0 +1,81 @@
+/*
+ * runtime/core/mem.h
+ *
+ * 4 GiB flat guest virtual address space, TIB/stack allocators, COM arena,
+ * and thread-safe 32-bit guest heap for dw8-recomp (Linux x86_64 & Android ARM64).
+ */
+#ifndef DW8_RECOMP_MEM_H
+#define DW8_RECOMP_MEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "cpu.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Guest virtual address space layout ---- */
+#define DW8_MEM_WINDOW_SIZE  (4ULL << 30)
+
+#define DW8_TIB_BASE         0x00010000u
+#define DW8_TIB_END          0x00100000u
+#define DW8_TIB_STRIDE       0x00001000u  /* 4 KiB per thread TIB + TLS slots */
+
+#define DW8_IMAGE_BASE       0x00400000u
+#define DW8_IMAGE_MAX_END    0x00E00000u
+
+#define DW8_IAT_THUNK_BASE   0x0E000000u
+#define DW8_IAT_THUNK_END    0x0E100000u
+
+#define DW8_COM_THUNK_BASE   0x0E100000u
+#define DW8_COM_THUNK_END    0x0E180000u
+#define DW8_COM_ARENA_BASE   0x0E180000u
+#define DW8_COM_ARENA_END    0x0E200000u
+
+#define DW8_STACK_BASE       0x0F000000u
+#define DW8_STACK_END        0x10000000u
+#define DW8_MAIN_STACK_SIZE  (4u * 1024u * 1024u)
+
+#define DW8_HEAP_BASE        0x10000000u
+#define DW8_HEAP_END         0x80000000u
+
+/* Protection flags (mapped to POSIX PROT_* in mem.c) */
+#define DW8_PROT_NONE        0
+#define DW8_PROT_READ        1
+#define DW8_PROT_WRITE       2
+#define DW8_PROT_EXEC        4
+#define DW8_PROT_RW          (DW8_PROT_READ | DW8_PROT_WRITE)
+#define DW8_PROT_RX          (DW8_PROT_READ | DW8_PROT_EXEC)
+#define DW8_PROT_RWX         (DW8_PROT_READ | DW8_PROT_WRITE | DW8_PROT_EXEC)
+
+/* Core lifecycle */
+int  dw8_mem_init(void);
+void dw8_mem_shutdown(void);
+int  dw8_mem_commit(uint32_t va, uint32_t size, int prot);
+
+/* Per-thread TIB & guest stack allocation */
+uint32_t dw8_tib_alloc(uint32_t tid, uint32_t stack_top, uint32_t stack_bottom);
+uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom);
+
+/* Guest COM arena allocator (0x0E180000..0x0E1FFFFF) */
+uint32_t dw8_com_alloc(uint32_t size);
+
+/* Thread-safe 32-bit guest heap (0x10000000..0x7FFFFFFF) */
+uint32_t dw8_heap_alloc(uint32_t size, int zero_init);
+uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init);
+int      dw8_heap_free(uint32_t ptr);
+uint32_t dw8_heap_size(uint32_t ptr);
+
+/* Guest string helpers */
+uint32_t dw8_guest_strdup(const char *s);
+uint32_t dw8_guest_strdup_utf16(const char *utf8);
+size_t   dw8_read_cstr(uint32_t va, char *dst, size_t dst_cap);
+size_t   dw8_read_wstr_utf8(uint32_t va, char *dst, size_t dst_cap);
+size_t   dw8_write_wstr_from_utf8(uint32_t va, size_t max_wchars, const char *utf8);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DW8_RECOMP_MEM_H */

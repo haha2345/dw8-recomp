@@ -1,0 +1,38 @@
+{
+  "project": "dw8-recomp",
+  "game": {
+    "title": "Dynasty Warriors 8: Xtreme Legends Complete Edition",
+    "steam_appid": 278080,
+    "main_binary": {
+      "name": "Launch.exe",
+      "size": 7347648,
+      "sha256": "236FF7B708A6CAB55ABA4A3EC4617E44BBD8B85AF7C81F7215A5ACA3F56AA182",
+      "arch": "x86",
+      "image_base": "0x00400000",
+      "entry_point_rva": "0x001B257C",
+      "text_rva": "0x00001000",
+      "text_raw_size": "0x005D1400",
+      "linker": "MSVC 10.0",
+      "safe_seh_count": 128,
+      "has_relocs": true
+    },
+    "config_binary": {
+      "name": "Config.exe",
+      "size": 2874808,
+      "sha256": "A0372D7B464674B12AF41D0CB8ACF9576C8451DFF0062430DF466DE3B70C4C67",
+      "recompile": false,
+      "note": "Replace with native Android/host settings UI after reverse-engineering config schema"
+    }
+  },
+  "target_hardware": {
+    "primary_device": "Retroid Pocket 6",
+    "soc": "Qualcomm Snapdragon 8 Gen 2",
+    "gpu": "Adreno 740",
+    "abi": "arm64-v8a",
+    "vulkan_driver_loader": "libadrenotools",
+    "recommended_turnip": [
+      "K11MCH1 Mesa Turnip v25.3.0 (stable baseline)",
+      "K11MCH1 Mesa Turnip v26.0.0-R6+ (Vulkan 1.4 / newer DXVK)"
+    ]
+  }
+}

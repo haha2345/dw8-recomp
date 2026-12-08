@@ -1,0 +1,54 @@
+# === Strict BYOG / Copyright Hygiene ===
+# Never commit original game binaries, assets, or lifted proprietary C source files!
+*.exe
+*.EXE
+*.dll
+*.DLL
+*.BIN
+*.bin
+*.IDX
+*.idx
+*.wmv
+*.WMV
+generated/
+lifted/
+game_data/
+assets_raw/
+
+# === Reverse Engineering Databases & Caches ===
+ghidra_projects/
+*.gpr
+*.rep/
+*.i64
+*.idb
+*.bndb
+.rea-cache/
+analysis/*_decompiled.*
+analysis/*_funcs.txt
+analysis/lift_poc_log.txt
+
+# === Build Artifacts ===
+build/
+build-*/
+out/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.apk
+*.aab
+*.dex
+
+# === Drivers / Third-Party Downloads ===
+android/drivers/*.zip
+android/drivers/*.so
+third_party/
+
+# === IDE / OS ===
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
