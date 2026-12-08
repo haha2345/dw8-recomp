@@ -14,6 +14,7 @@
 #include <d3d9.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,8 +45,26 @@ struct ObjEntry {
     uint32_t            format = 0;
     uint32_t            width = 0;
     uint32_t            height = 0;
+    uint32_t            usage = 0;
     uint32_t            guest_focus_hwnd = 0;
 };
+
+struct alignas(64) FastCacheSlot {
+    std::atomic<uint32_t>   seq{0}; /* odd = writer active, even = stable */
+    std::atomic<uint32_t>   va{0};
+    std::atomic<IUnknown *> ptr{nullptr};
+    std::atomic<uint32_t>   kind{0};
+    std::atomic<uint32_t>   length_bytes{0};
+    std::atomic<uint32_t>   format{0};
+    std::atomic<uint32_t>   width{0};
+    std::atomic<uint32_t>   height{0};
+    std::atomic<uint32_t>   usage{0};
+    std::atomic<uint32_t>   guest_focus_hwnd{0};
+};
+
+static constexpr uint32_t kFastCacheSize = 65536u;
+static constexpr uint32_t kFastCacheMask = kFastCacheSize - 1u;
+FastCacheSlot g_fast_cache[kFastCacheSize];
 
 struct LockShadow {
     uint32_t shadow_va = 0;
@@ -65,9 +84,10 @@ std::unordered_map<uint32_t, ObjEntry>   g_guest_to_obj;
 std::unordered_map<IUnknown *, uint32_t> g_real_to_guest;
 std::unordered_map<uint64_t, LockShadow> g_shadows;
 
-IDirect3DDevice9 *g_active_device = nullptr;
-uint32_t          g_active_device_va = 0;
-bool              g_backend_active = false;
+std::atomic<IDirect3DDevice9 *> g_active_device{nullptr};
+std::atomic<uint32_t>           g_active_device_va{0};
+std::atomic<bool>               g_backend_active{false};
+std::atomic<bool>               g_has_dump_frames{false};
 
 struct DumpEntry {
     uint32_t    frame_num = 0;
@@ -129,9 +149,81 @@ static inline uint32_t hr_u32(HRESULT hr) {
     return static_cast<uint32_t>(hr);
 }
 
+static inline uint32_t fast_cache_index(uint32_t guest_va) {
+    return ((guest_va >> 4) ^ (guest_va >> 20)) & kFastCacheMask;
+}
+
+/* Always called while holding g_mtx (single-writer seqlock protocol). */
+static inline void fast_cache_insert_locked(uint32_t guest_va, const ObjEntry &e) {
+    if (!guest_va || !e.ptr) return;
+    FastCacheSlot &s = g_fast_cache[fast_cache_index(guest_va)];
+    uint32_t seq = s.seq.load(std::memory_order_relaxed);
+    s.seq.store(seq + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    s.va.store(guest_va, std::memory_order_relaxed);
+    s.ptr.store(e.ptr, std::memory_order_relaxed);
+    s.kind.store(static_cast<uint32_t>(e.kind), std::memory_order_relaxed);
+    s.length_bytes.store(e.length_bytes, std::memory_order_relaxed);
+    s.format.store(e.format, std::memory_order_relaxed);
+    s.width.store(e.width, std::memory_order_relaxed);
+    s.height.store(e.height, std::memory_order_relaxed);
+    s.usage.store(e.usage, std::memory_order_relaxed);
+    s.guest_focus_hwnd.store(e.guest_focus_hwnd, std::memory_order_relaxed);
+    s.seq.store(seq + 2u, std::memory_order_release);
+}
+
+/* Always called while holding g_mtx before removing/recycling guest_va. */
+static inline void fast_cache_invalidate_locked(uint32_t guest_va) {
+    if (!guest_va) return;
+    FastCacheSlot &s = g_fast_cache[fast_cache_index(guest_va)];
+    if (s.va.load(std::memory_order_relaxed) != guest_va) return;
+    uint32_t seq = s.seq.load(std::memory_order_relaxed);
+    s.seq.store(seq + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    s.va.store(0u, std::memory_order_relaxed);
+    s.ptr.store(nullptr, std::memory_order_relaxed);
+    s.seq.store(seq + 2u, std::memory_order_release);
+}
+
+static inline IUnknown *fast_cache_lookup_ptr(uint32_t guest_va) {
+    const FastCacheSlot &s = g_fast_cache[fast_cache_index(guest_va)];
+    uint32_t seq1 = s.seq.load(std::memory_order_acquire);
+    if (__builtin_expect((seq1 & 1u) != 0u, 0)) return nullptr;
+    if (s.va.load(std::memory_order_relaxed) != guest_va) return nullptr;
+    IUnknown *ptr = s.ptr.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (__builtin_expect(s.seq.load(std::memory_order_relaxed) == seq1, 1)) {
+        return ptr;
+    }
+    return nullptr;
+}
+
+static inline bool fast_cache_lookup_entry(uint32_t guest_va, ObjEntry *out) {
+    const FastCacheSlot &s = g_fast_cache[fast_cache_index(guest_va)];
+    uint32_t seq1 = s.seq.load(std::memory_order_acquire);
+    if (__builtin_expect((seq1 & 1u) != 0u, 0)) return false;
+    if (s.va.load(std::memory_order_relaxed) != guest_va) return false;
+    ObjEntry tmp;
+    tmp.ptr              = s.ptr.load(std::memory_order_relaxed);
+    tmp.kind             = static_cast<dw8_d3d9_obj_kind_t>(s.kind.load(std::memory_order_relaxed));
+    tmp.length_bytes     = s.length_bytes.load(std::memory_order_relaxed);
+    tmp.format           = s.format.load(std::memory_order_relaxed);
+    tmp.width            = s.width.load(std::memory_order_relaxed);
+    tmp.height           = s.height.load(std::memory_order_relaxed);
+    tmp.usage            = s.usage.load(std::memory_order_relaxed);
+    tmp.guest_focus_hwnd = s.guest_focus_hwnd.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (__builtin_expect(s.seq.load(std::memory_order_relaxed) == seq1 && tmp.ptr != nullptr, 1)) {
+        if (out) *out = tmp;
+        return true;
+    }
+    return false;
+}
+
 static void bind_existing_guest(uint32_t guest_va, IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                                 uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
-                                uint32_t len_bytes = 0, uint32_t focus_hwnd = 0) {
+                                uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
+                                uint32_t usage = 0) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     ObjEntry e;
     e.ptr = ptr;
@@ -140,14 +232,19 @@ static void bind_existing_guest(uint32_t guest_va, IUnknown *ptr, dw8_d3d9_obj_k
     e.height = h;
     e.format = fmt;
     e.length_bytes = len_bytes;
+    e.usage = usage;
     e.guest_focus_hwnd = focus_hwnd;
     g_guest_to_obj[guest_va] = e;
-    if (ptr) g_real_to_guest[ptr] = guest_va;
+    if (ptr) {
+        g_real_to_guest[ptr] = guest_va;
+        fast_cache_insert_locked(guest_va, e);
+    }
 }
 
 static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                               uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
-                              uint32_t len_bytes = 0, uint32_t focus_hwnd = 0) {
+                              uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
+                              uint32_t usage = 0) {
     if (!ptr) return 0u;
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto it = g_real_to_guest.find(ptr);
@@ -163,26 +260,45 @@ static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
     e.height = h;
     e.format = fmt;
     e.length_bytes = len_bytes;
+    e.usage = usage;
     e.guest_focus_hwnd = focus_hwnd;
     g_guest_to_obj[va] = e;
     g_real_to_guest[ptr] = va;
+    fast_cache_insert_locked(va, e);
     return va;
 }
 
 template <typename T>
-static T *lookup_as(uint32_t guest_va) {
-    if (!guest_va) return nullptr;
+static inline T *lookup_as(uint32_t guest_va) {
+    if (__builtin_expect(!guest_va, 0)) return nullptr;
+    /* O(1) zero-lock active device fast path */
+    if (__builtin_expect(guest_va == g_active_device_va.load(std::memory_order_acquire), 1)) {
+        IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
+        if (__builtin_expect(dev != nullptr, 1)) {
+            return static_cast<T *>(static_cast<IUnknown *>(dev));
+        }
+    }
+    /* O(1) zero-lock direct-mapped seqlock cache for textures/buffers/shaders/surfaces */
+    if (IUnknown *cached = fast_cache_lookup_ptr(guest_va)) {
+        return static_cast<T *>(cached);
+    }
+    /* Authoritative fallback on cache miss or concurrent write */
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto it = g_guest_to_obj.find(guest_va);
     if (it == g_guest_to_obj.end()) return nullptr;
+    fast_cache_insert_locked(guest_va, it->second);
     return static_cast<T *>(it->second.ptr);
 }
 
-static bool lookup_entry(uint32_t guest_va, ObjEntry *out) {
-    if (!guest_va) return false;
+static inline bool lookup_entry(uint32_t guest_va, ObjEntry *out) {
+    if (__builtin_expect(!guest_va, 0)) return false;
+    if (fast_cache_lookup_entry(guest_va, out)) {
+        return true;
+    }
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto it = g_guest_to_obj.find(guest_va);
     if (it == g_guest_to_obj.end()) return false;
+    fast_cache_insert_locked(guest_va, it->second);
     if (out) *out = it->second;
     return true;
 }
@@ -557,7 +673,7 @@ static void dump_backbuffer_to_ppm(IDirect3DDevice9 *dev, uint32_t frame_num, co
 extern "C" {
 
 int dw8_dxvk_is_active(void) {
-    return g_backend_active ? 1 : 0;
+    return g_backend_active.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
@@ -566,6 +682,7 @@ void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
     if (frame_num > 0 && ppm_path && ppm_path[0]) {
         g_dump_frames.push_back({ frame_num, ppm_path });
     }
+    g_has_dump_frames.store(!g_dump_frames.empty(), std::memory_order_release);
 }
 
 void dw8_dxvk_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
@@ -573,6 +690,7 @@ void dw8_dxvk_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
     if (frame_num > 0 && ppm_path && ppm_path[0] && g_dump_frames.size() < 32) {
         g_dump_frames.push_back({ frame_num, ppm_path });
     }
+    g_has_dump_frames.store(!g_dump_frames.empty(), std::memory_order_release);
 }
 
 uint32_t dw8_dxvk_addref(uint32_t guest_obj) {
@@ -595,9 +713,10 @@ uint32_t dw8_dxvk_release(uint32_t guest_obj) {
         free_shadows_for_object(guest_obj);
         {
             std::lock_guard<std::recursive_mutex> lk(g_mtx);
-            if (u == static_cast<IUnknown *>(g_active_device)) {
-                g_active_device = nullptr;
-                g_active_device_va = 0;
+            fast_cache_invalidate_locked(guest_obj);
+            if (u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
+                g_active_device_va.store(0u, std::memory_order_release);
+                g_active_device.store(nullptr, std::memory_order_release);
             }
             g_real_to_guest.erase(u);
             g_guest_to_obj.erase(guest_obj);
@@ -616,7 +735,7 @@ uint32_t dw8_dxvk_get_resource_type(uint32_t guest_obj) {
 uint32_t dw8_dxvk_res_get_device(uint32_t guest_obj, uint32_t *out_dev_va) {
     IDirect3DResource9 *res = lookup_as<IDirect3DResource9>(guest_obj);
     if (!res) {
-        if (out_dev_va) *out_dev_va = g_active_device_va;
+        if (out_dev_va) *out_dev_va = g_active_device_va.load(std::memory_order_acquire);
         return hr_u32(D3D_OK);
     }
     IDirect3DDevice9 *dev = nullptr;
@@ -640,7 +759,7 @@ int dw8_dxvk_direct3d_create9(uint32_t sdk_ver, uint32_t d3d_guest_va) {
         return 0;
     }
     bind_existing_guest(d3d_guest_va, d3d, DW8_D3D9_KIND_D3D9, 1280, 720, D3DFMT_X8R8G8B8);
-    g_backend_active = true;
+    g_backend_active.store(true, std::memory_order_release);
     std::fprintf(stderr, "[d3d9/dxvk] Direct3DCreate9(sdk=0x%X) -> real dxvk IDirect3D9 %p (guest 0x%08X)\n",
                  sdk_ver, static_cast<void *>(d3d), d3d_guest_va);
     return 1;
@@ -775,8 +894,8 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
                                     0, guest_hwnd);
     {
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        g_active_device = dev;
-        g_active_device_va = dev_va;
+        g_active_device.store(dev, std::memory_order_release);
+        g_active_device_va.store(dev_va, std::memory_order_release);
     }
     *out_dev_va = dev_va;
     std::fprintf(stderr, "[d3d9/dxvk] IDirect3D9::CreateDevice(guest_hwnd=0x%08X -> native=%p, %ux%u, fmt=%u, win=%d) -> real %p (guest 0x%08X)\n",
@@ -869,17 +988,19 @@ uint32_t dw8_dxvk_dev_present(uint32_t dev_va, uint32_t src_rect_va, uint32_t ds
     if (!dev) return hr_u32(D3D_OK);
 
     /* Capture backbuffer BEFORE Present() so D3DSWAPEFFECT_DISCARD preserves the rendered frame */
-    std::vector<std::string> dump_paths;
-    {
-        std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        for (const auto &entry : g_dump_frames) {
-            if (entry.frame_num == frame_num && !entry.ppm_path.empty()) {
-                dump_paths.push_back(entry.ppm_path);
+    if (__builtin_expect(g_has_dump_frames.load(std::memory_order_acquire), 0)) {
+        std::vector<std::string> dump_paths;
+        {
+            std::lock_guard<std::recursive_mutex> lk(g_mtx);
+            for (const auto &entry : g_dump_frames) {
+                if (entry.frame_num == frame_num && !entry.ppm_path.empty()) {
+                    dump_paths.push_back(entry.ppm_path);
+                }
             }
         }
-    }
-    for (const auto &p : dump_paths) {
-        dump_backbuffer_to_ppm(dev, frame_num, p);
+        for (const auto &p : dump_paths) {
+            dump_backbuffer_to_ppm(dev, frame_num, p);
+        }
     }
 
     const RECT *src_rect = src_rect_va ? static_cast<const RECT *>(DW8_PTR(src_rect_va)) : nullptr;
@@ -899,7 +1020,7 @@ uint32_t dw8_dxvk_dev_get_back_buffer(uint32_t dev_va, uint32_t swapchain, uint3
     if (SUCCEEDED(hr) && surf) {
         D3DSURFACE_DESC d{};
         surf->GetDesc(&d);
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height, static_cast<uint32_t>(d.Format));
+        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height, static_cast<uint32_t>(d.Format), 0, 0, d.Usage);
     } else {
         *out_surf_va = 0;
     }
@@ -917,7 +1038,7 @@ uint32_t dw8_dxvk_dev_create_texture(uint32_t dev_va, uint32_t w, uint32_t h, ui
     HRESULT hr = dev->CreateTexture(w, h, levels, usage, static_cast<D3DFORMAT>(fmt),
                                     static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_TEXTURE, w, h, fmt);
+        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_TEXTURE, w, h, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -933,7 +1054,7 @@ uint32_t dw8_dxvk_dev_create_volume_texture(uint32_t dev_va, uint32_t w, uint32_
     HRESULT hr = dev->CreateVolumeTexture(w, h, depth, levels, usage, static_cast<D3DFORMAT>(fmt),
                                           static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt);
+        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -948,7 +1069,7 @@ uint32_t dw8_dxvk_dev_create_cube_texture(uint32_t dev_va, uint32_t edge, uint32
     HRESULT hr = dev->CreateCubeTexture(edge, levels, usage, static_cast<D3DFORMAT>(fmt),
                                         static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_CUBETEXTURE, edge, edge, fmt);
+        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_CUBETEXTURE, edge, edge, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -962,7 +1083,7 @@ uint32_t dw8_dxvk_dev_create_vertex_buffer(uint32_t dev_va, uint32_t length, uin
     IDirect3DVertexBuffer9 *vb = nullptr;
     HRESULT hr = dev->CreateVertexBuffer(length, usage, fvf, static_cast<D3DPOOL>(pool), &vb, nullptr);
     if (SUCCEEDED(hr) && vb) {
-        *out_vb_va = wrap_real_obj(vb, DW8_D3D9_KIND_VBUFFER, length, 1, 0, length);
+        *out_vb_va = wrap_real_obj(vb, DW8_D3D9_KIND_VBUFFER, length, 1, 0, length, 0, usage);
     } else {
         *out_vb_va = 0;
     }
@@ -977,7 +1098,7 @@ uint32_t dw8_dxvk_dev_create_index_buffer(uint32_t dev_va, uint32_t length, uint
     HRESULT hr = dev->CreateIndexBuffer(length, usage, static_cast<D3DFORMAT>(fmt),
                                         static_cast<D3DPOOL>(pool), &ib, nullptr);
     if (SUCCEEDED(hr) && ib) {
-        *out_ib_va = wrap_real_obj(ib, DW8_D3D9_KIND_IBUFFER, length, 1, fmt, length);
+        *out_ib_va = wrap_real_obj(ib, DW8_D3D9_KIND_IBUFFER, length, 1, fmt, length, 0, usage);
     } else {
         *out_ib_va = 0;
     }
@@ -1424,33 +1545,21 @@ uint32_t dw8_dxvk_dev_get_pixel_shader(uint32_t dev_va, uint32_t *out_ps_va) {
 }
 
 void dw8_dxvk_set_shader_const_f(int is_ps, uint32_t start_reg, const float *data, uint32_t vec4_count) {
-    IDirect3DDevice9 *dev = nullptr;
-    {
-        std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        dev = g_active_device;
-    }
+    IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
     if (!dev || !data || vec4_count == 0) return;
     if (is_ps) dev->SetPixelShaderConstantF(start_reg, data, vec4_count);
     else       dev->SetVertexShaderConstantF(start_reg, data, vec4_count);
 }
 
 void dw8_dxvk_set_shader_const_i(int is_ps, uint32_t start_reg, const int32_t *data, uint32_t vec4_count) {
-    IDirect3DDevice9 *dev = nullptr;
-    {
-        std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        dev = g_active_device;
-    }
+    IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
     if (!dev || !data || vec4_count == 0) return;
     if (is_ps) dev->SetPixelShaderConstantI(start_reg, data, vec4_count);
     else       dev->SetVertexShaderConstantI(start_reg, data, vec4_count);
 }
 
 void dw8_dxvk_set_shader_const_b(int is_ps, uint32_t start_reg, const uint32_t *data, uint32_t count) {
-    IDirect3DDevice9 *dev = nullptr;
-    {
-        std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        dev = g_active_device;
-    }
+    IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
     if (!dev || !data || count == 0) return;
     if (is_ps) dev->SetPixelShaderConstantB(start_reg, reinterpret_cast<const BOOL *>(data), count);
     else       dev->SetVertexShaderConstantB(start_reg, reinterpret_cast<const BOOL *>(data), count);
@@ -1548,10 +1657,17 @@ uint32_t dw8_dxvk_surf_get_desc(uint32_t surf_va, uint32_t desc_va) {
 }
 
 uint32_t dw8_dxvk_surf_lock_rect(uint32_t surf_va, uint32_t lr_va, uint32_t rect_va, uint32_t flags) {
-    IDirect3DSurface9 *surf = lookup_as<IDirect3DSurface9>(surf_va);
-    if (!surf || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
+    ObjEntry e;
+    if (!lookup_entry(surf_va, &e) || !e.ptr || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DSurface9 *surf = static_cast<IDirect3DSurface9 *>(e.ptr);
     D3DSURFACE_DESC desc{};
-    surf->GetDesc(&desc);
+    if (e.width != 0 && e.height != 0 && e.format != 0) {
+        desc.Width  = e.width;
+        desc.Height = e.height;
+        desc.Format = static_cast<D3DFORMAT>(e.format);
+    } else {
+        surf->GetDesc(&desc);
+    }
     const RECT *rect = rect_va ? static_cast<const RECT *>(DW8_PTR(rect_va)) : nullptr;
     D3DLOCKED_RECT real_lr{};
     HRESULT hr = surf->LockRect(&real_lr, rect, flags);
@@ -1616,10 +1732,17 @@ uint32_t dw8_dxvk_tex_get_surface_level(uint32_t tex_va, uint32_t level, uint32_
 }
 
 uint32_t dw8_dxvk_tex_lock_rect(uint32_t tex_va, uint32_t level, uint32_t lr_va, uint32_t rect_va, uint32_t flags) {
-    IDirect3DTexture9 *tex = lookup_as<IDirect3DTexture9>(tex_va);
-    if (!tex || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
+    ObjEntry e;
+    if (!lookup_entry(tex_va, &e) || !e.ptr || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DTexture9 *tex = static_cast<IDirect3DTexture9 *>(e.ptr);
     D3DSURFACE_DESC desc{};
-    tex->GetLevelDesc(level, &desc);
+    if (level == 0 && e.width != 0 && e.height != 0 && e.format != 0) {
+        desc.Width  = e.width;
+        desc.Height = e.height;
+        desc.Format = static_cast<D3DFORMAT>(e.format);
+    } else {
+        tex->GetLevelDesc(level, &desc);
+    }
     const RECT *rect = rect_va ? static_cast<const RECT *>(DW8_PTR(rect_va)) : nullptr;
     D3DLOCKED_RECT real_lr{};
     HRESULT hr = tex->LockRect(level, &real_lr, rect, flags);
@@ -1718,14 +1841,20 @@ uint32_t dw8_dxvk_buf_lock(uint32_t buf_va, uint32_t offset, uint32_t size,
         IDirect3DVertexBuffer9 *vb = static_cast<IDirect3DVertexBuffer9 *>(e.ptr);
         if (total_len == 0) {
             D3DVERTEXBUFFER_DESC d{};
-            if (SUCCEEDED(vb->GetDesc(&d))) total_len = d.Size;
+            if (SUCCEEDED(vb->GetDesc(&d))) {
+                total_len = d.Size;
+                e.usage = d.Usage;
+            }
         }
         hr = vb->Lock(offset, size, &real_ptr, flags);
     } else if (e.kind == DW8_D3D9_KIND_IBUFFER) {
         IDirect3DIndexBuffer9 *ib = static_cast<IDirect3DIndexBuffer9 *>(e.ptr);
         if (total_len == 0) {
             D3DINDEXBUFFER_DESC d{};
-            if (SUCCEEDED(ib->GetDesc(&d))) total_len = d.Size;
+            if (SUCCEEDED(ib->GetDesc(&d))) {
+                total_len = d.Size;
+                e.usage = d.Usage;
+            }
         }
         hr = ib->Lock(offset, size, &real_ptr, flags);
     } else {
@@ -1754,7 +1883,8 @@ uint32_t dw8_dxvk_buf_lock(uint32_t buf_va, uint32_t offset, uint32_t size,
     ls.flags = flags;
     ls.locked = true;
 
-    if (real_ptr && !(flags & D3DLOCK_DISCARD)) {
+    /* Skip expensive GPU-to-guest VRAM readback for D3DLOCK_DISCARD or D3DUSAGE_WRITEONLY buffers */
+    if (real_ptr && !(flags & D3DLOCK_DISCARD) && !(e.usage & D3DUSAGE_WRITEONLY)) {
         std::memcpy(DW8_PTR(sva), real_ptr, lock_bytes);
     }
 

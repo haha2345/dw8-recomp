@@ -1,113 +1,489 @@
 /*
  * runtime/vcomp/vcomp_shim.c
  *
- * Stage-1 single-threaded synchronous OpenMP shim covering all 9 VCOMP100.DLL
- * imports of Launch.exe (all verified __cdecl from Launch.exe call sites).
+ * Mode B multi-threaded persistent pthread OpenMP worker pool covering all 9
+ * VCOMP100.DLL imports of Launch.exe (all verified __cdecl from Launch.exe
+ * call sites; see docs/vcomp_openmp_spec.md).
+ *
+ * - Default pool capacity P: DW8_VCOMP_THREADS (clamped [1, 8]), or
+ *   min(4, max(1, online_cpus)) when unset.
+ * - Workers (P - 1 pthreads) are created lazily on the first _vcomp_fork with
+ *   effective team size T > 1; T == 1 runs synchronously with zero overhead.
+ * - Each worker owns a dedicated 512 KiB guest stack and dedicated guest TIB/SEH
+ *   block (FS:[0..0x100]) and receives its own stack copy of microtask args.
+ * - Full acquire-release / seq_cst synchronization for ARM64 weak memory model.
  */
+#define _GNU_SOURCE
+
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
-/* Thread-local dynamic loop state for _vcomp_for_dynamic_init / _next */
+#define DW8_VCOMP_MAX_THREADS       8
+#define DW8_VCOMP_MAX_ARGS          32
+#define DW8_VCOMP_WORKER_STACK_SIZE (512u * 1024u)
+#define DW8_VCOMP_MAX_TRACKED_TASKS 16
+
+/* Thread-local dynamic loop state for T == 1 synchronous / nested path */
 typedef struct {
-    int32_t cur;
+    int64_t cur;
     int32_t last;
     int32_t step;
     int32_t chunk;
     int     active;
 } vcomp_dyn_loop_t;
 
-static _Thread_local vcomp_dyn_loop_t g_dyn_loop;
-static int32_t g_num_threads = 1;
+/* Shared team state for an active multi-threaded _vcomp_fork (T > 1) */
+typedef struct vcomp_team {
+    /* Dispatch state written under g_pool_mtx before broadcast */
+    uint32_t microtask_va;
+    uint32_t nargs;
+    uint32_t args[DW8_VCOMP_MAX_ARGS];
+    int32_t  team_size;
+    uint64_t fork_gen;
+    int      shutdown;
 
-/* Instrumentation counters for VCOMP100 OpenMP microtasks */
-#define DW8_VCOMP_MAX_TRACKED_TASKS 16
-static uint64_t g_stat_vcomp_fork_total = 0;
-static uint64_t g_stat_vcomp_static_init = 0;
-static uint64_t g_stat_vcomp_dyn_init = 0;
-static uint64_t g_stat_vcomp_dyn_next = 0;
-static uint64_t g_stat_vcomp_get_num_procs = 0;
-static uint32_t g_vcomp_task_vas[DW8_VCOMP_MAX_TRACKED_TASKS];
-static uint64_t g_vcomp_task_counts[DW8_VCOMP_MAX_TRACKED_TASKS];
-static uint32_t g_vcomp_task_num = 0;
+    /* Join completion counter (atomic) */
+    int32_t  workers_remaining;
+
+    /* Sense-reversing team barrier (atomic) */
+    int32_t  barrier_count;
+    int32_t  barrier_sense;
+
+    /* Shared dynamic loop state */
+    int64_t  dyn_cursor;
+    int32_t  dyn_last;
+    int32_t  dyn_step;
+    int32_t  dyn_chunk;
+    int32_t  dyn_active;
+} vcomp_team_t;
+
+typedef struct {
+    int32_t   tid;          /* 1 .. P - 1 */
+    pthread_t thread;
+    uint32_t  stack_top;
+    uint32_t  stack_bottom;
+    uint32_t  tib_va;
+    int       started;
+} vcomp_worker_t;
+
+/* Configuration & worker pool globals */
+static pthread_once_t  g_cfg_once        = PTHREAD_ONCE_INIT;
+static int32_t         g_pool_max_procs  = 1;
+static int32_t         g_default_threads = 1;
+
+static pthread_mutex_t g_fork_serial_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_pool_mtx        = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_pool_wake_cv    = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_pool_done_cv    = PTHREAD_COND_INITIALIZER;
+
+static vcomp_team_t    g_team;
+static vcomp_worker_t  g_workers[DW8_VCOMP_MAX_THREADS];
+static int             g_pool_initialized    = 0;
+static int32_t         g_pool_active_workers = 0;
+
+/* Per-thread OpenMP execution state */
+static _Thread_local int32_t          g_tls_vcomp_tid         = 0;
+static _Thread_local int32_t          g_tls_vcomp_team_size   = 1;
+static _Thread_local int32_t          g_tls_next_fork_threads = 0;
+static _Thread_local int              g_tls_in_parallel       = 0;
+static _Thread_local int32_t          g_tls_barrier_sense     = 0;
+static _Thread_local vcomp_team_t    *g_tls_team              = NULL;
+static _Thread_local vcomp_dyn_loop_t g_tls_dyn_loop;
+
+/* Instrumentation counters */
+static pthread_mutex_t g_stats_mtx              = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t        g_stat_vcomp_fork_total  = 0;
+static uint64_t        g_stat_vcomp_mt_forks    = 0;
+static uint64_t        g_stat_vcomp_static_init = 0;
+static uint64_t        g_stat_vcomp_dyn_init    = 0;
+static uint64_t        g_stat_vcomp_dyn_next    = 0;
+static uint64_t        g_stat_vcomp_barriers    = 0;
+static uint64_t        g_stat_vcomp_get_num_procs = 0;
+static uint32_t        g_vcomp_task_vas[DW8_VCOMP_MAX_TRACKED_TASKS];
+static uint64_t        g_vcomp_task_counts[DW8_VCOMP_MAX_TRACKED_TASKS];
+static uint32_t        g_vcomp_task_num = 0;
+
+static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void vcomp_init_config_once(void) {
+    int32_t p = 1;
+    const char *env = getenv("DW8_VCOMP_THREADS");
+    if (env && env[0] != '\0') {
+        p = clamp_i32(atoi(env), 1, DW8_VCOMP_MAX_THREADS);
+    } else {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpu < 1) ncpu = 1;
+        p = (ncpu > 4) ? 4 : (int32_t)ncpu;
+    }
+    g_pool_max_procs = p;
+    __atomic_store_n(&g_default_threads, p, __ATOMIC_RELEASE);
+}
+
+static int32_t vcomp_get_max_procs(void) {
+    pthread_once(&g_cfg_once, vcomp_init_config_once);
+    return g_pool_max_procs;
+}
 
 static void vcomp_record_task(uint32_t microtask) {
     __atomic_fetch_add(&g_stat_vcomp_fork_total, 1u, __ATOMIC_RELAXED);
-    for (uint32_t i = 0; i < g_vcomp_task_num; ++i) {
+    uint32_t n = __atomic_load_n(&g_vcomp_task_num, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0; i < n; ++i) {
         if (g_vcomp_task_vas[i] == microtask) {
             __atomic_fetch_add(&g_vcomp_task_counts[i], 1u, __ATOMIC_RELAXED);
             return;
         }
     }
+    pthread_mutex_lock(&g_stats_mtx);
+    for (uint32_t i = 0; i < g_vcomp_task_num; ++i) {
+        if (g_vcomp_task_vas[i] == microtask) {
+            __atomic_fetch_add(&g_vcomp_task_counts[i], 1u, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&g_stats_mtx);
+            return;
+        }
+    }
     if (g_vcomp_task_num < DW8_VCOMP_MAX_TRACKED_TASKS) {
-        uint32_t idx = g_vcomp_task_num++;
+        uint32_t idx = g_vcomp_task_num;
         g_vcomp_task_vas[idx] = microtask;
         g_vcomp_task_counts[idx] = 1u;
-        fprintf(stderr, "[vcomp] First _vcomp_fork invocation of microtask 0x%08X\n", microtask);
+        __atomic_store_n(&g_vcomp_task_num, idx + 1u, __ATOMIC_RELEASE);
+        fprintf(stderr, "[vcomp] First _vcomp_fork invocation of microtask 0x%08X (pool=%d)\n",
+                microtask, vcomp_get_max_procs());
     }
+    pthread_mutex_unlock(&g_stats_mtx);
 }
 
 void dw8_vcomp_print_stats(void) {
-    fprintf(stderr, "[vcomp] Stats: _vcomp_fork=%llu omp_get_num_procs=%llu static_init=%llu dyn_init=%llu dyn_next=%llu unique_tasks=%u",
-            (unsigned long long)g_stat_vcomp_fork_total,
-            (unsigned long long)g_stat_vcomp_get_num_procs,
-            (unsigned long long)g_stat_vcomp_static_init,
-            (unsigned long long)g_stat_vcomp_dyn_init,
-            (unsigned long long)g_stat_vcomp_dyn_next,
-            g_vcomp_task_num);
-    for (uint32_t i = 0; i < g_vcomp_task_num; ++i) {
-        fprintf(stderr, " [0x%08X:%llu]", g_vcomp_task_vas[i], (unsigned long long)g_vcomp_task_counts[i]);
+    uint32_t n = __atomic_load_n(&g_vcomp_task_num, __ATOMIC_ACQUIRE);
+    fprintf(stderr,
+            "[vcomp] Stats: pool=%d _vcomp_fork=%llu (mt=%llu) omp_get_num_procs=%llu "
+            "static_init=%llu dyn_init=%llu dyn_next=%llu barriers=%llu unique_tasks=%u",
+            vcomp_get_max_procs(),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_fork_total, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_mt_forks, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_get_num_procs, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_static_init, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_dyn_init, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_dyn_next, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_stat_vcomp_barriers, __ATOMIC_RELAXED),
+            n);
+    for (uint32_t i = 0; i < n; ++i) {
+        fprintf(stderr, " [0x%08X:%llu]", g_vcomp_task_vas[i],
+                (unsigned long long)__atomic_load_n(&g_vcomp_task_counts[i], __ATOMIC_RELAXED));
     }
     fprintf(stderr, "\n");
 }
 
+/* Sense-reversing team barrier with full seq_cst / acquire-release ordering */
+static void vcomp_team_barrier(vcomp_team_t *team) {
+    if (!team) return;
+    int32_t T = team->team_size;
+    if (T <= 1) return;
+
+    int32_t my_sense = g_tls_barrier_sense ^ 1;
+    g_tls_barrier_sense = my_sense;
+
+    int32_t arrived = __atomic_add_fetch(&team->barrier_count, 1, __ATOMIC_SEQ_CST);
+    if (arrived == T) {
+        __atomic_store_n(&team->barrier_count, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&team->barrier_sense, my_sense, __ATOMIC_SEQ_CST);
+    } else {
+        uint32_t spins = 0;
+        while (__atomic_load_n(&team->barrier_sense, __ATOMIC_ACQUIRE) != my_sense) {
+            if (++spins < 256u) {
+#if defined(__aarch64__)
+                __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+                __asm__ __volatile__("pause" ::: "memory");
+#endif
+            } else {
+                sched_yield();
+            }
+        }
+    }
+}
+
+static void *vcomp_worker_main(void *arg) {
+    vcomp_worker_t *w = (vcomp_worker_t *)arg;
+    int32_t tid = w->tid;
+
+#if defined(__linux__) || defined(__ANDROID__)
+    {
+        char tname[16];
+        snprintf(tname, sizeof(tname), "DW8_VCOMP_%d", tid);
+        (void)pthread_setname_np(pthread_self(), tname);
+    }
+#endif
+
+    uint64_t last_gen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_pool_mtx);
+        while (!g_team.shutdown && (g_team.fork_gen == last_gen || tid >= g_team.team_size)) {
+            pthread_cond_wait(&g_pool_wake_cv, &g_pool_mtx);
+        }
+        if (g_team.shutdown) {
+            pthread_mutex_unlock(&g_pool_mtx);
+            break;
+        }
+        last_gen            = g_team.fork_gen;
+        uint32_t microtask  = g_team.microtask_va;
+        uint32_t nargs      = g_team.nargs;
+        uint32_t args[DW8_VCOMP_MAX_ARGS];
+        if (nargs > 0) {
+            memcpy(args, g_team.args, (size_t)nargs * sizeof(uint32_t));
+        }
+        int32_t team_size   = g_team.team_size;
+        pthread_mutex_unlock(&g_pool_mtx);
+
+        /* Publish per-worker OpenMP TLS */
+        g_tls_vcomp_tid         = tid;
+        g_tls_vcomp_team_size   = team_size;
+        g_tls_in_parallel       = 1;
+        g_tls_team              = &g_team;
+        g_tls_barrier_sense     = 0;
+        g_tls_next_fork_threads = 0;
+
+        /* Fresh CPU state with private guest stack & TIB/SEH */
+        CPU wcpu;
+        memset(&wcpu, 0, sizeof(wcpu));
+        wcpu.esp     = w->stack_top;
+        wcpu.ebp     = w->stack_top;
+        wcpu.fs_base = w->tib_va;
+        wcpu.fpu_top = 0;
+        wcpu.df      = 0;
+
+        /* Private stack copy of args[nargs-1..0] + sentinel return VA */
+        for (uint32_t i = nargs; i > 0; --i) {
+            push32(&wcpu, args[i - 1]);
+        }
+        push32(&wcpu, 0x0EFFFFFCu);
+
+        dispatch(&wcpu, microtask);
+
+        /* Reset per-worker TLS outside parallel region */
+        g_tls_team            = NULL;
+        g_tls_in_parallel     = 0;
+        g_tls_vcomp_tid       = 0;
+        g_tls_vcomp_team_size = 1;
+
+        /* Release-ordered completion signal for join barrier */
+        int32_t rem = __atomic_sub_fetch(&g_team.workers_remaining, 1, __ATOMIC_SEQ_CST);
+        if (rem == 0) {
+            pthread_mutex_lock(&g_pool_mtx);
+            pthread_cond_signal(&g_pool_done_cv);
+            pthread_mutex_unlock(&g_pool_mtx);
+        }
+    }
+    return NULL;
+}
+
+static void vcomp_ensure_pool_started(void) {
+    pthread_mutex_lock(&g_pool_mtx);
+    if (g_pool_initialized) {
+        pthread_mutex_unlock(&g_pool_mtx);
+        return;
+    }
+
+    int32_t max_p = vcomp_get_max_procs();
+    int32_t created = 0;
+    for (int32_t tid = 1; tid < max_p; ++tid) {
+        vcomp_worker_t *w = &g_workers[tid];
+        memset(w, 0, sizeof(*w));
+        w->tid = tid;
+
+        uint32_t sbot = 0;
+        uint32_t stop = dw8_stack_alloc(DW8_VCOMP_WORKER_STACK_SIZE, &sbot);
+        if (!stop) {
+            fprintf(stderr, "[vcomp] Warning: failed to allocate guest stack for worker %d\n", tid);
+            break;
+        }
+        uint32_t tib = dw8_tib_alloc(0x7C00u + (uint32_t)tid, stop, sbot);
+        if (!tib) {
+            fprintf(stderr, "[vcomp] Warning: failed to allocate guest TIB for worker %d\n", tid);
+            break;
+        }
+        w->stack_top    = stop;
+        w->stack_bottom = sbot;
+        w->tib_va       = tib;
+
+        if (pthread_create(&w->thread, NULL, vcomp_worker_main, w) != 0) {
+            fprintf(stderr, "[vcomp] Warning: pthread_create failed for worker %d\n", tid);
+            break;
+        }
+        pthread_detach(w->thread);
+        w->started = 1;
+        created++;
+    }
+
+    g_pool_active_workers = created;
+    g_pool_initialized = 1;
+    pthread_mutex_unlock(&g_pool_mtx);
+
+    if (created > 0) {
+        fprintf(stderr, "[vcomp] Started persistent OpenMP worker pool (%d workers + master = %d threads)\n",
+                created, created + 1);
+    }
+}
+
 static void vc_omp_get_num_procs(CPU *c) {
     __atomic_fetch_add(&g_stat_vcomp_get_num_procs, 1u, __ATOMIC_RELAXED);
-    DW8_RET_CDECL(c, 1u);
+    DW8_RET_CDECL(c, (uint32_t)vcomp_get_max_procs());
 }
 
 static void vc_omp_set_num_threads(CPU *c) {
     int32_t n = (int32_t)DW8_ARG(c, 0);
-    g_num_threads = (n > 0) ? 1 : 1; /* Single-threaded Stage-1 bring-up */
+    int32_t clamped = clamp_i32(n, 1, vcomp_get_max_procs());
+    __atomic_store_n(&g_default_threads, clamped, __ATOMIC_RELEASE);
     DW8_RET_CDECL_VOID(c);
 }
 
 static void vc_set_num_threads(CPU *c) {
-    (void)DW8_ARG(c, 0);
-    g_num_threads = 1;
+    int32_t n = (int32_t)DW8_ARG(c, 0);
+    g_tls_next_fork_threads = clamp_i32(n, 1, vcomp_get_max_procs());
     DW8_RET_CDECL_VOID(c);
 }
 
 static void vc_barrier(CPU *c) {
-    /* No-op in single-threaded bring-up mode */
+    __atomic_fetch_add(&g_stat_vcomp_barriers, 1u, __ATOMIC_RELAXED);
+    if (g_tls_team != NULL && g_tls_vcomp_team_size > 1) {
+        vcomp_team_barrier(g_tls_team);
+    }
     DW8_RET_CDECL_VOID(c);
 }
 
 /*
  * void __cdecl _vcomp_fork(BOOL ifval, int nargs, void (__cdecl *microtask)(...), ...)
- * Synchronously invokes `microtask` once with its `nargs` guest arguments.
  */
 static void vc_fork(CPU *c) {
-    /* uint32_t ifval   = DW8_ARG(c, 0); */
-    uint32_t nargs      = DW8_ARG(c, 1);
-    uint32_t microtask  = DW8_ARG(c, 2);
+    uint32_t ifval     = DW8_ARG(c, 0);
+    uint32_t nargs     = DW8_ARG(c, 1);
+    uint32_t microtask = DW8_ARG(c, 2);
 
     uint32_t saved_esp = c->esp;
-    uint32_t args[32];
-    if (nargs > 32) nargs = 32;
+    uint32_t args[DW8_VCOMP_MAX_ARGS];
+    if (nargs > DW8_VCOMP_MAX_ARGS) nargs = DW8_VCOMP_MAX_ARGS;
     for (uint32_t i = 0; i < nargs; ++i) {
         args[i] = rd32(saved_esp + 16u + i * 4u);
     }
 
-    if (microtask != 0) {
-        vcomp_record_task(microtask);
-        for (uint32_t i = nargs; i > 0; --i) {
-            push32(c, args[i - 1]);
-        }
-        push32(c, 0x0EFFFFFCu); /* sentinel return address for microtask */
-        dispatch(c, microtask);
+    int32_t max_p    = vcomp_get_max_procs();
+    int32_t one_shot = g_tls_next_fork_threads;
+    g_tls_next_fork_threads = 0;
+
+    int32_t T;
+    if (ifval == 0 || g_tls_in_parallel) {
+        /* if(0) or nested parallel region runs synchronously with T = 1 */
+        T = 1;
+    } else {
+        int32_t req = (one_shot > 0)
+            ? one_shot
+            : __atomic_load_n(&g_default_threads, __ATOMIC_ACQUIRE);
+        T = clamp_i32(req, 1, max_p);
     }
+
+    if (microtask == 0) {
+        c->esp = saved_esp + 4u;
+        return;
+    }
+
+    vcomp_record_task(microtask);
+
+    if (T > 1) {
+        pthread_mutex_lock(&g_fork_serial_mtx);
+        vcomp_ensure_pool_started();
+
+        int32_t avail_T = 1 + g_pool_active_workers;
+        if (T > avail_T) T = avail_T;
+
+        if (T > 1) {
+            __atomic_fetch_add(&g_stat_vcomp_mt_forks, 1u, __ATOMIC_RELAXED);
+
+            pthread_mutex_lock(&g_pool_mtx);
+            g_team.microtask_va = microtask;
+            g_team.nargs        = nargs;
+            if (nargs > 0) {
+                memcpy(g_team.args, args, (size_t)nargs * sizeof(uint32_t));
+            }
+            g_team.team_size     = T;
+            g_team.barrier_count = 0;
+            g_team.barrier_sense = 0;
+            g_team.dyn_cursor    = 0;
+            g_team.dyn_last      = 0;
+            g_team.dyn_step      = 1;
+            g_team.dyn_chunk     = 1;
+            g_team.dyn_active    = 0;
+            __atomic_store_n(&g_team.workers_remaining, T - 1, __ATOMIC_RELEASE);
+            g_team.fork_gen++;
+            pthread_cond_broadcast(&g_pool_wake_cv);
+            pthread_mutex_unlock(&g_pool_mtx);
+
+            /* Execute master (tid = 0) on caller's CPU */
+            g_tls_vcomp_tid       = 0;
+            g_tls_vcomp_team_size = T;
+            g_tls_in_parallel     = 1;
+            g_tls_team            = &g_team;
+            g_tls_barrier_sense   = 0;
+
+            for (uint32_t i = nargs; i > 0; --i) {
+                push32(c, args[i - 1]);
+            }
+            push32(c, 0x0EFFFFFCu);
+            dispatch(c, microtask);
+            c->esp = saved_esp + 4u;
+
+            g_tls_team            = NULL;
+            g_tls_in_parallel     = 0;
+            g_tls_vcomp_tid       = 0;
+            g_tls_vcomp_team_size = 1;
+
+            /* Acquire-release join barrier: wait for all T - 1 workers */
+            if (__atomic_load_n(&g_team.workers_remaining, __ATOMIC_ACQUIRE) > 0) {
+                pthread_mutex_lock(&g_pool_mtx);
+                while (__atomic_load_n(&g_team.workers_remaining, __ATOMIC_ACQUIRE) > 0) {
+                    pthread_cond_wait(&g_pool_done_cv, &g_pool_mtx);
+                }
+                pthread_mutex_unlock(&g_pool_mtx);
+            }
+
+            pthread_mutex_unlock(&g_fork_serial_mtx);
+            return;
+        }
+        pthread_mutex_unlock(&g_fork_serial_mtx);
+    }
+
+    /* Fast zero-overhead synchronous T == 1 path */
+    int           prev_in_par   = g_tls_in_parallel;
+    int32_t       prev_tid      = g_tls_vcomp_tid;
+    int32_t       prev_tsize    = g_tls_vcomp_team_size;
+    vcomp_team_t *prev_team     = g_tls_team;
+    vcomp_dyn_loop_t prev_dyn   = g_tls_dyn_loop;
+
+    g_tls_in_parallel     = 1;
+    g_tls_vcomp_tid       = 0;
+    g_tls_vcomp_team_size = 1;
+    g_tls_team            = NULL;
+
+    for (uint32_t i = nargs; i > 0; --i) {
+        push32(c, args[i - 1]);
+    }
+    push32(c, 0x0EFFFFFCu);
+    dispatch(c, microtask);
+
+    g_tls_dyn_loop        = prev_dyn;
+    g_tls_team            = prev_team;
+    g_tls_vcomp_team_size = prev_tsize;
+    g_tls_vcomp_tid       = prev_tid;
+    g_tls_in_parallel     = prev_in_par;
 
     /* Restore stack and pop _vcomp_fork's return address (__cdecl caller cleans args) */
     c->esp = saved_esp + 4u;
@@ -124,12 +500,17 @@ static void vc_for_static_init(CPU *c) {
     int32_t  first        = (int32_t)DW8_ARG(c, 0);
     int32_t  last         = (int32_t)DW8_ARG(c, 1);
     int32_t  step         = (int32_t)DW8_ARG(c, 2);
-    /* int32_t chunk      = (int32_t)DW8_ARG(c, 3); */
+    int32_t  chunk        = (int32_t)DW8_ARG(c, 3);
     uint32_t p_loops      = DW8_ARG(c, 4);
     uint32_t p_begin      = DW8_ARG(c, 5);
     uint32_t p_start      = DW8_ARG(c, 6);
     uint32_t p_stride     = DW8_ARG(c, 7);
     uint32_t p_last_chunk = DW8_ARG(c, 8);
+
+    int32_t tid = g_tls_vcomp_tid;
+    int32_t T   = g_tls_vcomp_team_size;
+    if (T < 1) T = 1;
+    if (tid < 0 || tid >= T) tid = 0;
 
     int has_work = (step > 0 && first <= last) || (step < 0 && first >= last);
     if (!has_work || step == 0) {
@@ -138,14 +519,41 @@ static void vc_for_static_init(CPU *c) {
         if (p_start)      wr32(p_start, (uint32_t)first);
         if (p_stride)     wr32(p_stride, (uint32_t)step);
         if (p_last_chunk) wr32(p_last_chunk, (uint32_t)last);
-    } else {
-        uint32_t total = (uint32_t)(((int64_t)last - (int64_t)first) / (int64_t)step) + 1u;
-        if (p_loops)      wr32(p_loops, total);
-        if (p_begin)      wr32(p_begin, (uint32_t)first);
-        if (p_start)      wr32(p_start, (uint32_t)first);
-        if (p_stride)     wr32(p_stride, (uint32_t)step);
-        if (p_last_chunk) wr32(p_last_chunk, (uint32_t)last);
+        DW8_RET_CDECL_VOID(c);
+        return;
     }
+
+    uint64_t total = (uint64_t)(((int64_t)last - (int64_t)first) / (int64_t)step) + 1u;
+    if (chunk <= 0) chunk = 1;
+
+    uint32_t loops = 0;
+    int32_t  start = first;
+    int32_t  stride = (int32_t)((int64_t)T * (int64_t)chunk * (int64_t)step);
+    int32_t  last_chunk = last;
+
+    if (chunk == 1) {
+        /* Cyclic static(1) distribution (used by all 3 Launch.exe sites) */
+        if ((uint64_t)(uint32_t)tid < total) {
+            loops = (uint32_t)((total - 1u - (uint64_t)(uint32_t)tid) / (uint64_t)(uint32_t)T + 1u);
+            start = (int32_t)((int64_t)first + (int64_t)tid * (int64_t)step);
+        }
+        stride = (int32_t)((int64_t)T * (int64_t)step);
+    } else {
+        /* General block-cyclic static(chunk) distribution */
+        uint64_t num_chunks = (total + (uint64_t)(uint32_t)chunk - 1u) / (uint64_t)(uint32_t)chunk;
+        if ((uint64_t)(uint32_t)tid < num_chunks) {
+            loops = (uint32_t)((num_chunks - 1u - (uint64_t)(uint32_t)tid) / (uint64_t)(uint32_t)T + 1u);
+            start = (int32_t)((int64_t)first + (int64_t)tid * (int64_t)chunk * (int64_t)step);
+        }
+        uint64_t last_chunk_idx = (num_chunks - 1u);
+        last_chunk = (int32_t)((int64_t)first + (int64_t)last_chunk_idx * (int64_t)chunk * (int64_t)step);
+    }
+
+    if (p_loops)      wr32(p_loops, loops);
+    if (p_begin)      wr32(p_begin, (uint32_t)start);
+    if (p_start)      wr32(p_start, (uint32_t)start);
+    if (p_stride)     wr32(p_stride, (uint32_t)stride);
+    if (p_last_chunk) wr32(p_last_chunk, (uint32_t)last_chunk);
     DW8_RET_CDECL_VOID(c);
 }
 
@@ -165,11 +573,29 @@ static void vc_for_dynamic_init(CPU *c) {
     int32_t chunk = (int32_t)DW8_ARG(c, 4);
     if (chunk <= 0) chunk = 1;
 
-    g_dyn_loop.cur    = first;
-    g_dyn_loop.last   = last;
-    g_dyn_loop.step   = step;
-    g_dyn_loop.chunk  = chunk;
-    g_dyn_loop.active = (step > 0 && first <= last) || (step < 0 && first >= last);
+    int active = (step > 0 && first <= last) || (step < 0 && first >= last);
+
+    vcomp_team_t *team = g_tls_team;
+    if (team != NULL && g_tls_vcomp_team_size > 1) {
+        /* Ensure any prior dynamic loop on this team has finished before mutating cursor */
+        vcomp_team_barrier(team);
+        if (g_tls_vcomp_tid == 0) {
+            team->dyn_last   = last;
+            team->dyn_step   = step;
+            team->dyn_chunk  = chunk;
+            team->dyn_active = active;
+            __atomic_store_n(&team->dyn_cursor, (int64_t)first, __ATOMIC_RELEASE);
+        }
+        /* All T threads synchronize before anyone calls _vcomp_for_dynamic_next */
+        vcomp_team_barrier(team);
+    } else {
+        g_tls_dyn_loop.cur    = (int64_t)first;
+        g_tls_dyn_loop.last   = last;
+        g_tls_dyn_loop.step   = step;
+        g_tls_dyn_loop.chunk  = chunk;
+        g_tls_dyn_loop.active = active;
+    }
+
     DW8_RET_CDECL_VOID(c);
 }
 
@@ -181,35 +607,75 @@ static void vc_for_dynamic_next(CPU *c) {
     uint32_t out_start = DW8_ARG(c, 0);
     uint32_t out_end   = DW8_ARG(c, 1);
 
-    if (!g_dyn_loop.active || g_dyn_loop.step == 0) {
+    vcomp_team_t *team = g_tls_team;
+    if (team != NULL && g_tls_vcomp_team_size > 1) {
+        if (!team->dyn_active || team->dyn_step == 0) {
+            DW8_RET_CDECL(c, 0u);
+            return;
+        }
+        int64_t step   = (int64_t)team->dyn_step;
+        int64_t chunk  = (int64_t)team->dyn_chunk;
+        int64_t last   = (int64_t)team->dyn_last;
+        int64_t stride = chunk * step;
+
+        int64_t cur = __atomic_fetch_add(&team->dyn_cursor, stride, __ATOMIC_SEQ_CST);
+        int64_t end;
+        if (step > 0) {
+            if (cur > last) {
+                DW8_RET_CDECL(c, 0u);
+                return;
+            }
+            end = cur + (chunk - 1) * step;
+            if (end > last) end = last;
+        } else {
+            if (cur < last) {
+                DW8_RET_CDECL(c, 0u);
+                return;
+            }
+            end = cur + (chunk - 1) * step;
+            if (end < last) end = last;
+        }
+
+        if (out_start) wr32(out_start, (uint32_t)(int32_t)cur);
+        if (out_end)   wr32(out_end, (uint32_t)(int32_t)end);
+        DW8_RET_CDECL(c, 1u);
+        return;
+    }
+
+    /* Single-threaded / nested fast path */
+    if (!g_tls_dyn_loop.active || g_tls_dyn_loop.step == 0) {
         DW8_RET_CDECL(c, 0u);
         return;
     }
 
-    int32_t start = g_dyn_loop.cur;
-    int32_t end;
-    if (g_dyn_loop.step > 0) {
-        int64_t next_end = (int64_t)start + (int64_t)(g_dyn_loop.chunk - 1) * (int64_t)g_dyn_loop.step;
-        end = (next_end > g_dyn_loop.last) ? g_dyn_loop.last : (int32_t)next_end;
-        int64_t next_cur = (int64_t)end + (int64_t)g_dyn_loop.step;
-        if (next_cur > g_dyn_loop.last) {
-            g_dyn_loop.active = 0;
+    int64_t start = g_tls_dyn_loop.cur;
+    int64_t step  = (int64_t)g_tls_dyn_loop.step;
+    int64_t chunk = (int64_t)g_tls_dyn_loop.chunk;
+    int64_t last  = (int64_t)g_tls_dyn_loop.last;
+    int64_t end;
+
+    if (step > 0) {
+        int64_t next_end = start + (chunk - 1) * step;
+        end = (next_end > last) ? last : next_end;
+        int64_t next_cur = end + step;
+        if (next_cur > last) {
+            g_tls_dyn_loop.active = 0;
         } else {
-            g_dyn_loop.cur = (int32_t)next_cur;
+            g_tls_dyn_loop.cur = next_cur;
         }
     } else {
-        int64_t next_end = (int64_t)start + (int64_t)(g_dyn_loop.chunk - 1) * (int64_t)g_dyn_loop.step;
-        end = (next_end < g_dyn_loop.last) ? g_dyn_loop.last : (int32_t)next_end;
-        int64_t next_cur = (int64_t)end + (int64_t)g_dyn_loop.step;
-        if (next_cur < g_dyn_loop.last) {
-            g_dyn_loop.active = 0;
+        int64_t next_end = start + (chunk - 1) * step;
+        end = (next_end < last) ? last : next_end;
+        int64_t next_cur = end + step;
+        if (next_cur < last) {
+            g_tls_dyn_loop.active = 0;
         } else {
-            g_dyn_loop.cur = (int32_t)next_cur;
+            g_tls_dyn_loop.cur = next_cur;
         }
     }
 
-    if (out_start) wr32(out_start, (uint32_t)start);
-    if (out_end)   wr32(out_end, (uint32_t)end);
+    if (out_start) wr32(out_start, (uint32_t)(int32_t)start);
+    if (out_end)   wr32(out_end, (uint32_t)(int32_t)end);
     DW8_RET_CDECL(c, 1u);
 }
 

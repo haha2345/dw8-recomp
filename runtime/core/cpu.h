@@ -21,6 +21,14 @@
 extern "C" {
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define DW8_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define DW8_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define DW8_LIKELY(x)   (x)
+#define DW8_UNLIKELY(x) (x)
+#endif
+
 /* ---- Flat 4 GiB guest address window ---- */
 extern uint8_t *g_dw8_mem_base;
 extern uint32_t g_image_delta;
@@ -126,7 +134,11 @@ static inline uint32_t pop32(CPU *c) { uint32_t v = rd32(STACK_BASE(c) + c->esp)
 
 /* ---- Flag helpers ---- */
 static inline uint32_t parity8(uint8_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (uint32_t)(__builtin_parity((unsigned)v) ^ 1u);
+#else
     v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return (~v) & 1;
+#endif
 }
 static inline void flags_logic32(CPU *c, uint32_t r) {
     c->cf = 0; c->of = 0; c->sf = r >> 31; c->zf = (r == 0); c->pf = parity8((uint8_t)r);
@@ -180,6 +192,102 @@ static inline uint32_t flags_incs(CPU *c, uint32_t a, int sz) {
 }
 static inline uint32_t flags_decs(CPU *c, uint32_t a, int sz) {
     uint32_t keep = c->cf, r = flags_sub(c, a, 1, sz); c->cf = keep; return r;
+}
+
+/* ---- Minimal / partial-liveness flag helpers (no parity8 / AF overhead) ---- */
+static inline uint32_t flags_logic_zf(CPU *c, uint32_t r, int sz) {
+    r &= mask_sz(sz);
+    c->zf = (r == 0);
+    return r;
+}
+static inline uint32_t flags_logic_zsf(CPU *c, uint32_t r, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz);
+    r &= m;
+    c->cf = 0; c->of = 0; c->zf = (r == 0); c->sf = (r & s) != 0;
+    return r;
+}
+static inline uint32_t flags_sub_zf(CPU *c, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz);
+    a &= m; b &= m;
+    c->zf = (a == b);
+    return (a - b) & m;
+}
+static inline uint32_t flags_sub_cf_zf(CPU *c, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz);
+    a &= m; b &= m;
+    c->cf = (a < b);
+    c->zf = (a == b);
+    return (a - b) & m;
+}
+static inline uint32_t flags_sub_no_pf(CPU *c, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz);
+    a &= m; b &= m;
+    uint32_t r = (a - b) & m;
+    c->cf = (a < b); c->zf = (r == 0); c->sf = (r & s) != 0;
+    c->of = (((a ^ b) & (a ^ r)) & s) != 0;
+    return r;
+}
+static inline uint32_t flags_add_zf(CPU *c, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz);
+    uint32_t r = (a + b) & m;
+    c->zf = (r == 0);
+    return r;
+}
+static inline uint32_t flags_add_no_pf(CPU *c, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz);
+    a &= m; b &= m;
+    uint32_t r = (a + b) & m;
+    c->cf = (r < a); c->zf = (r == 0); c->sf = (r & s) != 0;
+    c->of = ((~(a ^ b) & (a ^ r)) & s) != 0;
+    return r;
+}
+static inline uint32_t flags_inc_no_pf(CPU *c, uint32_t a, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz);
+    uint32_t r = (a + 1u) & m;
+    c->zf = (r == 0); c->sf = (r & s) != 0;
+    c->of = (r == s);
+    return r;
+}
+static inline uint32_t flags_dec_no_pf(CPU *c, uint32_t a, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz);
+    a &= m;
+    uint32_t r = (a - 1u) & m;
+    c->zf = (r == 0); c->sf = (r & s) != 0;
+    c->of = (a == s);
+    return r;
+}
+static inline uint32_t flags_inc_zf(CPU *c, uint32_t a, int sz) {
+    uint32_t r = (a + 1u) & mask_sz(sz);
+    c->zf = (r == 0);
+    return r;
+}
+static inline uint32_t flags_dec_zf(CPU *c, uint32_t a, int sz) {
+    uint32_t r = (a - 1u) & mask_sz(sz);
+    c->zf = (r == 0);
+    return r;
+}
+static inline uint32_t flags_inc_sf(CPU *c, uint32_t a, int sz) {
+    uint32_t r = (a + 1u) & mask_sz(sz);
+    c->sf = (r & sign_sz(sz)) != 0;
+    return r;
+}
+static inline uint32_t flags_dec_sf(CPU *c, uint32_t a, int sz) {
+    uint32_t r = (a - 1u) & mask_sz(sz);
+    c->sf = (r & sign_sz(sz)) != 0;
+    return r;
+}
+static inline uint32_t op_shl_nf(uint32_t v, uint32_t cnt, int sz) {
+    cnt &= 31u;
+    return (v << cnt) & mask_sz(sz);
+}
+static inline uint32_t op_shr_nf(uint32_t v, uint32_t cnt, int sz) {
+    cnt &= 31u;
+    return (v & mask_sz(sz)) >> cnt;
+}
+static inline uint32_t op_sar_nf(uint32_t v, uint32_t cnt, int sz) {
+    cnt &= 31u;
+    int32_t sv = (sz == 1) ? (int32_t)(int8_t)v : (sz == 2) ? (int32_t)(int16_t)v : (int32_t)v;
+    return (uint32_t)(sv >> cnt) & mask_sz(sz);
 }
 static inline uint32_t flags_adc(CPU *c, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz), cin = c->cf & 1;
@@ -246,16 +354,28 @@ static inline uint32_t op_shrd(CPU *c, uint32_t d, uint32_t s, uint32_t cnt, int
     c->zf = (r == 0); c->sf = (r & sign_sz(sz)) != 0; c->pf = parity8((uint8_t)r); return r;
 }
 static inline uint32_t op_bsf(CPU *c, uint32_t d, uint32_t s, int sz) {
+    s &= mask_sz(sz);
+    c->zf = (s == 0);
+    if (s == 0) return d;
+#if defined(__GNUC__) || defined(__clang__)
+    return (uint32_t)__builtin_ctz(s);
+#else
     uint32_t i, n = (uint32_t)sz * 8;
-    c->zf = (s == 0); if (s == 0) return d;
     for (i = 0; i < n; i++) if (s & (1u << i)) return i;
     return d;
+#endif
 }
 static inline uint32_t op_bsr(CPU *c, uint32_t d, uint32_t s, int sz) {
+    s &= mask_sz(sz);
+    c->zf = (s == 0);
+    if (s == 0) return d;
+#if defined(__GNUC__) || defined(__clang__)
+    return 31u - (uint32_t)__builtin_clz(s);
+#else
     uint32_t i, n = (uint32_t)sz * 8;
-    c->zf = (s == 0); if (s == 0) return d;
     for (i = n; i-- > 0; ) if (s & (1u << i)) return i;
     return d;
+#endif
 }
 static inline uint32_t op_bittest(CPU *c, uint32_t d, uint32_t bit, int sz, int op) {
     uint32_t mask = 1u << (bit & ((uint32_t)sz * 8 - 1));

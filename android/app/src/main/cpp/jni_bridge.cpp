@@ -15,8 +15,10 @@
 #include <fstream>
 #include <jni.h>
 #include <mutex>
+#include <pthread.h>
 #include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 
@@ -351,11 +353,21 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
 
     // Configure SDL2 for direct Android AAudio playback without SDLActivity
     setenv("SDL_AUDIODRIVER", "aaudio", 1);
+    // Multi-core DXVK + OpenMP tuning for Snapdragon 8 Gen 2 (respects any user override)
+    setenv("DXVK_CONFIG", "dxvk.numCompilerThreads = 4; d3d9.deferSurfaceCreation = True", 0);
+    setenv("DW8_VCOMP_THREADS", "4", 0);
 #ifdef DW8_ENABLE_SDL2
     SDL_SetMainReady();
 #endif
 
     g_game_thread = std::thread([game_dir, jMaxFrames]() {
+        // Hint Android EAS to place the single-threaded game loop on the
+        // Snapdragon 8 Gen 2 Cortex-X3 prime core (3.2 GHz) while DXVK CSMT,
+        // shader compiler workers, FAudio AAudio, VCOMP workers, and KtglFsThread
+        // run across the 4x A715/A710 + 3x A510 cores.
+        (void)pthread_setname_np(pthread_self(), "DW8_Main");
+        (void)setpriority(PRIO_PROCESS, 0, -4);
+
         DW8_JNI_LOGI("Game thread started (dir=%s, maxFrames=%d, vkHandle=%p, vkGetProc=%p, turnip=%d)",
                      game_dir.c_str(), jMaxFrames,
                      dw8::android::GetActiveVulkanHandle(),

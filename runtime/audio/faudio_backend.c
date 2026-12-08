@@ -54,6 +54,7 @@ typedef struct faudio_cb_bridge {
 typedef struct {
     int      used;
     int      initialized;
+    uint32_t init_flags;
     uint32_t guest_obj;
     FAudio  *engine;
 } faudio_engine_slot_t;
@@ -88,6 +89,28 @@ static uint64_t g_stat_source_voices = 0;
 static uint64_t g_stat_buffers_submitted = 0;
 static uint64_t g_stat_bytes_submitted = 0;
 static uint64_t g_stat_callbacks_dispatched = 0;
+
+/* Optional mixed PCM WAV capture when DW8_AUDIO_DUMP_WAV=<path> is set (zero overhead when unset) */
+static pthread_mutex_t g_wav_lock = PTHREAD_MUTEX_INITIALIZER;
+static FILE           *g_wav_fp = NULL;
+static FAudio         *g_wav_eng = NULL;
+static uint32_t        g_wav_rate = 0, g_wav_ch = 0, g_wav_floats = 0, g_wav_bytes = 0;
+
+static void faudio_wav_write_hdr(FILE *fp, uint32_t rate, uint32_t ch, uint32_t bytes) {
+    uint8_t h[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 3,0, 0,0, 0,0,0,0, 0,0,0,0, 0,0, 32,0, 'd','a','t','a', 0,0,0,0 };
+    uint32_t riff = bytes + 36u, br = rate * ch * 4u; uint16_t c16 = (uint16_t)ch, ba = (uint16_t)(ch * 4u);
+    memcpy(h + 4, &riff, 4); memcpy(h + 22, &c16, 2); memcpy(h + 24, &rate, 4);
+    memcpy(h + 28, &br, 4); memcpy(h + 32, &ba, 2); memcpy(h + 40, &bytes, 4);
+    fseek(fp, 0, SEEK_SET); (void)fwrite(h, 1, 44, fp);
+}
+
+static void FAUDIOCALL faudio_wav_tee(FAudioEngineCallEXT def_proc, FAudio *audio, float *out, void *u) {
+    (void)u; def_proc(audio, out);
+    pthread_mutex_lock(&g_wav_lock);
+    if (g_wav_fp && out && g_wav_floats && fwrite(out, sizeof(float), g_wav_floats, g_wav_fp) == g_wav_floats)
+        g_wav_bytes += g_wav_floats * (uint32_t)sizeof(float);
+    pthread_mutex_unlock(&g_wav_lock);
+}
 
 /* Dedicated callback dispatcher thread state */
 static pthread_mutex_t g_cb_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -383,6 +406,9 @@ uint32_t dw8_faudio_engine_release(uint32_t guest_obj) {
     if (!eng) return 0u;
     uint32_t ref = FAudio_Release(eng);
     if (ref == 0u) {
+        pthread_mutex_lock(&g_wav_lock);
+        if (g_wav_eng == eng) g_wav_eng = NULL;
+        pthread_mutex_unlock(&g_wav_lock);
         pthread_mutex_lock(&g_faudio_lock);
         for (int i = 0; i < DW8_MAX_FAUDIO_VOICES; ++i) {
             if (g_voices[i].used && g_voices[i].engine == eng) {
@@ -423,6 +449,10 @@ uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32
 
     /* Sanitize flags & processor: FAudio asserts processor == FAUDIO_DEFAULT_PROCESSOR */
     uint32_t safe_flags = flags & FAUDIO_1024_QUANTUM;
+    pthread_mutex_lock(&g_faudio_lock);
+    s = find_engine_locked(guest_obj);
+    if (s) s->init_flags = safe_flags;
+    pthread_mutex_unlock(&g_faudio_lock);
     uint32_t hr = FAudio_Initialize(eng, safe_flags, FAUDIO_DEFAULT_PROCESSOR);
     fprintf(stderr, "[faudio] IXAudio2::Initialize(flags=0x%X -> 0x%X) -> 0x%08X\n",
             flags, safe_flags, hr);
@@ -491,6 +521,23 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
 
     FAudioVoiceDetails vd;
     FAudioVoice_GetVoiceDetails(mv, &vd);
+    const char *wav_path = getenv("DW8_AUDIO_DUMP_WAV");
+    if (wav_path && wav_path[0] && !g_wav_fp) {
+        uint32_t init_flags = 0;
+        pthread_mutex_lock(&g_faudio_lock);
+        faudio_engine_slot_t *es = find_engine_locked(guest_engine);
+        if (es) init_flags = es->init_flags;
+        pthread_mutex_unlock(&g_faudio_lock);
+        pthread_mutex_lock(&g_wav_lock);
+        if (!g_wav_fp && (g_wav_fp = fopen(wav_path, "wb")) != NULL) {
+            uint32_t q = (init_flags & FAUDIO_1024_QUANTUM) ? (uint32_t)(vd.InputSampleRate / (1000.0 / (64.0 / 3.0))) : (vd.InputSampleRate / 100u);
+            g_wav_eng = eng; g_wav_rate = vd.InputSampleRate; g_wav_ch = vd.InputChannels; g_wav_floats = q * vd.InputChannels; g_wav_bytes = 0;
+            faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, 0u);
+            FAudio_SetEngineProcedureEXT(eng, faudio_wav_tee, NULL);
+            fprintf(stderr, "[faudio] Capturing mixed IEEE-float WAV -> %s (%uch @ %uHz)\n", wav_path, g_wav_ch, g_wav_rate);
+        }
+        pthread_mutex_unlock(&g_wav_lock);
+    }
     __atomic_fetch_add(&g_stat_master_voices, 1u, __ATOMIC_RELAXED);
     fprintf(stderr, "[faudio] CreateMasteringVoice -> guest 0x%08X (%p, %uch @ %uHz)\n",
             guest_voice_obj, (void *)mv, vd.InputChannels, vd.InputSampleRate);
@@ -988,6 +1035,13 @@ uint32_t dw8_faudio_source_set_sample_rate(uint32_t guest_voice, uint32_t new_ra
 }
 
 void dw8_faudio_shutdown(void) {
+    pthread_mutex_lock(&g_wav_lock);
+    if (g_wav_fp) {
+        if (g_wav_eng) { FAudio_SetEngineProcedureEXT(g_wav_eng, NULL, NULL); g_wav_eng = NULL; }
+        faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, g_wav_bytes);
+        fclose(g_wav_fp); g_wav_fp = NULL;
+    }
+    pthread_mutex_unlock(&g_wav_lock);
     pthread_mutex_lock(&g_cb_lock);
     int was_started = g_cb_thread_started;
     g_cb_shutdown = 1;

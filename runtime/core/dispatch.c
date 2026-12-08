@@ -61,7 +61,7 @@ void dw8_dispatch_set_trace(int enabled) {
 }
 
 /* ---- Native CRT overrides for MSVC asm memcpy/memmove/memset (which use inline .text jump tables) ---- */
-static void crt_native_memmove(CPU *c) {
+void dw8_crt_native_memmove(CPU *c) {
     uint32_t dst = rd32(c->esp + 4u);
     uint32_t src = rd32(c->esp + 8u);
     uint32_t len = rd32(c->esp + 12u);
@@ -72,7 +72,7 @@ static void crt_native_memmove(CPU *c) {
     c->esp += 4u;
 }
 
-static void crt_native_memset(CPU *c) {
+void dw8_crt_native_memset(CPU *c) {
     uint32_t dst = rd32(c->esp + 4u);
     uint32_t val = rd32(c->esp + 8u);
     uint32_t len = rd32(c->esp + 12u);
@@ -135,9 +135,9 @@ int dw8_dispatch_init(void) {
     /* Replace MSVC 2010 hand-written asm memcpy/memmove/memset (which embed
        inline .text jump tables) with native C implementations when running Launch.exe */
     if (count > 16u) {
-        override_lifted_fn(0x005B1DD0u, crt_native_memmove); /* memcpy */
-        override_lifted_fn(0x005B3A90u, crt_native_memmove); /* memmove */
-        override_lifted_fn(0x005B3910u, crt_native_memset);  /* memset */
+        override_lifted_fn(0x005B1DD0u, dw8_crt_native_memmove); /* memcpy */
+        override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove); /* memmove */
+        override_lifted_fn(0x005B3910u, dw8_crt_native_memset);  /* memset */
     }
     return 0;
 }
@@ -273,16 +273,32 @@ void dw8_recomp_todo(uint32_t va, const char *text) {
 }
 
 void dispatch(CPU *c, uint32_t target_va) {
-    /* 1. Synthetic IAT import thunks: 0x0E000000..0x0E0FFFFF */
-    if (target_va >= DW8_IAT_THUNK_BASE && target_va < DW8_IAT_THUNK_END) {
+    /* 1. Fast path: lifted .text functions (all below DW8_IAT_THUNK_BASE = 0x0E000000) */
+    if (DW8_LIKELY(target_va < DW8_IAT_THUNK_BASE)) {
+        if (DW8_LIKELY(g_fn_table != NULL && target_va != 0u)) {
+            uint32_t idx = hash_va(target_va) & g_fn_mask;
+            while (g_fn_table[idx].va != 0u) {
+                if (DW8_LIKELY(g_fn_table[idx].va == target_va)) {
+                    g_fn_table[idx].fn(c);
+                    return;
+                }
+                idx = (idx + 1u) & g_fn_mask;
+            }
+        }
+        dw8_dump_cpu(c, "Unknown dispatch target VA", target_va);
+        exit(1);
+    }
+
+    /* 2. Synthetic IAT import thunks: 0x0E000000..0x0E0FFFFF */
+    if (target_va < DW8_IAT_THUNK_END) {
         uint32_t idx = (target_va - DW8_IAT_THUNK_BASE) >> 2;
-        if (idx < g_import_count) {
+        if (DW8_LIKELY(idx < g_import_count)) {
             import_entry_t *e = &g_imports[idx];
-            if (g_trace_imports) {
+            if (DW8_UNLIKELY(g_trace_imports)) {
                 fprintf(stderr, "[IAT] %s!%s (ret=0x%08X esp=0x%08X)\n",
                         e->dll, e->name, rd32(c->esp), c->esp);
             }
-            if (e->fn) {
+            if (DW8_LIKELY(e->fn != NULL)) {
                 e->fn(c);
                 return;
             }
@@ -295,16 +311,16 @@ void dispatch(CPU *c, uint32_t target_va) {
         exit(1);
     }
 
-    /* 2. Synthetic COM method thunks: 0x0E100000..0x0E17FFFF */
+    /* 3. Synthetic COM method thunks: 0x0E100000..0x0E17FFFF */
     if (target_va >= DW8_COM_THUNK_BASE && target_va < DW8_COM_THUNK_END) {
         uint32_t id = (target_va - DW8_COM_THUNK_BASE) >> 2;
-        if (id < g_com_method_count) {
+        if (DW8_LIKELY(id < g_com_method_count)) {
             com_method_entry_t *m = &g_com_methods[id];
-            if (g_trace_imports) {
+            if (DW8_UNLIKELY(g_trace_imports)) {
                 fprintf(stderr, "[COM] %s::%s (this=0x%08X ret=0x%08X)\n",
                         m->iface, m->method, rd32(c->esp + 4u), rd32(c->esp));
             }
-            if (m->fn) {
+            if (DW8_LIKELY(m->fn != NULL)) {
                 m->fn(c);
                 return;
             }
@@ -316,10 +332,10 @@ void dispatch(CPU *c, uint32_t target_va) {
         exit(1);
     }
 
-    /* 3. Lifted .text functions */
-    if (g_fn_table && target_va != 0) {
+    /* Fallback: lifted table check for any VA >= DW8_COM_THUNK_END */
+    if (g_fn_table) {
         uint32_t idx = hash_va(target_va) & g_fn_mask;
-        while (g_fn_table[idx].va != 0) {
+        while (g_fn_table[idx].va != 0u) {
             if (g_fn_table[idx].va == target_va) {
                 g_fn_table[idx].fn(c);
                 return;

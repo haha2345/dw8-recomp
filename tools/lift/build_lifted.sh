@@ -17,6 +17,7 @@ OBJ_DIR="$BUILD_DIR/obj"
 ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted.a"
 CHUNK_SIZE="${DW8_CHUNK_SIZE:-500}"
 JOBS="${DW8_JOBS:-$(nproc)}"
+OPT_LEVEL="${DW8_OPT_LEVEL:--O2}"
 
 if command -v llvm-ar >/dev/null 2>&1; then
     AR_BIN="llvm-ar"
@@ -35,16 +36,16 @@ echo "[2/4] Verifying RECOMP_TODO count across generated/chunks/..."
 TODO_COUNT="$((grep -c "RECOMP_TODO(" "$CHUNKS_DIR"/dw8_chunk_*.c || true) | awk -F: '{s+=$2} END{print s+0}')"
 echo "      RECOMP_TODO total: $TODO_COUNT"
 
-echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN -O1..."
+echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN $OPT_LEVEL..."
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR" "$BUILD_DIR"
 
-export CLANG_BIN REPO_ROOT OBJ_DIR
+export CLANG_BIN REPO_ROOT OBJ_DIR OPT_LEVEL
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
     xargs -0 -P "$JOBS" -I {} bash -c '
         src="$1"
         base="$(basename "$src" .c)"
-        "$CLANG_BIN" -O1 -std=c11 \
+        "$CLANG_BIN" $OPT_LEVEL -std=c11 \
             -I"$REPO_ROOT/runtime/core" \
             -Wno-unused-label \
             -Wno-unused-variable \

@@ -21,7 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -41,6 +43,7 @@ static uint32_t g_std_handles[3] = { 0xFFFFFF01u, 0xFFFFFF02u, 0xFFFFFF03u }; /*
 
 static _Thread_local uint32_t g_tls_last_error = 0;
 static _Thread_local uint32_t g_tls_tid = 0;
+static _Thread_local int      g_tls_thread_priority = 0;
 static uint32_t g_next_tid = 1000u;
 
 void dw8_win32_set_game_dir(const char *dir) {
@@ -285,6 +288,7 @@ typedef struct {
             int             suspended;
             int             exited;
             int             priority;
+            pid_t           ktid;
         } thread;
         struct {
             DIR *dir;
@@ -403,6 +407,24 @@ typedef struct {
     uint32_t stack_size;
 } thread_boot_t;
 
+static int win32_prio_to_nice(int prio) {
+    if (prio <= -15) return 15; /* THREAD_PRIORITY_IDLE */
+    if (prio <= -2)  return 10; /* THREAD_PRIORITY_LOWEST */
+    if (prio == -1)  return 5;  /* THREAD_PRIORITY_BELOW_NORMAL */
+    if (prio == 0)   return 0;  /* THREAD_PRIORITY_NORMAL */
+    if (prio == 1)   return -4; /* THREAD_PRIORITY_ABOVE_NORMAL */
+    if (prio == 2)   return -8; /* THREAD_PRIORITY_HIGHEST */
+    return -12;                 /* THREAD_PRIORITY_TIME_CRITICAL */
+}
+
+static void apply_win32_thread_priority(pid_t ktid, int prio) {
+    /* Best-effort: lowering priority (positive nice) lets background streaming
+     * threads (KtglFsThread_*) yield cleanly; raising priority ignores EPERM
+     * safely on non-root Linux/Android. */
+    int nice_val = win32_prio_to_nice(prio);
+    (void)setpriority(PRIO_PROCESS, (id_t)ktid, nice_val);
+}
+
 static void *guest_thread_trampoline(void *arg) {
     thread_boot_t *tb = (thread_boot_t *)arg;
     kobj_t *obj = tb->obj;
@@ -410,13 +432,21 @@ static void *guest_thread_trampoline(void *arg) {
     free(tb);
 
     pthread_mutex_lock(&obj->u.thread.mtx);
+#ifdef SYS_gettid
+    obj->u.thread.ktid = (pid_t)syscall(SYS_gettid);
+#endif
     while (obj->u.thread.suspended) {
         pthread_cond_wait(&obj->u.thread.cv, &obj->u.thread.mtx);
     }
+    int init_prio = obj->u.thread.priority;
     pthread_mutex_unlock(&obj->u.thread.mtx);
 
     g_tls_tid = obj->u.thread.tid;
     g_tls_thread_obj = obj;
+    g_tls_thread_priority = init_prio;
+    if (init_prio != 0) {
+        apply_win32_thread_priority(0, init_prio);
+    }
 
     uint32_t stack_bottom = 0;
     uint32_t stack_top = dw8_stack_alloc(stack_size ? stack_size : (2u * 1024u * 1024u), &stack_bottom);
@@ -829,13 +859,19 @@ static void k32_GetVersionExA(CPU *c) {
 static void k32_GetSystemInfo(CPU *c) {
     uint32_t va = DW8_ARG(c, 0);
     if (va) {
+        long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+        uint32_t num_cpus = (nproc > 0) ? (uint32_t)nproc : 4u;
+        if (num_cpus < 2u) num_cpus = 2u;
+        if (num_cpus > 8u) num_cpus = 8u;
+        uint32_t proc_mask = (1u << num_cpus) - 1u;
+
         memset(DW8_PTR(va), 0, 36);
         wr16(va + 0, 0u);          /* PROCESSOR_ARCHITECTURE_INTEL */
         wr32(va + 4, 4096u);       /* dwPageSize */
         wr32(va + 8, 0x00010000u); /* lpMinimumApplicationAddress */
         wr32(va + 12, 0x7FFEFFFFu);/* lpMaximumApplicationAddress */
-        wr32(va + 16, 0x0000000Fu);/* dwActiveProcessorMask */
-        wr32(va + 20, 4u);         /* dwNumberOfProcessors */
+        wr32(va + 16, proc_mask);  /* dwActiveProcessorMask */
+        wr32(va + 20, num_cpus);   /* dwNumberOfProcessors */
         wr32(va + 24, 586u);       /* PROCESSOR_INTEL_PENTIUM */
         wr32(va + 28, 65536u);     /* dwAllocationGranularity */
         wr16(va + 32, 6u);         /* wProcessorLevel */
@@ -1463,13 +1499,43 @@ static void k32_OpenThread(CPU *c) {
 }
 
 static void k32_SetThreadPriority(CPU *c) {
-    kobj_t *obj = htbl_get(DW8_ARG(c, 0));
-    if (obj && obj->kind == HOBJ_THREAD) obj->u.thread.priority = (int)DW8_ARG(c, 1);
+    uint32_t h = DW8_ARG(c, 0);
+    int prio = (int)(int32_t)DW8_ARG(c, 1);
+    if (h == 0xFFFFFFFEu) { /* GetCurrentThread() pseudo-handle */
+        g_tls_thread_priority = prio;
+        if (g_tls_thread_obj && g_tls_thread_obj->kind == HOBJ_THREAD) {
+            pthread_mutex_lock(&g_tls_thread_obj->u.thread.mtx);
+            g_tls_thread_obj->u.thread.priority = prio;
+            pthread_mutex_unlock(&g_tls_thread_obj->u.thread.mtx);
+        }
+        apply_win32_thread_priority(0, prio);
+        DW8_RET_STDCALL(c, 2, 1);
+        return;
+    }
+    kobj_t *obj = htbl_get(h);
+    if (obj && obj->kind == HOBJ_THREAD) {
+        pthread_mutex_lock(&obj->u.thread.mtx);
+        obj->u.thread.priority = prio;
+        pid_t ktid = obj->u.thread.ktid;
+        int exited = obj->u.thread.exited;
+        pthread_mutex_unlock(&obj->u.thread.mtx);
+        if (obj == g_tls_thread_obj) {
+            g_tls_thread_priority = prio;
+            apply_win32_thread_priority(0, prio);
+        } else if (!exited && ktid > 0) {
+            apply_win32_thread_priority(ktid, prio);
+        }
+    }
     DW8_RET_STDCALL(c, 2, 1);
 }
 
 static void k32_GetThreadPriority(CPU *c) {
-    kobj_t *obj = htbl_get(DW8_ARG(c, 0));
+    uint32_t h = DW8_ARG(c, 0);
+    if (h == 0xFFFFFFFEu) {
+        DW8_RET_STDCALL(c, 1, (uint32_t)g_tls_thread_priority);
+        return;
+    }
+    kobj_t *obj = htbl_get(h);
     int p = (obj && obj->kind == HOBJ_THREAD) ? obj->u.thread.priority : 0;
     DW8_RET_STDCALL(c, 1, (uint32_t)p);
 }

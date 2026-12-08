@@ -4,6 +4,8 @@
  * Standalone runtime & PE loader verification harness (does not require
  * libdw8_lifted.a; provides a small stub lifted table).
  */
+#define _POSIX_C_SOURCE 200809L
+
 #include "../runtime/core/cpu.h"
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
@@ -22,14 +24,143 @@ static void stub_microtask(CPU *c) {
     /* __cdecl void microtask(uint32_t a, uint32_t b) */
     uint32_t a = DW8_ARG(c, 0);
     uint32_t b = DW8_ARG(c, 1);
-    g_microtask_sum = a + b;
+    __atomic_store_n(&g_microtask_sum, a + b, __ATOMIC_RELEASE);
+    DW8_RET_CDECL_VOID(c);
+}
+
+/* Multi-threaded VCOMP100 verification state */
+static uint32_t g_mt_static_tibs[8];
+static uint32_t g_mt_static_participants = 0;
+static uint32_t g_mt_dyn_chunk_errors = 0;
+static uint32_t g_mt_dyn_barrier_errors = 0;
+
+static void stub_vcomp_mt_static(CPU *c) {
+    /* __cdecl void mt_static(uint32_t counts_va, uint32_t total_iters) */
+    uint32_t counts_va   = DW8_ARG(c, 0);
+    uint32_t total_iters = DW8_ARG(c, 1);
+
+    /* Record participating worker TIB (verifying private TIB/stack per worker) */
+    uint32_t slot = __atomic_fetch_add(&g_mt_static_participants, 1u, __ATOMIC_SEQ_CST);
+    if (slot < 8u) {
+        g_mt_static_tibs[slot] = c->fs_base;
+    }
+
+    /* Overwrite stack arg1 in place (mimics Launch.exe 0x009ccff0 invariant!) */
+    wr32(c->esp + 8u, 0xDEADBEEFu);
+
+    /* Reserve 16 bytes on private guest stack for {loops, start, stride} */
+    uint32_t saved_esp = c->esp;
+    c->esp -= 16u;
+    uint32_t p_loops  = c->esp + 0u;
+    uint32_t p_start  = c->esp + 4u;
+    uint32_t p_stride = c->esp + 8u;
+
+    /* _vcomp_for_static_init(0, total_iters-1, 1, 1, &loops, 0, &start, &stride, 0) */
+    uint32_t iat_static_init = rd32(0x009D32C0u);
+    uint32_t iat_static_end  = rd32(0x009D32BCu);
+    uint32_t iat_barrier     = rd32(0x009D32ACu);
+
+    push32(c, 0u);                  /* p_last_chunk */
+    push32(c, p_stride);            /* p_stride */
+    push32(c, p_start);             /* p_start */
+    push32(c, 0u);                  /* p_begin */
+    push32(c, p_loops);             /* p_loops */
+    push32(c, 1u);                  /* chunk = 1 */
+    push32(c, 1u);                  /* step = 1 */
+    push32(c, total_iters - 1u);    /* last */
+    push32(c, 0u);                  /* first */
+    push32(c, 0x00401290u);
+    dispatch(c, iat_static_init);
+    c->esp += 36u;
+
+    uint32_t loops  = rd32(p_loops);
+    int32_t  idx    = (int32_t)rd32(p_start);
+    int32_t  stride = (int32_t)rd32(p_stride);
+    for (uint32_t k = 0; k < loops; ++k) {
+        if (idx >= 0 && (uint32_t)idx < total_iters) {
+            atomic_xadd32(counts_va + (uint32_t)idx * 4u, 1u);
+        }
+        idx += stride;
+    }
+
+    push32(c, 0x00401294u);
+    dispatch(c, iat_static_end);
+
+    push32(c, 0x00401298u);
+    dispatch(c, iat_barrier);
+
+    c->esp = saved_esp;
+    DW8_RET_CDECL_VOID(c);
+}
+
+static void stub_vcomp_mt_dynamic(CPU *c) {
+    /* __cdecl void mt_dynamic(uint32_t counts_va, uint32_t phase2_va, uint32_t total_iters) */
+    uint32_t counts_va   = DW8_ARG(c, 0);
+    uint32_t phase2_va   = DW8_ARG(c, 1);
+    uint32_t total_iters = DW8_ARG(c, 2);
+
+    uint32_t saved_esp = c->esp;
+    c->esp -= 16u;
+    uint32_t p_idx = c->esp + 0u;
+    uint32_t p_end = c->esp + 4u;
+
+    uint32_t iat_dyn_init = rd32(0x009D32B4u);
+    uint32_t iat_dyn_next = rd32(0x009D32B0u);
+    uint32_t iat_barrier  = rd32(0x009D32ACu);
+
+    /* _vcomp_for_dynamic_init(0x62, 0, total_iters - 1, 1, 1) */
+    push32(c, 1u);                  /* chunk = 1 */
+    push32(c, 1u);                  /* step = 1 */
+    push32(c, total_iters - 1u);    /* last */
+    push32(c, 0u);                  /* first */
+    push32(c, 0x62u);               /* flags */
+    push32(c, 0x004012A0u);
+    dispatch(c, iat_dyn_init);
+    c->esp += 20u;
+
+    /* Overwrite stack arg2 in place (mimics Launch.exe 0x009ccf80 invariant!) */
+    wr32(saved_esp + 12u, 0xBAD0C0DEu);
+
+    for (;;) {
+        push32(c, p_end);
+        push32(c, p_idx);
+        push32(c, 0x004012A4u);
+        dispatch(c, iat_dyn_next);
+        c->esp += 8u;
+        if (c->eax == 0u) break;
+
+        uint32_t cur = rd32(p_idx);
+        uint32_t end = rd32(p_end);
+        if (cur != end) {
+            __atomic_fetch_add(&g_mt_dyn_chunk_errors, 1u, __ATOMIC_RELAXED);
+        }
+        if (cur < total_iters) {
+            atomic_xadd32(counts_va + cur * 4u, 1u);
+        }
+    }
+
+    /* Explicit team barrier before verifying all iterations completed */
+    push32(c, 0x004012A8u);
+    dispatch(c, iat_barrier);
+
+    for (uint32_t i = 0; i < total_iters; ++i) {
+        if (rd32(counts_va + i * 4u) != 1u) {
+            __atomic_fetch_add(&g_mt_dyn_barrier_errors, 1u, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+    atomic_xadd32(phase2_va, 1u);
+
+    c->esp = saved_esp;
     DW8_RET_CDECL_VOID(c);
 }
 
 const dw8_func_entry_t g_dw8_lifted_funcs[] = {
     { 0x00401000u, stub_microtask },
+    { 0x00401010u, stub_vcomp_mt_static },
+    { 0x00401020u, stub_vcomp_mt_dynamic },
 };
-const uint32_t g_dw8_lifted_count = 1u;
+const uint32_t g_dw8_lifted_count = 3u;
 
 #define CHECK(cond, msg) do { \
     if (!(cond)) { \
@@ -44,6 +175,9 @@ int main(int argc, char **argv) {
     const char *exe_path = (argc > 1)
         ? argv[1]
         : "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8/Launch.exe";
+
+    /* Default to 4-thread VCOMP pool for deterministic MT smoke testing unless overridden */
+    setenv("DW8_VCOMP_THREADS", "4", 0);
 
     printf("=== dw8-recomp Runtime Smoke Test ===\n");
 
@@ -265,6 +399,110 @@ int main(int argc, char **argv) {
         dispatch(&cpu, rd32(rd32(dev_obj) + 95u * 4u));
         CHECK(cpu.eax == DW8_S_OK && fabsf(rdss(readback) - 6.0f) < 1e-5f && cpu.esp == esp0,
               "ID3DXConstantTable::SetMatrix bound matrix into device VS constant c4..c7");
+    }
+
+    /* 12. Test Mode-B Multi-Threaded VCOMP100 Thread Pool (T = 4: static, dynamic chunk=1, barrier) */
+    {
+        uint32_t iat_get_procs = rd32(0x009D32A8u); /* omp_get_num_procs */
+        uint32_t iat_omp_set   = rd32(0x009D32A4u); /* omp_set_num_threads */
+        uint32_t iat_vc_set    = rd32(0x009D32C4u); /* _vcomp_set_num_threads */
+
+        push32(&cpu, 0x00401270u);
+        dispatch(&cpu, iat_get_procs);
+        uint32_t pool_procs = cpu.eax;
+        CHECK(pool_procs >= 4u && cpu.esp == esp0,
+              "VCOMP100!omp_get_num_procs returned >= 4 worker threads");
+
+        /* 12a. One-shot _vcomp_set_num_threads(4) + static cyclic partitioning (64 iters) */
+        const uint32_t kStaticN = 64u;
+        uint32_t static_counts = dw8_heap_alloc(kStaticN * 4u, 1);
+        g_mt_static_participants = 0u;
+        memset(g_mt_static_tibs, 0, sizeof(g_mt_static_tibs));
+
+        push32(&cpu, 1u);
+        push32(&cpu, 0x00401272u);
+        dispatch(&cpu, iat_omp_set); /* persistent default = 1 */
+        cpu.esp += 4u;
+
+        push32(&cpu, 4u);
+        push32(&cpu, 0x00401274u);
+        dispatch(&cpu, iat_vc_set);  /* one-shot override = 4 */
+        cpu.esp += 4u;
+
+        push32(&cpu, kStaticN);          /* arg1: total_iters */
+        push32(&cpu, static_counts);     /* arg0: counts_va */
+        push32(&cpu, 0x00401010u);       /* microtask: stub_vcomp_mt_static */
+        push32(&cpu, 2u);                /* nargs = 2 */
+        push32(&cpu, 1u);                /* ifval = 1 */
+        push32(&cpu, 0x00401278u);
+        dispatch(&cpu, iat_vcomp_fork);
+        cpu.esp += 20u;
+
+        int static_ok = 1;
+        for (uint32_t i = 0; i < kStaticN; ++i) {
+            if (rd32(static_counts + i * 4u) != 1u) { static_ok = 0; break; }
+        }
+        int unique_tibs = 0;
+        for (uint32_t i = 0; i < g_mt_static_participants && i < 8u; ++i) {
+            if (g_mt_static_tibs[i] < DW8_TIB_BASE || g_mt_static_tibs[i] >= DW8_TIB_END) continue;
+            int dup = 0;
+            for (uint32_t j = 0; j < i; ++j) {
+                if (g_mt_static_tibs[j] == g_mt_static_tibs[i]) { dup = 1; break; }
+            }
+            if (!dup) unique_tibs++;
+        }
+        CHECK(static_ok && g_mt_static_participants == 4u && unique_tibs == 4 && cpu.esp == esp0,
+              "VCOMP100 MT static(1) across 4 threads executed all 64 iters once with 4 unique TIBs & exact ESP");
+
+        /* 12b. Persistent omp_set_num_threads(4) + dynamic(chunk=1) atomic queue + explicit _vcomp_barrier */
+        const uint32_t kDynN = 128u;
+        uint32_t dyn_counts = dw8_heap_alloc(kDynN * 4u, 1);
+        uint32_t phase2_cnt = dw8_heap_alloc(4u, 1);
+        g_mt_dyn_chunk_errors = 0u;
+        g_mt_dyn_barrier_errors = 0u;
+
+        push32(&cpu, 4u);
+        push32(&cpu, 0x0040127Cu);
+        dispatch(&cpu, iat_omp_set);
+        cpu.esp += 4u;
+
+        push32(&cpu, kDynN);             /* arg2: total_iters */
+        push32(&cpu, phase2_cnt);        /* arg1: phase2_va */
+        push32(&cpu, dyn_counts);        /* arg0: counts_va */
+        push32(&cpu, 0x00401020u);       /* microtask: stub_vcomp_mt_dynamic */
+        push32(&cpu, 3u);                /* nargs = 3 */
+        push32(&cpu, 1u);                /* ifval = 1 */
+        push32(&cpu, 0x00401280u);
+        dispatch(&cpu, iat_vcomp_fork);
+        cpu.esp += 24u;
+
+        int dyn_ok = 1;
+        for (uint32_t i = 0; i < kDynN; ++i) {
+            if (rd32(dyn_counts + i * 4u) != 1u) { dyn_ok = 0; break; }
+        }
+        CHECK(dyn_ok && g_mt_dyn_chunk_errors == 0u && g_mt_dyn_barrier_errors == 0u &&
+              rd32(phase2_cnt) == 4u && cpu.esp == esp0,
+              "VCOMP100 MT dynamic(1) + _vcomp_barrier across 4 threads executed all 128 iters once with 0 races");
+
+        /* 12c. ifval == 0 forces synchronous T == 1 execution even with omp_set_num_threads(4) */
+        memset(DW8_PTR(dyn_counts), 0, kDynN * 4u);
+        wr32(phase2_cnt, 0u);
+        push32(&cpu, kDynN);
+        push32(&cpu, phase2_cnt);
+        push32(&cpu, dyn_counts);
+        push32(&cpu, 0x00401020u);
+        push32(&cpu, 3u);
+        push32(&cpu, 0u);                /* ifval = 0 -> single thread */
+        push32(&cpu, 0x00401284u);
+        dispatch(&cpu, iat_vcomp_fork);
+        cpu.esp += 24u;
+
+        int dyn_if0_ok = 1;
+        for (uint32_t i = 0; i < kDynN; ++i) {
+            if (rd32(dyn_counts + i * 4u) != 1u) { dyn_if0_ok = 0; break; }
+        }
+        CHECK(dyn_if0_ok && rd32(phase2_cnt) == 1u && cpu.esp == esp0,
+              "VCOMP100 _vcomp_fork(ifval=0) ran synchronously on T=1 with exact ESP balance");
     }
 
     dw8_dispatch_shutdown();
