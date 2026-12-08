@@ -10,15 +10,20 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -31,6 +36,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 
 /**
  * Retroid Pocket 6 (Snapdragon 8 Gen 2 / Adreno 740, arm64-v8a) launcher UI for dw8-recomp.
@@ -129,8 +135,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeStartGame(gameDir: String, maxFrames: Int): Boolean
     private external fun nativeStopGame()
     private external fun nativeGetRuntimeStatus(): String
+    private external fun nativeOnGamepadButton(btnIdx: Int, down: Boolean)
+    private external fun nativeOnGamepadAxis(axisIdx: Int, value: Int)
+    private external fun nativeOnGamepadPov(povHundredthsDeg: Int)
+    private external fun nativeOnKey(dikCode: Int, down: Boolean)
+    private external fun nativeSetInputGamepadConnected(connected: Boolean)
 
     // UI references
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var launcherScroll: ScrollView
+    private lateinit var rightPane: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var gameDirInput: EditText
     private lateinit var driverSpinner: Spinner
@@ -165,10 +179,30 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var voiceValText: TextView
 
     private lateinit var launchButton: Button
+    private lateinit var saveOnlyButton: Button
+    private lateinit var stopButton: Button
     private lateinit var surfaceView: SurfaceView
 
     private var customDriverZipPath: String = ""
     private var syncingPreset = false
+    private var gameRunning = false
+    private var launcherOverlayVisible = true
+
+    // Physical gamepad & D-Pad/hat tracking for Retroid Pocket 6
+    private var dpadUp = false
+    private var dpadRight = false
+    private var dpadDown = false
+    private var dpadLeft = false
+    private var hatUp = false
+    private var hatRight = false
+    private var hatDown = false
+    private var hatLeft = false
+    private var lastPov: Int = -1
+    private var analogL2Down = false
+    private var analogR2Down = false
+    private var selectHeld = false
+    private var startHeld = false
+    private var lastBackPressMs: Long = 0L
 
     @Suppress("DEPRECATION")
     private fun launchFolderPicker() {
@@ -229,15 +263,365 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         nativeStopGame()
+        gameRunning = false
         super.onDestroy()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_START) {
+        if ((!gameRunning || launcherOverlayVisible) && keyCode == KeyEvent.KEYCODE_BUTTON_START) {
             onLaunchClicked()
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val action = event.action
+        val keyCode = event.keyCode
+
+        // Always allow hardware volume keys to control Android media volume
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        if (gameRunning && launcherOverlayVisible) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && keyCode == KeyEvent.KEYCODE_BACK) {
+                launcherOverlayVisible = false
+                setGameFullscreenMode(true)
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        if (!gameRunning) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return super.dispatchKeyEvent(event)
+        }
+        val isDown = (action == KeyEvent.ACTION_DOWN)
+
+        // Double-press BACK within 600ms toggles launcher overlay cleanly
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (isDown && event.repeatCount == 0) {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastBackPressMs <= 600L) {
+                    lastBackPressMs = 0L
+                    showLauncherOverlay()
+                } else {
+                    lastBackPressMs = now
+                }
+            }
+            return true
+        }
+
+        // Suppress Android key-repeat spam for held gamepad/keyboard inputs
+        if (isDown && event.repeatCount > 0) {
+            if (mapGamepadButton(keyCode) >= 0 || isDpadKey(keyCode) || mapAndroidKeyToDik(keyCode) != 0) {
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // Standard DirectInput 12-button gamepad layout (Retroid Pocket 6)
+        val btnIdx = mapGamepadButton(keyCode)
+        if (btnIdx >= 0) {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) selectHeld = isDown
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_START) startHeld = isDown
+
+            // Select + Start held together toggles launcher UI overlay
+            if (isDown && selectHeld && startHeld) {
+                showLauncherOverlay()
+                return true
+            }
+
+            nativeOnGamepadButton(btnIdx, isDown)
+            return true
+        }
+
+        // Physical D-Pad -> DirectInput POV (0 / 9000 / 18000 / 27000 + diagonals)
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                dpadUp = isDown
+                updateGamepadPov()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                dpadRight = isDown
+                updateGamepadPov()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                dpadDown = isDown
+                updateGamepadPov()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                dpadLeft = isDown
+                updateGamepadPov()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER -> {
+                nativeOnGamepadButton(0, isDown)
+                return true
+            }
+        }
+
+        // External USB/Bluetooth keyboard passthrough -> DIK_* scancodes
+        val dik = mapAndroidKeyToDik(keyCode)
+        if (dik != 0) {
+            nativeOnKey(dik, isDown)
+            return true
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!gameRunning || launcherOverlayVisible) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+        val src = event.source
+        val isGamepadAxis = ((src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) ||
+            ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
+        if (!isGamepadAxis || event.action != MotionEvent.ACTION_MOVE) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+
+        val lx = event.getAxisValue(MotionEvent.AXIS_X)
+        val ly = event.getAxisValue(MotionEvent.AXIS_Y)
+        val rx = pickDominantAxis(
+            event.getAxisValue(MotionEvent.AXIS_Z),
+            event.getAxisValue(MotionEvent.AXIS_RX)
+        )
+        val ry = pickDominantAxis(
+            event.getAxisValue(MotionEvent.AXIS_RZ),
+            event.getAxisValue(MotionEvent.AXIS_RY)
+        )
+
+        nativeOnGamepadAxis(0, scaleAxisWithDeadzone(lx))
+        nativeOnGamepadAxis(1, scaleAxisWithDeadzone(ly))
+        nativeOnGamepadAxis(2, scaleAxisWithDeadzone(rx))
+        nativeOnGamepadAxis(5, scaleAxisWithDeadzone(ry))
+
+        // Analog triggers -> L2 (btn 6) / R2 (btn 7) with 0.25 threshold (only push transitions)
+        val lTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE)
+        )
+        val rTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS)
+        )
+        val l2Now = lTrig > 0.25f
+        val r2Now = rTrig > 0.25f
+        if (l2Now != analogL2Down) {
+            analogL2Down = l2Now
+            nativeOnGamepadButton(6, l2Now)
+        }
+        if (r2Now != analogR2Down) {
+            analogR2Down = r2Now
+            nativeOnGamepadButton(7, r2Now)
+        }
+
+        // Hat switch D-Pad (AXIS_HAT_X / AXIS_HAT_Y) -> POV
+        val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        hatLeft = hx < -0.5f
+        hatRight = hx > 0.5f
+        hatUp = hy < -0.5f
+        hatDown = hy > 0.5f
+        updateGamepadPov()
+
+        return true
+    }
+
+    private fun mapGamepadButton(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> 0
+        KeyEvent.KEYCODE_BUTTON_B -> 1
+        KeyEvent.KEYCODE_BUTTON_X -> 2
+        KeyEvent.KEYCODE_BUTTON_Y -> 3
+        KeyEvent.KEYCODE_BUTTON_L1 -> 4
+        KeyEvent.KEYCODE_BUTTON_R1 -> 5
+        KeyEvent.KEYCODE_BUTTON_L2 -> 6
+        KeyEvent.KEYCODE_BUTTON_R2 -> 7
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 8
+        KeyEvent.KEYCODE_BUTTON_START -> 9
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 10
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 11
+        else -> -1
+    }
+
+    private fun isDpadKey(keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+            keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+
+    private fun mapAndroidKeyToDik(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_ESCAPE -> 0x01
+        KeyEvent.KEYCODE_1 -> 0x02
+        KeyEvent.KEYCODE_2 -> 0x03
+        KeyEvent.KEYCODE_3 -> 0x04
+        KeyEvent.KEYCODE_4 -> 0x05
+        KeyEvent.KEYCODE_5 -> 0x06
+        KeyEvent.KEYCODE_6 -> 0x07
+        KeyEvent.KEYCODE_7 -> 0x08
+        KeyEvent.KEYCODE_8 -> 0x09
+        KeyEvent.KEYCODE_9 -> 0x0A
+        KeyEvent.KEYCODE_0 -> 0x0B
+        KeyEvent.KEYCODE_DEL -> 0x0E
+        KeyEvent.KEYCODE_TAB -> 0x0F
+        KeyEvent.KEYCODE_Q -> 0x10
+        KeyEvent.KEYCODE_W -> 0x11
+        KeyEvent.KEYCODE_E -> 0x12
+        KeyEvent.KEYCODE_R -> 0x13
+        KeyEvent.KEYCODE_T -> 0x14
+        KeyEvent.KEYCODE_Y -> 0x15
+        KeyEvent.KEYCODE_U -> 0x16
+        KeyEvent.KEYCODE_I -> 0x17
+        KeyEvent.KEYCODE_O -> 0x18
+        KeyEvent.KEYCODE_P -> 0x19
+        KeyEvent.KEYCODE_ENTER -> 0x1C
+        KeyEvent.KEYCODE_CTRL_LEFT -> 0x1D
+        KeyEvent.KEYCODE_A -> 0x1E
+        KeyEvent.KEYCODE_S -> 0x1F
+        KeyEvent.KEYCODE_D -> 0x20
+        KeyEvent.KEYCODE_F -> 0x21
+        KeyEvent.KEYCODE_G -> 0x22
+        KeyEvent.KEYCODE_H -> 0x23
+        KeyEvent.KEYCODE_J -> 0x24
+        KeyEvent.KEYCODE_K -> 0x25
+        KeyEvent.KEYCODE_L -> 0x26
+        KeyEvent.KEYCODE_SHIFT_LEFT -> 0x2A
+        KeyEvent.KEYCODE_Z -> 0x2C
+        KeyEvent.KEYCODE_X -> 0x2D
+        KeyEvent.KEYCODE_C -> 0x2E
+        KeyEvent.KEYCODE_V -> 0x2F
+        KeyEvent.KEYCODE_B -> 0x30
+        KeyEvent.KEYCODE_N -> 0x31
+        KeyEvent.KEYCODE_M -> 0x32
+        KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x36
+        KeyEvent.KEYCODE_ALT_LEFT -> 0x38
+        KeyEvent.KEYCODE_SPACE -> 0x39
+        KeyEvent.KEYCODE_F1 -> 0x3B
+        KeyEvent.KEYCODE_F2 -> 0x3C
+        KeyEvent.KEYCODE_F3 -> 0x3D
+        KeyEvent.KEYCODE_F4 -> 0x3E
+        KeyEvent.KEYCODE_F5 -> 0x3F
+        KeyEvent.KEYCODE_F6 -> 0x40
+        KeyEvent.KEYCODE_F7 -> 0x41
+        KeyEvent.KEYCODE_F8 -> 0x42
+        KeyEvent.KEYCODE_F9 -> 0x43
+        KeyEvent.KEYCODE_F10 -> 0x44
+        KeyEvent.KEYCODE_F11 -> 0x57
+        KeyEvent.KEYCODE_F12 -> 0x58
+        else -> 0
+    }
+
+    private fun pickDominantAxis(primary: Float, secondary: Float): Float =
+        if (abs(primary) >= abs(secondary)) primary else secondary
+
+    private fun scaleAxisWithDeadzone(raw: Float): Int {
+        if (abs(raw) < 0.12f) return 0
+        return (raw.coerceIn(-1.0f, 1.0f) * 32767.0f).toInt()
+    }
+
+    private fun updateGamepadPov() {
+        val up = dpadUp || hatUp
+        val right = dpadRight || hatRight
+        val down = dpadDown || hatDown
+        val left = dpadLeft || hatLeft
+        val pov = when {
+            up && right -> 4500
+            down && right -> 13500
+            down && left -> 22500
+            up && left -> 31500
+            up -> 0
+            right -> 9000
+            down -> 18000
+            left -> 27000
+            else -> -1 // 0xFFFFFFFF (centered)
+        }
+        if (pov != lastPov) {
+            lastPov = pov
+            nativeOnGamepadPov(pov)
+        }
+    }
+
+    private fun releaseHeldControls() {
+        for (b in 0..11) {
+            nativeOnGamepadButton(b, false)
+        }
+        nativeOnGamepadAxis(0, 0)
+        nativeOnGamepadAxis(1, 0)
+        nativeOnGamepadAxis(2, 0)
+        nativeOnGamepadAxis(5, 0)
+        nativeOnGamepadPov(-1)
+        dpadUp = false; dpadRight = false; dpadDown = false; dpadLeft = false
+        hatUp = false; hatRight = false; hatDown = false; hatLeft = false
+        lastPov = -1
+        analogL2Down = false; analogR2Down = false
+        selectHeld = false; startHeld = false
+    }
+
+    private fun showLauncherOverlay() {
+        launcherOverlayVisible = true
+        releaseHeldControls()
+        statusText.text = "Paused UI (BACK to resume) — ${nativeGetRuntimeStatus()}"
+        setGameFullscreenMode(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setGameFullscreenMode(fullscreen: Boolean) {
+        if (fullscreen) {
+            launcherScroll.visibility = View.GONE
+            launchButton.visibility = View.GONE
+            saveOnlyButton.visibility = View.GONE
+            stopButton.visibility = View.GONE
+            rootLayout.setPadding(0, 0, 0, 0)
+            rightPane.setPadding(0, 0, 0, 0)
+            (surfaceView.layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
+            surfaceView.requestLayout()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.let { controller ->
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    )
+            }
+        } else {
+            launcherScroll.visibility = View.VISIBLE
+            launchButton.visibility = View.VISIBLE
+            saveOnlyButton.visibility = View.VISIBLE
+            stopButton.visibility = if (gameRunning) View.VISIBLE else View.GONE
+            launchButton.text = if (gameRunning) "RESUME GAME  [BACK]" else "LAUNCH GAME  [START]"
+            rootLayout.setPadding(dp(16), dp(12), dp(16), dp(12))
+            rightPane.setPadding(dp(12), 0, 0, 0)
+            (surfaceView.layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12)
+            surfaceView.requestLayout()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            } else {
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+            launchButton.requestFocus()
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -253,14 +637,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun buildGamepadUi() {
-        val root = LinearLayout(this).apply {
+        rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#10141B"))
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
 
         // Left pane: scrollable gamepad-navigable configuration
-        val scroll = ScrollView(this).apply {
+        launcherScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f)
             isFillViewport = true
         }
@@ -409,11 +793,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         form.addView(seRow)
         form.addView(voiceRow)
 
-        scroll.addView(form)
-        root.addView(scroll)
+        launcherScroll.addView(form)
+        rootLayout.addView(launcherScroll)
 
         // Right pane: Launch panel + live Vulkan SurfaceView preview
-        val rightPane = LinearLayout(this).apply {
+        rightPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f)
             setPadding(dp(12), 0, 0, 0)
@@ -441,16 +825,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             bottomMargin = dp(8)
         })
 
-        rightPane.addView(makeButton("Save Settings Only") {
+        saveOnlyButton = makeButton("Save Settings Only") {
             persistPrefs()
             val ok = applyNativeConfig()
             statusText.text = if (ok) "Saved dw8_config.ini (17 keys)" else "ERROR saving dw8_config.ini"
-        }, LinearLayout.LayoutParams(
+        }
+        rightPane.addView(saveOnlyButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(8)
+        })
+
+        stopButton = makeButton("Stop Game") {
+            onStopClicked()
+        }.apply {
+            visibility = View.GONE
+        }
+        rightPane.addView(stopButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        root.addView(rightPane)
-        setContentView(root)
+        rootLayout.addView(rightPane)
+        setContentView(rootLayout)
     }
 
     private fun applyMasterPresetToDetailSpinners(preset: Int) {
@@ -551,6 +947,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun onLaunchClicked() {
+        if (gameRunning) {
+            launcherOverlayVisible = false
+            setGameFullscreenMode(true)
+            return
+        }
         persistPrefs()
         val gameDir = gameDirInput.text.toString().trim()
         val assetCheck = nativeVerifyAssets(gameDir)
@@ -567,11 +968,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         val started = nativeStartGame(gameDir, 0)
-        statusText.text = if (started) {
-            "Launched ($drvResult) — ${nativeGetRuntimeStatus()}"
+        if (started) {
+            gameRunning = true
+            launcherOverlayVisible = false
+            releaseHeldControls()
+            nativeSetInputGamepadConnected(true)
+            statusText.text = "Launched ($drvResult) — ${nativeGetRuntimeStatus()}"
+            setGameFullscreenMode(true)
         } else {
-            "Game is already running"
+            statusText.text = "Game is already running"
         }
+    }
+
+    private fun onStopClicked() {
+        nativeStopGame()
+        gameRunning = false
+        launcherOverlayVisible = true
+        releaseHeldControls()
+        statusText.text = "Stopped — ${nativeGetRuntimeStatus()}"
+        setGameFullscreenMode(false)
     }
 
     private fun importDriverZipToInternalStorage(uri: Uri): String? {

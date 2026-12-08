@@ -43,6 +43,238 @@ echo "Build:   $BUILD_DIR"
 echo "Install: $INSTALL_PREFIX"
 echo ""
 
+# Idempotently patch third_party/SDL2/src/core/android/SDL_android.c so AAudio
+# playback via FAudio works cleanly without org.libsdl.app.SDLActivity / SDLAudioManager.
+python3 - "$SDL2_SRC/src/core/android/SDL_android.c" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+raw = path.read_bytes()
+nl = "\r\n" if b"\r\n" in raw else "\n"
+text = raw.decode("utf-8").replace("\r\n", "\n")
+
+MARKER = "/* DW8_ANDROID_NO_SDLACTIVITY_PATCH */"
+
+def apply_hunk(src: str, name: str, old: str, new: str) -> str:
+    if new in src:
+        return src
+    if old not in src:
+        raise RuntimeError(f"Failed to locate patch hunk '{name}' in {path}")
+    return src.replace(old, new, 1)
+
+# 1. Ensure mThreadKey is initialized via pthread_once even when SDLActivity.nativeSetupJNI() is never called
+text = apply_hunk(
+    text,
+    "forward_decl_create_key_once",
+    "/* Set local storage value */\nstatic int Android_JNI_SetEnv(JNIEnv *env)",
+    f"{MARKER}\nstatic void Android_JNI_CreateKey_once(void);\n\n/* Set local storage value */\nstatic int Android_JNI_SetEnv(JNIEnv *env)",
+)
+
+text = apply_hunk(
+    text,
+    "get_env_create_key",
+    """JNIEnv *Android_JNI_GetEnv(void)
+{
+    /* Get JNIEnv from the Thread local storage */
+    JNIEnv *env = pthread_getspecific(mThreadKey);""",
+    """JNIEnv *Android_JNI_GetEnv(void)
+{
+    /* Get JNIEnv from the Thread local storage */
+    Android_JNI_CreateKey_once();
+    JNIEnv *env = pthread_getspecific(mThreadKey);""",
+)
+
+text = apply_hunk(
+    text,
+    "setup_thread_create_key",
+    """int Android_JNI_SetupThread(void)
+{
+    JNIEnv *env;
+    int status;
+
+    /* There should be a JVM */""",
+    """int Android_JNI_SetupThread(void)
+{
+    JNIEnv *env;
+    int status;
+
+    Android_JNI_CreateKey_once();
+
+    /* There should be a JVM */""",
+)
+
+# 2. Clear pending ClassNotFoundException in register_methods() & create mThreadKey in JNI_OnLoad()
+text = apply_hunk(
+    text,
+    "register_methods_and_jni_onload",
+    """static void register_methods(JNIEnv *env, const char *classname, JNINativeMethod *methods, int nb)
+{
+    jclass clazz = (*env)->FindClass(env, classname);
+    if (!clazz || (*env)->RegisterNatives(env, clazz, methods, nb) < 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "SDL", "Failed to register methods of %s", classname);
+        return;
+    }
+}
+
+/* Library init */
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+{
+    JNIEnv *env = NULL;
+
+    mJavaVM = vm;""",
+    """static void register_methods(JNIEnv *env, const char *classname, JNINativeMethod *methods, int nb)
+{
+    jclass clazz = (*env)->FindClass(env, classname);
+    if (!clazz || (*env)->RegisterNatives(env, clazz, methods, nb) < 0) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        __android_log_print(ANDROID_LOG_WARN, "SDL", "Skipping optional JNI registration for %s", classname);
+        return;
+    }
+}
+
+/* Library init */
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+{
+    JNIEnv *env = NULL;
+
+    mJavaVM = vm;
+    Android_JNI_CreateKey_once();""",
+)
+
+# 3. Guard Android_JNI_GetAudioDevices() and register default AAudio output device ("0") when SDLAudioManager is absent
+text = apply_hunk(
+    text,
+    "get_audio_devices_guard",
+    """static void Android_JNI_GetAudioDevices(int *devices, int *length, int max_len, int is_input)
+{
+    JNIEnv *env = Android_JNI_GetEnv();
+    jintArray result;
+
+    if (is_input) {
+        result = (*env)->CallStaticObjectMethod(env, mAudioManagerClass, midGetAudioInputDevices);
+    } else {
+        result = (*env)->CallStaticObjectMethod(env, mAudioManagerClass, midGetAudioOutputDevices);
+    }
+
+    *length = (*env)->GetArrayLength(env, result);
+
+    *length = SDL_min(*length, max_len);
+
+    (*env)->GetIntArrayRegion(env, result, 0, *length, devices);
+}""",
+    """static void Android_JNI_GetAudioDevices(int *devices, int *length, int max_len, int is_input)
+{
+    JNIEnv *env;
+    jmethodID mid = is_input ? midGetAudioInputDevices : midGetAudioOutputDevices;
+    jintArray result;
+
+    *length = 0;
+    if (!mAudioManagerClass || !mid) {
+        return;
+    }
+    env = Android_JNI_GetEnv();
+    if (!env) {
+        return;
+    }
+
+    result = (*env)->CallStaticObjectMethod(env, mAudioManagerClass, mid);
+    if (!result) {
+        return;
+    }
+
+    *length = (*env)->GetArrayLength(env, result);
+
+    *length = SDL_min(*length, max_len);
+
+    (*env)->GetIntArrayRegion(env, result, 0, *length, devices);
+    (*env)->DeleteLocalRef(env, result);
+}""",
+)
+
+text = apply_hunk(
+    text,
+    "detect_devices_default_output",
+    """    for (int i = 0; i < outputs_length; ++i) {
+        int device_id = outputs[i];
+        char device_name[64];
+        SDL_snprintf(device_name, sizeof(device_name), "%d", device_id);
+        SDL_Log("Adding output device with name %s", device_name);
+        SDL_AddAudioDevice(SDL_FALSE, SDL_strdup(device_name), NULL, (void *)((size_t)device_id + 1));
+    }
+}""",
+    """    for (int i = 0; i < outputs_length; ++i) {
+        int device_id = outputs[i];
+        char device_name[64];
+        SDL_snprintf(device_name, sizeof(device_name), "%d", device_id);
+        SDL_Log("Adding output device with name %s", device_name);
+        SDL_AddAudioDevice(SDL_FALSE, SDL_strdup(device_name), NULL, (void *)((size_t)device_id + 1));
+    }
+
+    if (outputs_length == 0 && !mAudioManagerClass) {
+        /* Register default output ("0" = AAUDIO_UNSPECIFIED) for direct AAudio without SDLAudioManager */
+        SDL_AddAudioDevice(SDL_FALSE, "0", NULL, (void *)((size_t)1));
+    }
+}""",
+)
+
+# 4. Guard Android_JNI_AudioSetThreadPriority() against NULL env / mAudioManagerClass / midAudioSetThreadPriority
+text = apply_hunk(
+    text,
+    "audio_set_thread_priority_guard",
+    """void Android_JNI_AudioSetThreadPriority(int iscapture, int device_id)
+{
+    JNIEnv *env = Android_JNI_GetEnv();
+    (*env)->CallStaticVoidMethod(env, mAudioManagerClass, midAudioSetThreadPriority, iscapture, device_id);
+}""",
+    """void Android_JNI_AudioSetThreadPriority(int iscapture, int device_id)
+{
+    JNIEnv *env;
+    if (!mAudioManagerClass || !midAudioSetThreadPriority) {
+        return;
+    }
+    env = Android_JNI_GetEnv();
+    if (!env) {
+        return;
+    }
+    (*env)->CallStaticVoidMethod(env, mAudioManagerClass, midAudioSetThreadPriority, iscapture, device_id);
+}""",
+)
+
+# 5. Guard Android_JNI_RequestPermission() defensively (capture path)
+text = apply_hunk(
+    text,
+    "request_permission_guard",
+    """SDL_bool Android_JNI_RequestPermission(const char *permission)
+{
+    JNIEnv *env = Android_JNI_GetEnv();
+    jstring jpermission;
+    const int requestCode = 1;""",
+    """SDL_bool Android_JNI_RequestPermission(const char *permission)
+{
+    JNIEnv *env;
+    jstring jpermission;
+    const int requestCode = 1;
+
+    if (!mActivityClass || !midRequestPermission) {
+        return SDL_FALSE;
+    }
+    env = Android_JNI_GetEnv();
+    if (!env) {
+        return SDL_FALSE;
+    }""",
+)
+
+out_bytes = text.replace("\n", nl).encode("utf-8")
+if out_bytes != raw:
+    path.write_bytes(out_bytes)
+    print(f"[patch] Applied Android no-SDLActivity AAudio guards to {path}")
+else:
+    print(f"[patch] Android no-SDLActivity AAudio guards already present in {path}")
+PY
+
 rm -rf "$BUILD_DIR" "$INSTALL_PREFIX"
 mkdir -p "$BUILD_DIR" "$INSTALL_PREFIX"
 

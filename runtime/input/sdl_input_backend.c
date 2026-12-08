@@ -62,6 +62,34 @@ void dw8_input_clear_injected(void) {
 
 #ifdef DW8_ENABLE_SDL2
 
+static int32_t scale_axis_to_range(int16_t raw, int32_t range_min, int32_t range_max) {
+    if (range_min >= range_max) return 0;
+    double mid = 0.5 * ((double)range_min + (double)range_max);
+    if (raw == 0) {
+        return (int32_t)llround(mid);
+    }
+    double val;
+    if (raw < 0) {
+        val = mid + ((double)raw / 32768.0) * (mid - (double)range_min);
+    } else {
+        val = mid + ((double)raw / 32767.0) * ((double)range_max - mid);
+    }
+    int32_t out = (int32_t)llround(val);
+    if (out < range_min) out = range_min;
+    if (out > range_max) out = range_max;
+    return out;
+}
+
+static void wr_i32_le(uint8_t *base, size_t off, int32_t v) {
+    memcpy(base + off, &v, sizeof(v));
+}
+
+static void wr_u32_le(uint8_t *base, size_t off, uint32_t v) {
+    memcpy(base + off, &v, sizeof(v));
+}
+
+#if !defined(__ANDROID__)
+
 #include <SDL.h>
 
 #define DW8_MAX_SDL_WINDOWS 16
@@ -441,32 +469,6 @@ void dw8_sdl_get_keyboard_state(uint8_t out_dik[256]) {
     pthread_mutex_unlock(&g_inj_lock);
 }
 
-static int32_t scale_axis_to_range(int16_t raw, int32_t range_min, int32_t range_max) {
-    if (range_min >= range_max) return 0;
-    double mid = 0.5 * ((double)range_min + (double)range_max);
-    if (raw == 0) {
-        return (int32_t)llround(mid);
-    }
-    double val;
-    if (raw < 0) {
-        val = mid + ((double)raw / 32768.0) * (mid - (double)range_min);
-    } else {
-        val = mid + ((double)raw / 32767.0) * ((double)range_max - mid);
-    }
-    int32_t out = (int32_t)llround(val);
-    if (out < range_min) out = range_min;
-    if (out > range_max) out = range_max;
-    return out;
-}
-
-static void wr_i32_le(uint8_t *base, size_t off, int32_t v) {
-    memcpy(base + off, &v, sizeof(v));
-}
-
-static void wr_u32_le(uint8_t *base, size_t off, uint32_t v) {
-    memcpy(base + off, &v, sizeof(v));
-}
-
 void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
                                uint8_t *dst, uint32_t cb_data) {
     if (!dst || cb_data == 0) return;
@@ -618,5 +620,160 @@ void dw8_sdl_shutdown(void) {
     memset(g_sdl_dik_state, 0, sizeof(g_sdl_dik_state));
     pthread_mutex_unlock(&g_sdl_lock);
 }
+
+#else /* defined(__ANDROID__) */
+
+/*
+ * Android native window & input isolation (no SDLActivity):
+ * - Window handle comes directly from jni_bridge.cpp's ANativeWindow accessor.
+ * - Keyboard/gamepad state is fed thread-safely via MainActivity.kt JNI callbacks
+ *   into g_inj_keys[], g_inj_buttons[], g_inj_axes[], and g_inj_pov.
+ * - SDL2 video/events/gamecontroller subsystems are NEVER initialized on Android
+ *   (SDL2 is reserved strictly for FAudio's AAudio playback backend).
+ */
+__attribute__((weak)) extern void *dw8_android_get_native_window(void);
+
+static int g_android_quit_requested = 0;
+static int g_android_pad_connected  = 1;
+
+void dw8_android_request_quit(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_android_quit_requested = 1;
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_android_set_gamepad_connected(int connected) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_android_pad_connected = connected ? 1 : 0;
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const char *title) {
+    (void)guest_hwnd;
+    (void)width;
+    (void)height;
+    (void)title;
+    return dw8_android_get_native_window ? dw8_android_get_native_window() : NULL;
+}
+
+void dw8_sdl_resize_window(uint32_t guest_hwnd, int width, int height) {
+    (void)guest_hwnd;
+    (void)width;
+    (void)height;
+}
+
+void dw8_sdl_destroy_window(uint32_t guest_hwnd) {
+    (void)guest_hwnd;
+}
+
+void *dw8_sdl_get_window(uint32_t guest_hwnd) {
+    (void)guest_hwnd;
+    return dw8_android_get_native_window ? dw8_android_get_native_window() : NULL;
+}
+
+void dw8_sdl_pump_events(void) {
+    /* Events are pushed directly from MainActivity.kt via JNI callbacks. */
+}
+
+int dw8_sdl_consume_quit(int remove_flag) {
+    pthread_mutex_lock(&g_inj_lock);
+    int q = g_android_quit_requested;
+    if (q && remove_flag) {
+        g_android_quit_requested = 0;
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+    return q;
+}
+
+void dw8_sdl_get_keyboard_state(uint8_t out_dik[256]) {
+    memset(out_dik, 0, 256);
+    pthread_mutex_lock(&g_inj_lock);
+    for (int i = 0; i < 256; ++i) {
+        if (g_inj_keys[i]) out_dik[i] = 0x80u;
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
+                               uint8_t *dst, uint32_t cb_data) {
+    if (!dst || cb_data == 0) return;
+    memset(dst, 0, cb_data);
+
+    int16_t lx = 0, ly = 0, rx = 0, ry = 0, lz = 0, rz = 0;
+    uint8_t btns[32];
+    memset(btns, 0, sizeof(btns));
+    uint32_t pov = 0xFFFFFFFFu;
+
+    if (pad_idx == 0) {
+        pthread_mutex_lock(&g_inj_lock);
+        for (int i = 0; i < 32; ++i) {
+            if (g_inj_buttons[i]) btns[i] = 0x80u;
+        }
+        if (g_inj_axis_active[0]) lx = g_inj_axes[0];
+        if (g_inj_axis_active[1]) ly = g_inj_axes[1];
+        if (g_inj_axis_active[2]) rx = g_inj_axes[2];
+        if (g_inj_axis_active[3]) ry = g_inj_axes[3];
+        if (g_inj_axis_active[4]) lz = g_inj_axes[4];
+        if (g_inj_axis_active[5]) rz = g_inj_axes[5];
+        /* Mirror right-stick Y between lRy and lRz if only one axis index was written */
+        if (!g_inj_axis_active[3] && g_inj_axis_active[5]) ry = rz;
+        if (!g_inj_axis_active[5] && g_inj_axis_active[3]) rz = ry;
+        if (g_inj_pov_active)     pov = g_inj_pov;
+        pthread_mutex_unlock(&g_inj_lock);
+    }
+
+    int32_t center = scale_axis_to_range(0, axis_min, axis_max);
+
+    /* DIJOYSTATE (80 bytes) & DIJOYSTATE2 (272 bytes) share the exact same first 80 bytes */
+    if (cb_data >= 24u) {
+        wr_i32_le(dst,  0u, scale_axis_to_range(lx, axis_min, axis_max)); /* lX  */
+        wr_i32_le(dst,  4u, scale_axis_to_range(ly, axis_min, axis_max)); /* lY  */
+        wr_i32_le(dst,  8u, scale_axis_to_range(lz, axis_min, axis_max)); /* lZ  */
+        wr_i32_le(dst, 12u, scale_axis_to_range(rx, axis_min, axis_max)); /* lRx */
+        wr_i32_le(dst, 16u, scale_axis_to_range(ry, axis_min, axis_max)); /* lRy */
+        wr_i32_le(dst, 20u, scale_axis_to_range(rz, axis_min, axis_max)); /* lRz */
+    }
+    if (cb_data >= 32u) {
+        wr_i32_le(dst, 24u, center); /* rglSlider[0] */
+        wr_i32_le(dst, 28u, center); /* rglSlider[1] */
+    }
+    if (cb_data >= 48u) {
+        wr_u32_le(dst, 32u, pov);         /* rgdwPOV[0] */
+        wr_u32_le(dst, 36u, 0xFFFFFFFFu); /* rgdwPOV[1] */
+        wr_u32_le(dst, 40u, 0xFFFFFFFFu); /* rgdwPOV[2] */
+        wr_u32_le(dst, 44u, 0xFFFFFFFFu); /* rgdwPOV[3] */
+    }
+    if (cb_data > 48u) {
+        uint32_t max_btns = cb_data - 48u;
+        if (max_btns > 32u) max_btns = 32u;
+        memcpy(dst + 48u, btns, max_btns);
+    }
+}
+
+int dw8_sdl_get_gamepad_count(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    int n = g_android_pad_connected ? 1 : 0;
+    pthread_mutex_unlock(&g_inj_lock);
+    return n;
+}
+
+const char *dw8_sdl_get_gamepad_name(int pad_idx) {
+    static char s_name[128];
+    if (pad_idx == 0) {
+        snprintf(s_name, sizeof(s_name), "Retroid Pocket 6 Controller");
+    } else {
+        snprintf(s_name, sizeof(s_name), "DW8 Android Gamepad %d", pad_idx + 1);
+    }
+    return s_name;
+}
+
+void dw8_sdl_shutdown(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_android_quit_requested = 0;
+    pthread_mutex_unlock(&g_inj_lock);
+    dw8_input_clear_injected();
+}
+
+#endif /* !defined(__ANDROID__) */
 
 #endif /* DW8_ENABLE_SDL2 */

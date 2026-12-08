@@ -11,8 +11,10 @@
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -34,39 +36,100 @@ static reg_val_t g_reg_vals[DW8_MAX_REG_VALS];
 static uint32_t  g_next_hkey = 0x00400010u;
 static int       g_reg_defaults_inited = 0;
 
-static void reg_set_default_dword(const char *name, uint32_t val) {
+static void reg_upsert_dword(const char *name, uint32_t val, int overwrite) {
+    int free_slot = -1;
     for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
         if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, name) == 0) {
-            return; /* already stored */
-        }
-    }
-    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
-        if (!g_reg_vals[i].used) {
-            g_reg_vals[i].used = 1;
-            snprintf(g_reg_vals[i].name, sizeof(g_reg_vals[i].name), "%s", name);
+            if (!overwrite) return;
             g_reg_vals[i].type = 4u; /* REG_DWORD */
             g_reg_vals[i].size = 4u;
             memcpy(g_reg_vals[i].data, &val, 4u);
             return;
         }
+        if (free_slot < 0 && !g_reg_vals[i].used) {
+            free_slot = i;
+        }
     }
+    if (free_slot >= 0) {
+        g_reg_vals[free_slot].used = 1;
+        snprintf(g_reg_vals[free_slot].name, sizeof(g_reg_vals[free_slot].name), "%s", name);
+        g_reg_vals[free_slot].type = 4u; /* REG_DWORD */
+        g_reg_vals[free_slot].size = 4u;
+        memcpy(g_reg_vals[free_slot].data, &val, 4u);
+    }
+}
+
+static void reg_set_default_dword(const char *name, uint32_t val) {
+    reg_upsert_dword(name, val, 0);
+}
+
+static char *trim_ws(char *s) {
+    while (*s && isspace((unsigned char)*s)) ++s;
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        s[--len] = '\0';
+    }
+    return s;
+}
+
+static void reg_load_config_ini(const char *ini_path) {
+    if (!ini_path || !ini_path[0]) return;
+    FILE *fp = fopen(ini_path, "r");
+    if (!fp) {
+        fprintf(stderr, "[advapi32] DW8_CONFIG_INI not readable: \"%s\"\n", ini_path);
+        return;
+    }
+
+    char line[512];
+    int applied = 0;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *p = trim_ws(line);
+        if (!p[0] || p[0] == '#' || p[0] == ';' || p[0] == '[') {
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *key = trim_ws(p);
+        char *val_str = trim_ws(eq + 1);
+        if (!key[0] || !val_str[0]) continue;
+
+        char *endptr = NULL;
+        unsigned long parsed = strtoul(val_str, &endptr, 0);
+        if (endptr == val_str) continue;
+
+        reg_upsert_dword(key, (uint32_t)parsed, 1);
+        applied++;
+    }
+    fclose(fp);
+    fprintf(stderr, "[advapi32] Loaded %d registry overrides from DW8_CONFIG_INI=\"%s\"\n",
+            applied, ini_path);
 }
 
 static void reg_ensure_defaults(void) {
     if (g_reg_defaults_inited) return;
     g_reg_defaults_inited = 1;
-    /* Default widescreen 1280x720 config per docs/config_registry_spec.md */
-    reg_set_default_dword("Resolution", 3u); /* 1280x720 (16:9) */
-    reg_set_default_dword("WindowMode", 1u); /* Windowed */
-    reg_set_default_dword("Vsync",      1u); /* 60 FPS */
-    reg_set_default_dword("MovieMode",  0u); /* Movies off for fast bring-up */
-    reg_set_default_dword("Language",   1u); /* Default language */
+    /* Complete 17-key default config per docs/config_registry_spec.md */
+    reg_set_default_dword("Resolution", 3u);  /* 1280x720 (16:9) */
+    reg_set_default_dword("WindowMode", 1u);  /* Windowed */
+    reg_set_default_dword("Vsync",      1u);  /* 60 FPS */
     reg_set_default_dword("Filter",     1u);
-    reg_set_default_dword("Setting",    1u); /* Medium preset */
+    reg_set_default_dword("Setting",    1u);  /* Medium preset */
+    reg_set_default_dword("Character",  1u);
+    reg_set_default_dword("Fog",        1u);
+    reg_set_default_dword("LOD",        1u);
+    reg_set_default_dword("Texture",    1u);
+    reg_set_default_dword("Shadow",     0u);
+    reg_set_default_dword("Shader",     1u);
     reg_set_default_dword("PostEffect", 1u);
+    reg_set_default_dword("MovieMode",  0u);  /* Movies off for fast bring-up */
+    reg_set_default_dword("Language",   1u);  /* Default language */
     reg_set_default_dword("BgmVolume",  15u);
     reg_set_default_dword("SeVolume",   15u);
     reg_set_default_dword("VoiceVolume",15u);
+
+    /* Apply Android/launcher INI overrides when DW8_CONFIG_INI is configured */
+    reg_load_config_ini(getenv("DW8_CONFIG_INI"));
 }
 
 static void adv_RegOpenKeyExA(CPU *c) {
@@ -118,6 +181,7 @@ static void adv_RegQueryValueExA(CPU *c) {
 }
 
 static void adv_RegSetValueExA(CPU *c) {
+    reg_ensure_defaults();
     char vname[128];
     dw8_read_cstr(DW8_ARG(c, 1), vname, sizeof(vname));
     uint32_t type    = DW8_ARG(c, 3);
@@ -161,7 +225,12 @@ static void mkdir_p(const char *path) {
 static void sh32_SHGetSpecialFolderPathA(CPU *c) {
     uint32_t path_va = DW8_ARG(c, 1);
     char save_dir[1024];
-    snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_game_dir());
+    const char *docs_env = getenv("DW8_DOCS_DIR");
+    if (docs_env && docs_env[0]) {
+        snprintf(save_dir, sizeof(save_dir), "%s", docs_env);
+    } else {
+        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_game_dir());
+    }
     mkdir_p(save_dir);
     if (path_va) {
         snprintf((char *)DW8_PTR(path_va), 260, "%s", save_dir);

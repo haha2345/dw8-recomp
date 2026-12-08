@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <jni.h>
 #include <mutex>
@@ -28,7 +29,22 @@
 #include "faudio_backend.h"
 #endif
 #ifdef DW8_ENABLE_SDL2
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED
+#endif
+#include <SDL_main.h>
 #include "sdl_input_backend.h"
+extern "C" {
+void dw8_android_request_quit(void);
+void dw8_android_set_gamepad_connected(int connected);
+}
+#endif
+#else
+#ifdef DW8_ENABLE_SDL2
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED
+#endif
+#include <SDL_main.h>
 #endif
 #endif
 
@@ -333,6 +349,12 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         g_game_thread.join();
     }
 
+    // Configure SDL2 for direct Android AAudio playback without SDLActivity
+    setenv("SDL_AUDIODRIVER", "aaudio", 1);
+#ifdef DW8_ENABLE_SDL2
+    SDL_SetMainReady();
+#endif
+
     g_game_thread = std::thread([game_dir, jMaxFrames]() {
         DW8_JNI_LOGI("Game thread started (dir=%s, maxFrames=%d, vkHandle=%p, vkGetProc=%p, turnip=%d)",
                      game_dir.c_str(), jMaxFrames,
@@ -379,6 +401,8 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         cpu.esp = stack_top - 0x40u;
         cpu.ebp = cpu.esp;
         cpu.fs_base = tib_va;
+        cpu.eip = pe_info.entry_point_va;
+        push32(&cpu, 0x0EFFFFFEu);
 
         SetStatus("Running: executing lifted ARM64 Launch.exe...");
         dispatch(&cpu, pe_info.entry_point_va);
@@ -407,11 +431,71 @@ JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeStopGame(
     JNIEnv * /*env*/,
     jobject /*thiz*/) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    dw8_android_request_quit();
+#endif
     if (g_game_thread.joinable()) {
         g_game_thread.join();
     }
     g_game_running.store(false);
     SetStatus("Stopped");
+}
+
+// 6. Native gamepad & keyboard input passthrough from MainActivity.kt
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnGamepadButton(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint btnIdx,
+    jboolean down) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    dw8_input_inject_button(static_cast<int>(btnIdx), (down == JNI_TRUE) ? 1 : 0);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnGamepadAxis(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint axisIdx,
+    jint value) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    jint clamped = value;
+    if (clamped < -32767) clamped = -32767;
+    if (clamped > 32767) clamped = 32767;
+    dw8_input_inject_axis(static_cast<int>(axisIdx), static_cast<int16_t>(clamped));
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnGamepadPov(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint povHundredthsDeg) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    dw8_input_inject_pov(static_cast<uint32_t>(povHundredthsDeg));
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnKey(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint dikCode,
+    jboolean down) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    dw8_input_inject_key(static_cast<uint8_t>(dikCode & 0xFF), (down == JNI_TRUE) ? 1 : 0);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeSetInputGamepadConnected(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jboolean connected) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    dw8_android_set_gamepad_connected((connected == JNI_TRUE) ? 1 : 0);
+#endif
 }
 
 JNIEXPORT jstring JNICALL
