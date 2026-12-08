@@ -62,10 +62,21 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom);
 uint32_t dw8_com_alloc(uint32_t size);
 
 /* Thread-safe 32-bit guest heap (0x10000000..0x7FFFFFFF) */
+typedef struct {
+    uint32_t cursor_va;
+    uint32_t committed_va;
+    uint32_t free_blocks;
+    uint64_t free_bytes;
+    uint64_t coalesce_merges;
+    uint64_t dontneed_calls;
+    uint64_t dontneed_bytes;
+} dw8_heap_stats_t;
+
 uint32_t dw8_heap_alloc(uint32_t size, int zero_init);
 uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init);
 int      dw8_heap_free(uint32_t ptr);
 uint32_t dw8_heap_size(uint32_t ptr);
+void     dw8_heap_get_stats(dw8_heap_stats_t *out);
 
 /* Guest string helpers */
 uint32_t dw8_guest_strdup(const char *s);

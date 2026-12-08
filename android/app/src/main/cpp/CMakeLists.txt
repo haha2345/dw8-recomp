@@ -48,6 +48,13 @@ option(DW8_ENABLE_FAUDIO       "Link Android ARM64 FAudio XAudio2/XAPO backend (
 option(DW8_ENABLE_DXVK_NATIVE  "Link Android ARM64 dxvk-native D3D9-over-Vulkan backend" ${_DW8_DEFAULT_DXVK})
 option(DW8_LINK_LIFTED_ARCHIVE "Link prebuilt build/android_arm64/libdw8_lifted_arm64.a" ON)
 option(DW8_LINK_RUNTIME        "Compile and link dw8-recomp runtime C/C++ shims" ON)
+option(DW8_ENABLE_THINLTO      "Enable Clang ThinLTO across runtime and lifted archive" OFF)
+
+set(DW8_ARM64_ISA_FLAGS "-march=armv8.2-a+crypto+fp16+dotprod+rcpc")
+set(DW8_LTO_FLAGS "")
+if(DW8_ENABLE_THINLTO)
+    set(DW8_LTO_FLAGS "-flto=thin")
+endif()
 
 message(STATUS "=== dw8-recomp Android ARM64 Backend Configuration ===")
 message(STATUS "  DW8_LINK_RUNTIME        = ${DW8_LINK_RUNTIME}")
@@ -155,13 +162,19 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/core"
         "${DW8_RUNTIME_DIR}/win32"
         "${DW8_RUNTIME_DIR}/d3d9_bridge"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/sal_compat"
+        "${DW8_THIRD_PARTY_DIR}/DirectXMath/Inc"
         "${DW8_RUNTIME_DIR}/audio"
         "${DW8_RUNTIME_DIR}/input"
     )
     target_compile_options(dw8_runtime PRIVATE
-        -O2
+        -O3
         -fPIC
-        -march=armv8.2-a+crypto+fp16
+        -fvisibility=hidden
+        -ffunction-sections
+        -fdata-sections
+        ${DW8_ARM64_ISA_FLAGS}
+        ${DW8_LTO_FLAGS}
         -Wno-unused-parameter
         -Wno-unused-function
     )
@@ -191,8 +204,13 @@ add_library(dw8recomp SHARED
 )
 
 target_compile_options(dw8recomp PRIVATE
-    -O2
-    -march=armv8.2-a+crypto+fp16
+    -O3
+    -fPIC
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+    ${DW8_ARM64_ISA_FLAGS}
+    ${DW8_LTO_FLAGS}
     -Wall
     -Wextra
     -Wno-unused-parameter
@@ -201,10 +219,14 @@ target_compile_options(dw8recomp PRIVATE
 # Ensure our Turnip/ANativeWindow C bridge symbols are always exported in .dynsym
 # for dynamic resolution by libdxvk_d3d9.so via dlsym(RTLD_DEFAULT, ...).
 target_link_options(dw8recomp PRIVATE
+    ${DW8_LTO_FLAGS}
+    "-Wl,--gc-sections"
     "-Wl,--export-dynamic-symbol=dw8_android_get_vk_instance_proc_addr"
     "-Wl,--export-dynamic-symbol=dw8_android_get_vulkan_handle"
     "-Wl,--export-dynamic-symbol=dw8_android_is_using_turnip"
     "-Wl,--export-dynamic-symbol=dw8_android_get_native_window"
+    "-Wl,--export-dynamic-symbol=dw8_android_begin_present"
+    "-Wl,--export-dynamic-symbol=dw8_android_end_present"
 )
 
 target_link_libraries(dw8recomp PRIVATE

@@ -46,12 +46,140 @@ static _Thread_local uint32_t g_tls_tid = 0;
 static _Thread_local int      g_tls_thread_priority = 0;
 static uint32_t g_next_tid = 1000u;
 
+/* ============================================================================
+ * Thread-safe 2-way set-associative case-insensitive path resolution cache
+ * (1,024 sets x 2 ways x 512 B = 1.00 MiB; avoids repeated FUSE opendir/readdir)
+ * ============================================================================ */
+#define DW8_PATH_CACHE_SETS  1024u
+#define DW8_PATH_CACHE_WAYS  2u
+#define DW8_PATH_KEY_CAP     192u
+#define DW8_PATH_VAL_CAP     308u
+
+typedef struct {
+    uint32_t gen;
+    uint32_t hash;
+    uint8_t  is_abs;
+    uint8_t  pad[3];
+    char     key_lower[DW8_PATH_KEY_CAP];
+    char     host_path[DW8_PATH_VAL_CAP];
+} path_cache_slot_t;
+
+_Static_assert(sizeof(path_cache_slot_t) == 512, "path_cache_slot_t must be 512 bytes");
+
+static pthread_mutex_t   g_path_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static path_cache_slot_t g_path_cache[DW8_PATH_CACHE_SETS][DW8_PATH_CACHE_WAYS];
+static uint8_t           g_path_cache_victim[DW8_PATH_CACHE_SETS];
+static uint32_t          g_path_cache_gen = 1u;
+static uint64_t          g_path_cache_lookups = 0ull;
+static uint64_t          g_path_cache_hits = 0ull;
+static uint32_t          g_fadvise_random_count = 0u;
+
+void dw8_win32_invalidate_path_cache(void) {
+    pthread_mutex_lock(&g_path_cache_lock);
+    g_path_cache_gen++;
+    if (g_path_cache_gen == 0u) {
+        memset(g_path_cache, 0, sizeof(g_path_cache));
+        g_path_cache_gen = 1u;
+    }
+    pthread_mutex_unlock(&g_path_cache_lock);
+}
+
+void dw8_win32_get_path_cache_stats(uint64_t *out_lookups, uint64_t *out_hits, uint32_t *out_fadv_random) {
+    pthread_mutex_lock(&g_path_cache_lock);
+    if (out_lookups) *out_lookups = g_path_cache_lookups;
+    if (out_hits)    *out_hits    = g_path_cache_hits;
+    pthread_mutex_unlock(&g_path_cache_lock);
+    if (out_fadv_random) {
+        *out_fadv_random = __atomic_load_n(&g_fadvise_random_count, __ATOMIC_RELAXED);
+    }
+}
+
+static int path_cache_make_key(const char *rel_path, uint8_t is_abs,
+                               char out_key[DW8_PATH_KEY_CAP], uint32_t *out_hash) {
+    const char *p = rel_path;
+    while (*p == '/') p++;
+    uint32_t h = 2166136261u ^ (is_abs ? 0x9E3779B9u : 0u);
+    size_t k = 0;
+    int prev_slash = 0;
+    for (; *p; ++p) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == '/') {
+            if (prev_slash) continue;
+            prev_slash = 1;
+        } else {
+            prev_slash = 0;
+            if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+        }
+        if (k + 1 >= DW8_PATH_KEY_CAP) return 0; /* too long for cache */
+        out_key[k++] = (char)ch;
+        h ^= (uint32_t)ch;
+        h *= 16777619u;
+    }
+    while (k > 0 && out_key[k - 1] == '/') k--;
+    out_key[k] = '\0';
+    if (h == 0u) h = 1u;
+    *out_hash = h;
+    return 1;
+}
+
+static int path_cache_lookup(uint8_t is_abs, uint32_t hash, const char *key_lower,
+                             char *out, size_t cap) {
+    uint32_t set_idx = hash & (DW8_PATH_CACHE_SETS - 1u);
+    pthread_mutex_lock(&g_path_cache_lock);
+    g_path_cache_lookups++;
+    for (uint32_t w = 0; w < DW8_PATH_CACHE_WAYS; ++w) {
+        const path_cache_slot_t *s = &g_path_cache[set_idx][w];
+        if (s->gen == g_path_cache_gen && s->hash == hash && s->is_abs == is_abs &&
+            strcmp(s->key_lower, key_lower) == 0) {
+            g_path_cache_victim[set_idx] = (uint8_t)(1u - w);
+            snprintf(out, cap, "%s", s->host_path);
+            g_path_cache_hits++;
+            pthread_mutex_unlock(&g_path_cache_lock);
+            return 1;
+        }
+    }
+    pthread_mutex_unlock(&g_path_cache_lock);
+    return 0;
+}
+
+static void path_cache_store(uint8_t is_abs, uint32_t hash, const char *key_lower,
+                             const char *resolved_host) {
+    size_t hlen = strlen(resolved_host);
+    if (hlen == 0 || hlen >= DW8_PATH_VAL_CAP) return;
+
+    uint32_t set_idx = hash & (DW8_PATH_CACHE_SETS - 1u);
+    pthread_mutex_lock(&g_path_cache_lock);
+    uint32_t target_way = g_path_cache_victim[set_idx] & 1u;
+    for (uint32_t w = 0; w < DW8_PATH_CACHE_WAYS; ++w) {
+        const path_cache_slot_t *s = &g_path_cache[set_idx][w];
+        if (s->gen != g_path_cache_gen) {
+            target_way = w;
+            break;
+        }
+        if (s->hash == hash && s->is_abs == is_abs && strcmp(s->key_lower, key_lower) == 0) {
+            target_way = w;
+            break;
+        }
+    }
+    path_cache_slot_t *dst = &g_path_cache[set_idx][target_way];
+    dst->gen    = g_path_cache_gen;
+    dst->hash   = hash;
+    dst->is_abs = is_abs;
+    snprintf(dst->key_lower, DW8_PATH_KEY_CAP, "%s", key_lower);
+    memcpy(dst->host_path, resolved_host, hlen + 1);
+    g_path_cache_victim[set_idx] = (uint8_t)(1u - target_way);
+    pthread_mutex_unlock(&g_path_cache_lock);
+}
+
 void dw8_win32_set_game_dir(const char *dir) {
     if (dir && dir[0]) {
         snprintf(g_game_dir, sizeof(g_game_dir), "%s", dir);
         size_t n = strlen(g_game_dir);
         while (n > 1 && g_game_dir[n - 1] == '/') g_game_dir[--n] = '\0';
-        (void)chdir(g_game_dir);
+        if (chdir(g_game_dir) != 0) {
+            /* best-effort host CWD sync */
+        }
+        dw8_win32_invalidate_path_cache();
     }
 }
 
@@ -110,9 +238,19 @@ static uint64_t unix_to_filetime(time_t sec, long nsec) {
     return ((uint64_t)sec + EPOCH_DIFF) * 10000000ull + (uint64_t)(nsec / 100);
 }
 
-/* Case-insensitive component-by-component path resolution on POSIX */
+/* Case-insensitive component-by-component path resolution on POSIX (with 2048-slot cache) */
 static void resolve_case_insensitive(const char *base_dir, const char *rel_path,
                                      char *out, size_t cap, int for_write) {
+    uint8_t is_abs = (rel_path[0] == '/') ? 1u : 0u;
+    int has_dot_nav = (strstr(rel_path, "..") != NULL) || (strncmp(rel_path, "./", 2) == 0) ||
+                      (strstr(rel_path, "/.") != NULL);
+    char cache_key[DW8_PATH_KEY_CAP];
+    uint32_t cache_hash = 0u;
+    int cacheable = (!has_dot_nav) && path_cache_make_key(rel_path, is_abs, cache_key, &cache_hash);
+    if (cacheable && path_cache_lookup(is_abs, cache_hash, cache_key, out, cap)) {
+        return;
+    }
+
     char cur[1024];
     if (rel_path[0] == '/') {
         snprintf(cur, sizeof(cur), "/");
@@ -121,6 +259,7 @@ static void resolve_case_insensitive(const char *base_dir, const char *rel_path,
         snprintf(cur, sizeof(cur), "%s", base_dir);
     }
 
+    int all_existed = 1;
     char copy[1024];
     snprintf(copy, sizeof(copy), "%s", rel_path);
     char *saveptr = NULL;
@@ -158,7 +297,10 @@ static void resolve_case_insensitive(const char *base_dir, const char *rel_path,
                         if (strcmp(cur, "/") == 0) {
                             snprintf(cur, sizeof(cur), "/%s", ent->d_name);
                         } else {
-                            snprintf(cur, sizeof(cur), "%s/%s", cur, ent->d_name);
+                            size_t clen = strlen(cur);
+                            if (clen + 1 < sizeof(cur)) {
+                                snprintf(cur + clen, sizeof(cur) - clen, "/%s", ent->d_name);
+                            }
                         }
                         matched = 1;
                         break;
@@ -167,6 +309,7 @@ static void resolve_case_insensitive(const char *base_dir, const char *rel_path,
                 closedir(d);
             }
             if (!matched) {
+                all_existed = 0;
                 snprintf(cur, sizeof(cur), "%s", cand);
                 if (for_write) {
                     /* Keep remaining components verbatim */
@@ -180,6 +323,9 @@ static void resolve_case_insensitive(const char *base_dir, const char *rel_path,
             }
         }
         tok = strtok_r(NULL, "/", &saveptr);
+    }
+    if (cacheable && all_existed) {
+        path_cache_store(is_abs, cache_hash, cache_key, cur);
     }
     snprintf(out, cap, "%s", cur);
 }
@@ -330,35 +476,66 @@ static kobj_t *htbl_get(uint32_t h) {
 }
 
 /* ============================================================================
- * CriticalSection registry (maps guest CRITICAL_SECTION VA -> host recursive mutex)
+ * CriticalSection registry (O(1) lock-free fast path via tag at CS+0x10 LockSemaphore)
+ * Tag format: 0xC5000000 | ((gen & 0xFFF) << 12) | (idx & 0xFFF)
  * ============================================================================ */
-#define DW8_MAX_CS 4096
+#define DW8_MAX_CS         4096u
+#define DW8_CS_MAGIC_MASK  0xFF000000u
+#define DW8_CS_MAGIC_VAL   0xC5000000u
 typedef struct {
     uint32_t        guest_va;
+    uint32_t        gen;
     int             in_use;
+    int             mtx_inited;
     pthread_mutex_t mtx;
 } cs_entry_t;
 
 static pthread_mutex_t g_cs_lock = PTHREAD_MUTEX_INITIALIZER;
 static cs_entry_t      g_cs_tbl[DW8_MAX_CS];
 
-static pthread_mutex_t *cs_get_or_create(uint32_t guest_va) {
+static inline uint32_t cs_load_tag(uint32_t guest_va) {
+    if (DW8_LIKELY(((guest_va + 0x10u) & 3u) == 0u)) {
+        return __atomic_load_n((uint32_t *)DW8_PTR(guest_va + 0x10u), __ATOMIC_ACQUIRE);
+    }
+    return rd32(guest_va + 0x10u);
+}
+
+static inline void cs_store_tag(uint32_t guest_va, uint32_t tag) {
+    if (DW8_LIKELY(((guest_va + 0x10u) & 3u) == 0u)) {
+        __atomic_store_n((uint32_t *)DW8_PTR(guest_va + 0x10u), tag, __ATOMIC_RELEASE);
+    } else {
+        wr32(guest_va + 0x10u, tag);
+    }
+}
+
+static pthread_mutex_t *cs_get_or_create_slow(uint32_t guest_va) {
+    if (DW8_UNLIKELY(guest_va < 0x10000u)) return NULL;
     pthread_mutex_lock(&g_cs_lock);
-    for (int i = 0; i < DW8_MAX_CS; ++i) {
+    for (uint32_t i = 0; i < DW8_MAX_CS; ++i) {
         if (g_cs_tbl[i].in_use && g_cs_tbl[i].guest_va == guest_va) {
+            uint32_t tag = DW8_CS_MAGIC_VAL | ((g_cs_tbl[i].gen & 0xFFFu) << 12) | i;
+            cs_store_tag(guest_va, tag);
             pthread_mutex_unlock(&g_cs_lock);
             return &g_cs_tbl[i].mtx;
         }
     }
-    for (int i = 0; i < DW8_MAX_CS; ++i) {
+    for (uint32_t i = 0; i < DW8_MAX_CS; ++i) {
         if (!g_cs_tbl[i].in_use) {
-            pthread_mutexattr_t attr;
-            pthread_mutexattr_init(&attr);
-            pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-            pthread_mutex_init(&g_cs_tbl[i].mtx, &attr);
-            pthread_mutexattr_destroy(&attr);
-            g_cs_tbl[i].guest_va = guest_va;
+            if (!g_cs_tbl[i].mtx_inited) {
+                pthread_mutexattr_t attr;
+                pthread_mutexattr_init(&attr);
+                pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+                pthread_mutex_init(&g_cs_tbl[i].mtx, &attr);
+                pthread_mutexattr_destroy(&attr);
+                g_cs_tbl[i].mtx_inited = 1;
+            }
+            uint32_t next_gen = (g_cs_tbl[i].gen & 0xFFFu) + 1u;
+            if (next_gen == 0u || next_gen > 0xFFFu) next_gen = 1u;
+            __atomic_store_n(&g_cs_tbl[i].gen, next_gen, __ATOMIC_RELAXED);
             g_cs_tbl[i].in_use = 1;
+            __atomic_store_n(&g_cs_tbl[i].guest_va, guest_va, __ATOMIC_RELEASE);
+            uint32_t tag = DW8_CS_MAGIC_VAL | (next_gen << 12) | i;
+            cs_store_tag(guest_va, tag);
             pthread_mutex_unlock(&g_cs_lock);
             return &g_cs_tbl[i].mtx;
         }
@@ -368,13 +545,39 @@ static pthread_mutex_t *cs_get_or_create(uint32_t guest_va) {
     return NULL;
 }
 
+static inline pthread_mutex_t *cs_get_or_create(uint32_t guest_va) {
+    if (DW8_UNLIKELY(guest_va < 0x10000u)) return NULL;
+    uint32_t tag = cs_load_tag(guest_va);
+    if (DW8_LIKELY((tag & DW8_CS_MAGIC_MASK) == DW8_CS_MAGIC_VAL)) {
+        uint32_t idx = tag & 0xFFFu;
+        uint32_t gen = (tag >> 12) & 0xFFFu;
+        if (DW8_LIKELY(__atomic_load_n(&g_cs_tbl[idx].guest_va, __ATOMIC_ACQUIRE) == guest_va &&
+                       __atomic_load_n(&g_cs_tbl[idx].gen, __ATOMIC_RELAXED) == gen)) {
+            return &g_cs_tbl[idx].mtx;
+        }
+    }
+    return cs_get_or_create_slow(guest_va);
+}
+
 static void cs_delete(uint32_t guest_va) {
+    if (DW8_UNLIKELY(guest_va < 0x10000u)) return;
     pthread_mutex_lock(&g_cs_lock);
-    for (int i = 0; i < DW8_MAX_CS; ++i) {
+    uint32_t tag = cs_load_tag(guest_va);
+    if ((tag & DW8_CS_MAGIC_MASK) == DW8_CS_MAGIC_VAL) {
+        uint32_t idx = tag & 0xFFFu;
+        if (g_cs_tbl[idx].in_use && g_cs_tbl[idx].guest_va == guest_va) {
+            __atomic_store_n(&g_cs_tbl[idx].guest_va, 0u, __ATOMIC_RELEASE);
+            g_cs_tbl[idx].in_use = 0;
+            cs_store_tag(guest_va, 0u);
+            pthread_mutex_unlock(&g_cs_lock);
+            return;
+        }
+    }
+    for (uint32_t i = 0; i < DW8_MAX_CS; ++i) {
         if (g_cs_tbl[i].in_use && g_cs_tbl[i].guest_va == guest_va) {
-            pthread_mutex_destroy(&g_cs_tbl[i].mtx);
+            __atomic_store_n(&g_cs_tbl[i].guest_va, 0u, __ATOMIC_RELEASE);
             g_cs_tbl[i].in_use = 0;
-            g_cs_tbl[i].guest_va = 0;
+            cs_store_tag(guest_va, 0u);
             break;
         }
     }
@@ -786,6 +989,25 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
         dw8_set_last_error(c, (errno == ENOENT) ? DW8_ERROR_FILE_NOT_FOUND : DW8_ERROR_ACCESS_DENIED);
         return 0xFFFFFFFFu; /* INVALID_HANDLE_VALUE */
     }
+
+    /* When a new file is created on disk, prime the path cache via a read-mode lookup */
+    if (flags & O_CREAT) {
+        char dummy_cached[1024];
+        (void)dw8_win32_resolve_path(win_path, dummy_cached, sizeof(dummy_cached), 0);
+    }
+
+#if defined(POSIX_FADV_RANDOM)
+    /* Disable wasteful sequential readahead on large read-only archives (LINKDATA0..3.BIN) */
+    if ((flags & O_ACCMODE) == O_RDONLY) {
+        struct stat st_adv;
+        if (fstat(fd, &st_adv) == 0 && S_ISREG(st_adv.st_mode) &&
+            st_adv.st_size >= (off_t)(64LL * 1024LL * 1024LL)) {
+            if (posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0) {
+                __atomic_fetch_add(&g_fadvise_random_count, 1u, __ATOMIC_RELAXED);
+            }
+        }
+    }
+#endif
 
     kobj_t *obj = NULL;
     uint32_t h = htbl_alloc(HOBJ_FILE, &obj);
@@ -1976,7 +2198,11 @@ static void k32_DeleteFileA(CPU *c) {
     dw8_read_cstr(DW8_ARG(c, 0), wp, sizeof(wp));
     dw8_win32_resolve_path(wp, hp, sizeof(hp), 0);
     int ok = (unlink(hp) == 0);
-    if (!ok) dw8_set_last_error(c, DW8_ERROR_FILE_NOT_FOUND);
+    if (ok) {
+        dw8_win32_invalidate_path_cache();
+    } else {
+        dw8_set_last_error(c, DW8_ERROR_FILE_NOT_FOUND);
+    }
     DW8_RET_STDCALL(c, 1, (uint32_t)ok);
 }
 

@@ -59,7 +59,9 @@ const char *dw8_win32_get_game_dir(void);
 void        dw8_win32_set_exe_path(const char *win_path);
 
 /* Resolve Windows/relative path to case-insensitive host POSIX path */
-int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int for_write);
+int  dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int for_write);
+void dw8_win32_invalidate_path_cache(void);
+void dw8_win32_get_path_cache_stats(uint64_t *out_lookups, uint64_t *out_hits, uint32_t *out_fadv_random);
 
 /* Per-thread LastError (stored in FS:[0x34] when fs_base is valid) */
 void     dw8_set_last_error(CPU *c, uint32_t err);

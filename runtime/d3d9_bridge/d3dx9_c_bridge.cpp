@@ -51,4 +51,17 @@ void *dw8_d3dx9_plane_from_points(void *out, const void *v1, const void *v2, con
         static_cast<const dw8::d3dx9::Vec3 *>(v3));
 }
 
+void dw8_d3dx9_matrix_transpose(void *out, const void *m) {
+    dw8::d3dx9::matrix_transpose(
+        static_cast<dw8::d3dx9::Mat4 *>(out),
+        static_cast<const dw8::d3dx9::Mat4 *>(m));
+}
+
+void dw8_d3dx9_matrix_transpose_array(void *out, const void *src, uint32_t count) {
+    dw8::d3dx9::matrix_transpose_array(
+        static_cast<dw8::d3dx9::Mat4 *>(out),
+        static_cast<const dw8::d3dx9::Mat4 *>(src),
+        count);
+}
+
 } /* extern "C" */

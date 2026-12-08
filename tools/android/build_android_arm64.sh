@@ -22,7 +22,13 @@ OBJ_DIR="$BUILD_DIR/obj"
 LOG_DIR="$BUILD_DIR/logs"
 ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted_arm64.a"
 JOBS="${DW8_JOBS:-16}"
-OPT_LEVEL="${DW8_OPT_LEVEL:--O2}"
+OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
+ARCH_FLAGS="${DW8_ARCH_FLAGS:--march=armv8.2-a+crypto+fp16+dotprod+rcpc}"
+ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-0}"
+LTO_FLAGS=""
+if [[ "$ENABLE_THINLTO" == "1" || "$ENABLE_THINLTO" == "ON" ]]; then
+    LTO_FLAGS="-flto=thin"
+fi
 
 if [[ ! -x "$CLANG_BIN" ]]; then
     echo "[ERR] Android NDK clang not found at: $CLANG_BIN"
@@ -45,7 +51,7 @@ fi
 echo "=== DW8-Recomp Android ARM64 Lifted Cross-Compilation ==="
 echo "NDK:      $NDK_HOME"
 echo "Compiler: $CLANG_BIN"
-echo "Flags:    $OPT_LEVEL -std=c11 -march=armv8.2-a+crypto+fp16"
+echo "Flags:    $OPT_LEVEL -std=c11 $ARCH_FLAGS -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections $LTO_FLAGS"
 echo "Sources:  $SRC_COUNT C files in $CHUNKS_DIR"
 echo "Jobs:     $JOBS"
 echo ""
@@ -55,14 +61,17 @@ mkdir -p "$OBJ_DIR" "$LOG_DIR" "$BUILD_DIR"
 
 START_NS="$(date +%s%N)"
 
-export CLANG_BIN REPO_ROOT OBJ_DIR LOG_DIR OPT_LEVEL
+export CLANG_BIN REPO_ROOT OBJ_DIR LOG_DIR OPT_LEVEL ARCH_FLAGS LTO_FLAGS
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
     xargs -0 -P "$JOBS" -I {} bash -c '
         set -euo pipefail
         src="$1"
         base="$(basename "$src" .c)"
         "$CLANG_BIN" $OPT_LEVEL -std=c11 \
-            -march=armv8.2-a+crypto+fp16 \
+            $ARCH_FLAGS \
+            -fPIC -fvisibility=hidden \
+            -ffunction-sections -fdata-sections \
+            $LTO_FLAGS \
             -I"$REPO_ROOT/runtime/core" \
             -Wno-unused-label \
             -Wno-unused-variable \
@@ -90,13 +99,18 @@ TOTAL_END_NS="$(date +%s%N)"
 TOTAL_MS="$(( (TOTAL_END_NS - START_NS) / 1000000 ))"
 ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH")"
 
-echo "[3/3] Verifying AArch64 ELF headers via $READELF_BIN -h..."
-AARCH64_COUNT="$("$READELF_BIN" -h "$ARCHIVE_PATH" | grep -c "Machine:.*AArch64" || true)"
-NON_AARCH64="$("$READELF_BIN" -h "$ARCHIVE_PATH" | grep "Machine:" | grep -cv "AArch64" || true)"
+if [[ -n "$LTO_FLAGS" ]]; then
+    echo "[3/3] ThinLTO enabled ($LTO_FLAGS): archive contains LLVM bitcode objects ($OBJ_COUNT members)."
+    AARCH64_COUNT="$OBJ_COUNT"
+else
+    echo "[3/3] Verifying AArch64 ELF headers via $READELF_BIN -h..."
+    AARCH64_COUNT="$("$READELF_BIN" -h "$ARCHIVE_PATH" | grep -c "Machine:.*AArch64" || true)"
+    NON_AARCH64="$("$READELF_BIN" -h "$ARCHIVE_PATH" | grep "Machine:" | grep -cv "AArch64" || true)"
 
-if [[ "$AARCH64_COUNT" -ne "$OBJ_COUNT" || "$NON_AARCH64" -ne 0 ]]; then
-    echo "[ERR] ELF verification failed! Expected $OBJ_COUNT AArch64 objects, got $AARCH64_COUNT (non-AArch64: $NON_AARCH64)"
-    exit 1
+    if [[ "$AARCH64_COUNT" -ne "$OBJ_COUNT" || "$NON_AARCH64" -ne 0 ]]; then
+        echo "[ERR] ELF verification failed! Expected $OBJ_COUNT AArch64 objects, got $AARCH64_COUNT (non-AArch64: $NON_AARCH64)"
+        exit 1
+    fi
 fi
 
 echo ""

@@ -113,6 +113,110 @@ static uint32_t g_draws_this_frame = 0;
 static uint32_t g_last_frame_draws = 0;
 static uint32_t g_peak_frame_draws = 0;
 static uint32_t g_peak_frame_num   = 0;
+static uint64_t g_stat_state_calls = 0;
+static uint64_t g_stat_state_hits  = 0;
+
+/* ============================================================================
+ * Lightweight per-device D3D9 redundant state filter (~3.9 KiB, fits in L1D).
+ * Soundness invariants:
+ *   1. Completely bypassed (no hit, no update) during BeginStateBlock..EndStateBlock.
+ *   2. Fully invalidated on CreateDevice, Reset, StateBlock::Apply, or device change.
+ *   3. Cross-invalidates VertexDeclaration <-> FVF per D3D9 specification.
+ *   4. Invalidates StreamSource[0] on DrawPrimitiveUP and StreamSource[0]+Indices on
+ *      DrawIndexedPrimitiveUP per D3D9 specification.
+ *   5. Scrubs any destroyed guest_va on COM Release(rc==0) before freelist reuse.
+ * ============================================================================ */
+#define DW8_SC_MAX_SAMPLERS 21u /* 0..15 PS + 16 DMAP(256) + 17..20 VTX(257..260) */
+
+typedef struct {
+    uint32_t dev_va;
+    int      in_sb_recording;
+
+    uint64_t rs_valid[4];
+    uint32_t rs_val[256];
+
+    uint16_t ss_valid[DW8_SC_MAX_SAMPLERS];
+    uint32_t ss_val[DW8_SC_MAX_SAMPLERS][16];
+
+    uint64_t tss_valid[8];
+    uint32_t tss_val[8][36];
+
+    uint32_t tex_valid;
+    uint32_t tex_va[DW8_SC_MAX_SAMPLERS];
+
+    uint16_t stream_valid;
+    uint32_t stream_vb[16];
+    uint32_t stream_off[16];
+    uint32_t stream_stride[16];
+
+    uint16_t stream_freq_valid;
+    uint32_t stream_freq[16];
+
+    uint8_t  vs_valid;
+    uint8_t  ps_valid;
+    uint8_t  vdecl_valid;
+    uint8_t  fvf_valid;
+    uint8_t  ib_valid;
+    uint32_t vs_va;
+    uint32_t ps_va;
+    uint32_t vdecl_va;
+    uint32_t fvf_val;
+    uint32_t ib_va;
+} dw8_d3d9_state_cache_t;
+
+static dw8_d3d9_state_cache_t g_sc;
+
+static inline void d3d9_sc_invalidate_all(uint32_t dev_va) {
+    int rec = g_sc.in_sb_recording;
+    memset(&g_sc, 0, sizeof(g_sc));
+    g_sc.dev_va = dev_va;
+    g_sc.in_sb_recording = rec;
+}
+
+static inline int d3d9_sc_ready(uint32_t dev_va) {
+    if (__builtin_expect(g_sc.in_sb_recording != 0, 0)) return 0;
+    if (__builtin_expect(g_sc.dev_va != dev_va, 0)) {
+        d3d9_sc_invalidate_all(dev_va);
+    }
+    return 1;
+}
+
+static inline int d3d9_sc_map_sampler(uint32_t stage) {
+    if (__builtin_expect(stage < 16u, 1)) return (int)stage;
+    if (stage >= 256u && stage <= 260u) return (int)(16u + (stage - 256u));
+    return -1;
+}
+
+static void d3d9_sc_scrub_destroyed_obj(uint32_t guest_va) {
+    if (!guest_va) return;
+    if (g_sc.dev_va == guest_va) {
+        memset(&g_sc, 0, sizeof(g_sc));
+        return;
+    }
+    if (g_sc.tex_valid) {
+        for (uint32_t s = 0; s < DW8_SC_MAX_SAMPLERS; ++s) {
+            if ((g_sc.tex_valid & (1u << s)) && g_sc.tex_va[s] == guest_va) {
+                g_sc.tex_valid &= ~(1u << s);
+            }
+        }
+    }
+    if (g_sc.stream_valid) {
+        for (uint32_t s = 0; s < 16u; ++s) {
+            if ((g_sc.stream_valid & (uint16_t)(1u << s)) && g_sc.stream_vb[s] == guest_va) {
+                g_sc.stream_valid &= (uint16_t)~(1u << s);
+            }
+        }
+    }
+    if (g_sc.ib_valid && g_sc.ib_va == guest_va) g_sc.ib_valid = 0;
+    if (g_sc.vs_valid && g_sc.vs_va == guest_va) g_sc.vs_valid = 0;
+    if (g_sc.ps_valid && g_sc.ps_va == guest_va) g_sc.ps_valid = 0;
+    if (g_sc.vdecl_valid && g_sc.vdecl_va == guest_va) g_sc.vdecl_valid = 0;
+}
+
+void dw8_d3d9_get_state_filter_stats(uint64_t *out_calls, uint64_t *out_hits) {
+    if (out_calls) *out_calls = g_stat_state_calls;
+    if (out_hits)  *out_hits  = g_stat_state_hits;
+}
 
 /* Optional per-frame CPU/wall telemetry when DW8_FRAME_STATS_CSV=<path> is set (zero overhead when unset) */
 static FILE    *g_frame_csv = NULL;
@@ -162,13 +266,34 @@ void dw8_d3d9_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
 
 void dw8_d3d9_print_stats(void) {
     uint32_t total_draws = g_stat_draws + __atomic_load_n(&g_draws_this_frame, __ATOMIC_RELAXED);
+    double hit_pct = g_stat_state_calls ? (100.0 * (double)g_stat_state_hits / (double)g_stat_state_calls) : 0.0;
     fprintf(stderr,
-            "[d3d9] Stats: frames=%u draws=%u (last_frame=%u peak=%u@f%u) textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u\n",
+            "[d3d9] Stats: frames=%u draws=%u (last_frame=%u peak=%u@f%u) textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u state_filter=%llu/%llu (%.1f%% skipped)\n",
             g_d3d9_frames, total_draws, g_last_frame_draws, g_peak_frame_draws, g_peak_frame_num,
-            g_stat_tex, g_stat_vb, g_stat_ib, g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl);
+            g_stat_tex, g_stat_vb, g_stat_ib, g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl,
+            (unsigned long long)g_stat_state_hits, (unsigned long long)g_stat_state_calls, hit_pct);
     dw8_d3d9_ctab_print_stats();
     dw8_xaudio2_print_stats();
     dw8_vcomp_print_stats();
+    {
+        dw8_heap_stats_t hs;
+        dw8_heap_get_stats(&hs);
+        uint64_t pc_lookups = 0, pc_hits = 0;
+        uint32_t fadv_rnd = 0;
+        dw8_win32_get_path_cache_stats(&pc_lookups, &pc_hits, &fadv_rnd);
+        double pc_pct = pc_lookups ? (100.0 * (double)pc_hits / (double)pc_lookups) : 0.0;
+        fprintf(stderr,
+                "[mem] Stats: heap_span=%.2f MiB committed=%.2f MiB free_blocks=%u free=%.2f MiB coalesced=%llu dontneed=%llu (%.2f MiB)\n",
+                (double)(hs.cursor_va - DW8_HEAP_BASE) / (1024.0 * 1024.0),
+                (double)(hs.committed_va - DW8_HEAP_BASE) / (1024.0 * 1024.0),
+                hs.free_blocks, (double)hs.free_bytes / (1024.0 * 1024.0),
+                (unsigned long long)hs.coalesce_merges,
+                (unsigned long long)hs.dontneed_calls,
+                (double)hs.dontneed_bytes / (1024.0 * 1024.0));
+        fprintf(stderr,
+                "[file] Stats: path_cache=%llu/%llu (%.1f%% hit) fadvise_random=%u\n",
+                (unsigned long long)pc_hits, (unsigned long long)pc_lookups, pc_pct, fadv_rnd);
+    }
 }
 
 /* C bridge to runtime/d3d9_bridge/d3dx9_math.cpp */
@@ -327,6 +452,7 @@ uint32_t dw8_d3d9_alloc_guest_obj(dw8_d3d9_obj_kind_t kind, uint32_t w, uint32_t
 
 void dw8_d3d9_recycle_guest_obj(uint32_t guest_va) {
     if (!guest_va) return;
+    d3d9_sc_scrub_destroyed_obj(guest_va);
     pthread_mutex_lock(&g_com_fl_mtx);
     if (g_com_freelist_cnt < DW8_COM_FREELIST_CAP) {
         g_com_freelist[g_com_freelist_cnt++] = guest_va;
@@ -773,6 +899,7 @@ static void sb_Capture(CPU *c) {
 }
 static void sb_Apply(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
+    d3d9_sc_invalidate_all(g_sc.dev_va);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_sb_apply(self)); return; }
 #endif
@@ -948,6 +1075,7 @@ static void dev_GetCreationParameters(CPU *c) {
 }
 static void dev_Reset(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), pp = DW8_ARG(c, 1);
+    d3d9_sc_invalidate_all(self);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_reset(self, pp)); return; }
 #endif
@@ -1255,15 +1383,38 @@ static void dev_GetViewport(CPU *c) {
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_SetRenderState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), state = DW8_ARG(c, 1), val = DW8_ARG(c, 2);
+    int can_cache = (state < 256u) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint64_t mask = 1ull << (state & 63u);
+        uint32_t word = state >> 6;
+        if ((g_sc.rs_valid[word] & mask) && g_sc.rs_val[state] == val) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 3, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_render_state(self, state, val);
+    }
 #endif
-    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.rs_valid[state >> 6] |= (1ull << (state & 63u));
+        g_sc.rs_val[state] = val;
+    }
+    DW8_RET_STDCALL(c, 3, hr);
 }
 static void dev_GetRenderState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), state = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_state(self, state, out)); return; }
 #endif
+    if (out && state < 256u && g_sc.dev_va == self && (g_sc.rs_valid[state >> 6] & (1ull << (state & 63u)))) {
+        wr32(out, g_sc.rs_val[state]);
+    }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_CreateStateBlock(CPU *c) {
@@ -1282,13 +1433,23 @@ static void dev_CreateStateBlock(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_BeginStateBlock(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0);
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_begin_state_block(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_begin_state_block(self);
+    }
+#else
+    (void)self;
 #endif
-    DW8_RET_STDCALL(c, 1, DW8_S_OK);
+    if (hr == DW8_S_OK) {
+        g_sc.in_sb_recording = 1;
+    }
+    DW8_RET_STDCALL(c, 1, hr);
 }
 static void dev_EndStateBlock(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
+    g_sc.in_sb_recording = 0;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
         uint32_t sb_va = 0;
@@ -1313,39 +1474,107 @@ static void dev_GetTexture(CPU *c) {
         return;
     }
 #endif
-    (void)self; (void)stage;
-    if (out) wr32(out, 0);
+    if (out) {
+        int slot = d3d9_sc_map_sampler(stage);
+        uint32_t val = (slot >= 0 && g_sc.dev_va == self && (g_sc.tex_valid & (1u << slot))) ? g_sc.tex_va[slot] : 0u;
+        wr32(out, val);
+    }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetTexture(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), stage = DW8_ARG(c, 1), tex = DW8_ARG(c, 2);
+    int slot = d3d9_sc_map_sampler(stage);
+    int can_cache = (slot >= 0) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint32_t mask = 1u << (uint32_t)slot;
+        if ((g_sc.tex_valid & mask) && g_sc.tex_va[slot] == tex) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 3, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_texture(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_texture(self, stage, tex);
+    }
 #endif
-    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.tex_valid |= (1u << (uint32_t)slot);
+        g_sc.tex_va[slot] = tex;
+    }
+    DW8_RET_STDCALL(c, 3, hr);
 }
 static void dev_GetTextureStageState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), stage = DW8_ARG(c, 1), type = DW8_ARG(c, 2), out = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_texture_stage_state(self, stage, type, out)); return; }
 #endif
+    if (out && stage < 8u && type < 36u && g_sc.dev_va == self && (g_sc.tss_valid[stage] & (1ull << type))) {
+        wr32(out, g_sc.tss_val[stage][type]);
+    }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_SetTextureStageState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), stage = DW8_ARG(c, 1), type = DW8_ARG(c, 2), val = DW8_ARG(c, 3);
+    int can_cache = (stage < 8u && type < 36u) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint64_t mask = 1ull << type;
+        if ((g_sc.tss_valid[stage] & mask) && g_sc.tss_val[stage][type] == val) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 4, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_texture_stage_state(self, stage, type, val);
+    }
 #endif
-    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.tss_valid[stage] |= (1ull << type);
+        g_sc.tss_val[stage][type] = val;
+    }
+    DW8_RET_STDCALL(c, 4, hr);
 }
 static void dev_GetSamplerState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), samp = DW8_ARG(c, 1), type = DW8_ARG(c, 2), out = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_sampler_state(self, samp, type, out)); return; }
 #endif
+    int slot = d3d9_sc_map_sampler(samp);
+    if (out && slot >= 0 && type < 16u && g_sc.dev_va == self && (g_sc.ss_valid[slot] & (uint16_t)(1u << type))) {
+        wr32(out, g_sc.ss_val[slot][type]);
+    }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_SetSamplerState(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), samp = DW8_ARG(c, 1), type = DW8_ARG(c, 2), val = DW8_ARG(c, 3);
+    int slot = d3d9_sc_map_sampler(samp);
+    int can_cache = (slot >= 0 && type < 16u) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint16_t mask = (uint16_t)(1u << type);
+        if ((g_sc.ss_valid[slot] & mask) && g_sc.ss_val[slot][type] == val) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 4, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_sampler_state(self, samp, type, val);
+    }
 #endif
-    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.ss_valid[slot] |= (uint16_t)(1u << type);
+        g_sc.ss_val[slot][type] = val;
+    }
+    DW8_RET_STDCALL(c, 4, hr);
 }
 static void dev_ValidateDevice(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
@@ -1386,10 +1615,28 @@ static void dev_CreateVertexDeclaration(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetVertexDeclaration(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), decl = DW8_ARG(c, 1);
+    int can_cache = d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        if (g_sc.vdecl_valid && g_sc.vdecl_va == decl) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 2, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_declaration(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_vertex_declaration(self, decl);
+    }
 #endif
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.vdecl_valid = 1;
+        g_sc.vdecl_va    = decl;
+        g_sc.fvf_valid   = 0; /* D3D9 SetVertexDeclaration overrides FVF */
+    }
+    DW8_RET_STDCALL(c, 2, hr);
 }
 static void dev_GetVertexDeclaration(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
@@ -1402,20 +1649,39 @@ static void dev_GetVertexDeclaration(CPU *c) {
         return;
     }
 #endif
-    (void)self;
-    if (out) wr32(out, 0);
+    if (out) wr32(out, (g_sc.dev_va == self && g_sc.vdecl_valid) ? g_sc.vdecl_va : 0u);
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_SetFVF(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), fvf = DW8_ARG(c, 1);
+    int can_cache = d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        if (g_sc.fvf_valid && g_sc.fvf_val == fvf) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 2, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_fvf(self, fvf);
+    }
 #endif
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.fvf_valid   = 1;
+        g_sc.fvf_val     = fvf;
+        g_sc.vdecl_valid = 0; /* D3D9 SetFVF replaces bound VertexDeclaration */
+    }
+    DW8_RET_STDCALL(c, 2, hr);
 }
 static void dev_GetFVF(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_fvf(self, out)); return; }
 #endif
+    if (out && g_sc.dev_va == self && g_sc.fvf_valid) wr32(out, g_sc.fvf_val);
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 
@@ -1439,10 +1705,27 @@ static void dev_CreateVertexShader(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetVertexShader(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), vs = DW8_ARG(c, 1);
+    int can_cache = d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        if (g_sc.vs_valid && g_sc.vs_va == vs) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 2, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_vertex_shader(self, vs);
+    }
 #endif
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.vs_valid = 1;
+        g_sc.vs_va    = vs;
+    }
+    DW8_RET_STDCALL(c, 2, hr);
 }
 static void dev_GetVertexShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
@@ -1480,10 +1763,27 @@ static void dev_CreatePixelShader(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetPixelShader(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), ps = DW8_ARG(c, 1);
+    int can_cache = d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        if (g_sc.ps_valid && g_sc.ps_va == ps) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 2, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_pixel_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_pixel_shader(self, ps);
+    }
 #endif
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.ps_valid = 1;
+        g_sc.ps_va    = ps;
+    }
+    DW8_RET_STDCALL(c, 2, hr);
 }
 static void dev_GetPixelShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
@@ -1502,13 +1802,33 @@ static void dev_GetPixelShader(CPU *c) {
 }
 
 static void dev_SetStreamSource(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), st = DW8_ARG(c, 1), vb = DW8_ARG(c, 2), off = DW8_ARG(c, 3), stride = DW8_ARG(c, 4);
+    int can_cache = (st < 16u) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint16_t mask = (uint16_t)(1u << st);
+        if ((g_sc.stream_valid & mask) &&
+            g_sc.stream_vb[st] == vb &&
+            g_sc.stream_off[st] == off &&
+            g_sc.stream_stride[st] == stride) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 5, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
-        DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_set_stream_source(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
-        return;
+        hr = dw8_dxvk_dev_set_stream_source(self, st, vb, off, stride);
     }
 #endif
-    DW8_RET_STDCALL(c, 5, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.stream_valid      |= (uint16_t)(1u << st);
+        g_sc.stream_vb[st]      = vb;
+        g_sc.stream_off[st]     = off;
+        g_sc.stream_stride[st]  = stride;
+    }
+    DW8_RET_STDCALL(c, 5, hr);
 }
 static void dev_GetStreamSource(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), st = DW8_ARG(c, 1), out_vb = DW8_ARG(c, 2), out_off = DW8_ARG(c, 3), out_str = DW8_ARG(c, 4);
@@ -1521,23 +1841,63 @@ static void dev_GetStreamSource(CPU *c) {
         return;
     }
 #endif
-    (void)self; (void)st; (void)out_vb; (void)out_off; (void)out_str;
+    if (st < 16u && g_sc.dev_va == self && (g_sc.stream_valid & (uint16_t)(1u << st))) {
+        if (out_vb)  wr32(out_vb,  g_sc.stream_vb[st]);
+        if (out_off) wr32(out_off, g_sc.stream_off[st]);
+        if (out_str) wr32(out_str, g_sc.stream_stride[st]);
+    } else {
+        if (out_vb)  wr32(out_vb,  0u);
+        if (out_off) wr32(out_off, 0u);
+        if (out_str) wr32(out_str, 0u);
+    }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 static void dev_SetStreamSourceFreq(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), st = DW8_ARG(c, 1), div = DW8_ARG(c, 2);
+    int can_cache = (st < 16u) && d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        uint16_t mask = (uint16_t)(1u << st);
+        if ((g_sc.stream_freq_valid & mask) && g_sc.stream_freq[st] == div) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 3, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
-        DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_stream_source_freq(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
-        return;
+        hr = dw8_dxvk_dev_set_stream_source_freq(self, st, div);
     }
 #endif
-    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.stream_freq_valid |= (uint16_t)(1u << st);
+        g_sc.stream_freq[st]    = div;
+    }
+    DW8_RET_STDCALL(c, 3, hr);
 }
 static void dev_SetIndices(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), ib = DW8_ARG(c, 1);
+    int can_cache = d3d9_sc_ready(self);
+    if (can_cache) {
+        g_stat_state_calls++;
+        if (g_sc.ib_valid && g_sc.ib_va == ib) {
+            g_stat_state_hits++;
+            DW8_RET_STDCALL(c, 2, DW8_S_OK);
+            return;
+        }
+    }
+    uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_indices(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) {
+        hr = dw8_dxvk_dev_set_indices(self, ib);
+    }
 #endif
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    if (can_cache && hr == DW8_S_OK) {
+        g_sc.ib_valid = 1;
+        g_sc.ib_va    = ib;
+    }
+    DW8_RET_STDCALL(c, 2, hr);
 }
 static void dev_GetIndices(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
@@ -1550,8 +1910,7 @@ static void dev_GetIndices(CPU *c) {
         return;
     }
 #endif
-    (void)self;
-    if (out) wr32(out, 0);
+    if (out) wr32(out, (g_sc.dev_va == self && g_sc.ib_valid) ? g_sc.ib_va : 0u);
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 
@@ -1594,6 +1953,8 @@ static void dev_DrawIndexedPrimitive(CPU *c) {
 }
 static void dev_DrawPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+    /* Per D3D9 spec, DrawPrimitiveUP resets StreamSource[0] to NULL */
+    g_sc.stream_valid &= (uint16_t)~1u;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_draw_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
@@ -1604,6 +1965,9 @@ static void dev_DrawPrimitiveUP(CPU *c) {
 }
 static void dev_DrawIndexedPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+    /* Per D3D9 spec, DrawIndexedPrimitiveUP resets StreamSource[0] and Indices to NULL */
+    g_sc.stream_valid &= (uint16_t)~1u;
+    g_sc.ib_valid = 0;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 9, dw8_dxvk_dev_draw_indexed_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3),
@@ -2032,6 +2396,8 @@ static void d3d9_CreateDevice(CPU *c) {
     if (dw8_dxvk_active_fast()) {
         uint32_t dev_va = 0;
         uint32_t hr = dw8_dxvk_d3d9_create_device(self, adapter, dev_type, hwnd, flags, pp, &dev_va);
+        g_sc.in_sb_recording = 0;
+        d3d9_sc_invalidate_all(dev_va);
         if (out) wr32(out, dev_va);
         DW8_RET_STDCALL(c, 7, hr);
         return;
@@ -2041,6 +2407,8 @@ static void d3d9_CreateDevice(CPU *c) {
     uint32_t w = pp ? rd32(pp + 0) : 1280u;
     uint32_t h = pp ? rd32(pp + 4) : 720u;
     uint32_t dev = alloc_d3d_res(get_device_vtbl(), 0, w, h, 22u);
+    g_sc.in_sb_recording = 0;
+    d3d9_sc_invalidate_all(dev);
     if (out) wr32(out, dev);
     fprintf(stderr, "[d3d9] IDirect3D9::CreateDevice(hwnd=0x%08X, %ux%u) -> IDirect3DDevice9 0x%08X\n",
             hwnd, w, h, dev);

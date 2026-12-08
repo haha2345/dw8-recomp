@@ -9,6 +9,8 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +59,11 @@ void dw8_android_set_gamepad_connected(int connected);
 namespace {
 
 std::mutex g_state_mutex;
+std::mutex g_surface_mutex;
+std::condition_variable g_surface_cv;
+bool g_surface_ready = false;
+bool g_stop_requested = false;
+uint32_t g_active_presents = 0;
 std::atomic<bool> g_game_running{false};
 std::thread g_game_thread;
 ANativeWindow *g_native_window = nullptr;
@@ -303,13 +310,35 @@ Java_com_dw8recomp_MainActivity_nativeApplyConfig(
     return ofs.good() ? JNI_TRUE : JNI_FALSE;
 }
 
-// Exported C accessor consumed by libdxvk_d3d9.so's Android WSI bridge
-// (dlsym(RTLD_DEFAULT, "dw8_android_get_native_window")) so VkSurfaceKHR is
-// created directly on MainActivity's SurfaceView ANativeWindow using Turnip.
+// Exported C accessors consumed by libdxvk_d3d9.so's Android WSI bridge and dxvk_backend.cpp
+// so VkSurfaceKHR is created directly on MainActivity's SurfaceView ANativeWindow and Present()
+// pauses safely without Use-After-Free when the handheld screen turns off or app backgrounds.
 __attribute__((visibility("default")))
 ANativeWindow *dw8_android_get_native_window(void) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
     return g_native_window;
+}
+
+__attribute__((visibility("default")))
+int dw8_android_begin_present(void) {
+    std::unique_lock<std::mutex> lk(g_surface_mutex);
+    while (!g_surface_ready && !g_stop_requested &&
+           g_game_running.load(std::memory_order_acquire)) {
+        g_surface_cv.wait_for(lk, std::chrono::milliseconds(32));
+    }
+    if (!g_surface_ready || g_stop_requested) {
+        return 0;
+    }
+    ++g_active_presents;
+    return 1;
+}
+
+__attribute__((visibility("default")))
+void dw8_android_end_present(void) {
+    std::lock_guard<std::mutex> lk(g_surface_mutex);
+    if (g_active_presents > 0 && --g_active_presents == 0) {
+        g_surface_cv.notify_all();
+    }
 }
 
 // 4. Attach/detach ANativeWindow from SurfaceView for Vulkan WSI presentation.
@@ -318,19 +347,34 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
     JNIEnv *env,
     jobject /*thiz*/,
     jobject jSurface) {
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    if (g_native_window) {
-        ANativeWindow_release(g_native_window);
-        g_native_window = nullptr;
-    }
-    if (jSurface) {
-        g_native_window = ANativeWindow_fromSurface(env, jSurface);
+    std::unique_lock<std::mutex> surf_lk(g_surface_mutex);
+    g_surface_ready = false;
+    // Drain any in-flight dev->Present() before releasing the underlying ANativeWindow
+    g_surface_cv.wait(surf_lk, [] { return g_active_presents == 0; });
+
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
         if (g_native_window) {
-            DW8_JNI_LOGI("Attached ANativeWindow %dx%d",
-                         ANativeWindow_getWidth(g_native_window),
-                         ANativeWindow_getHeight(g_native_window));
+            ANativeWindow_release(g_native_window);
+            g_native_window = nullptr;
+            DW8_JNI_LOGI("Detached ANativeWindow cleanly (surfaceDestroyed / backgrounded)");
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+            dw8_input_clear_injected();
+#endif
+        }
+        if (jSurface) {
+            g_native_window = ANativeWindow_fromSurface(env, jSurface);
+            if (g_native_window) {
+                g_surface_ready = true;
+                DW8_JNI_LOGI("Attached ANativeWindow %dx%d",
+                             ANativeWindow_getWidth(g_native_window),
+                             ANativeWindow_getHeight(g_native_window));
+            }
         }
     }
+
+    surf_lk.unlock();
+    g_surface_cv.notify_all();
 }
 
 // 5. Launch the native ARM64 recompiled game thread.
@@ -349,6 +393,10 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
     const std::string game_dir = JStringToStd(env, jGameDir);
     if (g_game_thread.joinable()) {
         g_game_thread.join();
+    }
+    {
+        std::lock_guard<std::mutex> surf_lk(g_surface_mutex);
+        g_stop_requested = false;
     }
 
     // Configure SDL2 for direct Android AAudio playback without SDLActivity
@@ -443,6 +491,11 @@ JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeStopGame(
     JNIEnv * /*env*/,
     jobject /*thiz*/) {
+    {
+        std::lock_guard<std::mutex> surf_lk(g_surface_mutex);
+        g_stop_requested = true;
+    }
+    g_surface_cv.notify_all();
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
     dw8_android_request_quit();
 #endif

@@ -407,17 +407,17 @@ static void test_dinput8(CPU *c) {
     dw8_input_inject_axis(0, 32767);
     dw8_input_inject_pov(9000u);
 
-    /* DIJOYSTATE (80 bytes, default range 0..65535) */
+    /* DIJOYSTATE (80 bytes, Phase 5 DW8 default axis range -255..+255) */
     uint32_t joy_va = dw8_heap_alloc(272u, 1);
     uint32_t gds_joy[2] = { 80u, joy_va };
     hr = call_com(c, pad, 9u, gds_joy, 2);
     int32_t lx0 = (int32_t)rd32(joy_va + 0u);
     int32_t ly0 = (int32_t)rd32(joy_va + 4u);
     uint32_t pov0 = rd32(joy_va + 32u);
-    CHECK(hr == DW8_S_OK && lx0 == 65535 && (ly0 == 32767 || ly0 == 32768) &&
+    CHECK(hr == DW8_S_OK && lx0 == 255 && ly0 == 0 &&
           pov0 == 9000u && rd8(joy_va + 48u + 0u) == 0x80u &&
           rd8(joy_va + 48u + 7u) == 0x80u && rd8(joy_va + 48u + 1u) == 0x00u,
-          "Gamepad GetDeviceState(80, 0..65535) -> lX=%d lY=%d POV=%u btn0=0x%02X btn7=0x%02X",
+          "Gamepad GetDeviceState(80, -255..+255) -> lX=%d lY=%d POV=%u btn0=0x%02X btn7=0x%02X",
           lx0, ly0, pov0, rd8(joy_va + 48u), rd8(joy_va + 48u + 7u));
 
     /* SetProperty(DIPROP_RANGE=4, -1000..1000) and read DIJOYSTATE2 (272 bytes) */

@@ -13,6 +13,7 @@
 #define DW8_RECOMP_CPU_H
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,10 +35,40 @@ extern uint8_t *g_dw8_mem_base;
 extern uint32_t g_image_delta;
 
 #define DW8_PTR(a) ((void *)(g_dw8_mem_base + (uint64_t)(uint32_t)(a)))
+#ifdef DW8_DYNAMIC_IMAGE_DELTA
 #define GVA(abs)   ((uint32_t)((abs) + g_image_delta))
+#else
+/* Launch.exe is strictly non-ASLR fixed at 0x00400000 (g_image_delta == 0) */
+#define GVA(abs)   ((uint32_t)(abs))
+#endif
 
-/* ---- SSE 128-bit register union ---- */
-typedef union {
+/* ---- SSE 128-bit register union (16-byte aligned + native 128-bit SIMD vectors) ---- */
+#if defined(__clang__) || defined(__GNUC__)
+#define DW8_HAVE_SIMD_VEC 1
+typedef float    dw8_v4f32 __attribute__((vector_size(16)));
+typedef double   dw8_v2f64 __attribute__((vector_size(16)));
+typedef int32_t  dw8_v4i32 __attribute__((vector_size(16)));
+typedef uint32_t dw8_v4u32 __attribute__((vector_size(16)));
+typedef int16_t  dw8_v8i16 __attribute__((vector_size(16)));
+typedef uint16_t dw8_v8u16 __attribute__((vector_size(16)));
+typedef int8_t   dw8_v16i8 __attribute__((vector_size(16)));
+typedef uint8_t  dw8_v16u8 __attribute__((vector_size(16)));
+typedef int64_t  dw8_v2i64 __attribute__((vector_size(16)));
+typedef uint64_t dw8_v2u64 __attribute__((vector_size(16)));
+#define DW8_ALIGN16 __attribute__((aligned(16)))
+#else
+#define DW8_ALIGN16
+#endif
+
+#if defined(__clang__)
+#define DW8_HAS_BUILTIN_SHUFFLE 1
+#elif defined(__has_builtin)
+#if __has_builtin(__builtin_shufflevector)
+#define DW8_HAS_BUILTIN_SHUFFLE 1
+#endif
+#endif
+
+typedef union DW8_ALIGN16 {
     float    f32[4];
     double   f64[2];
     uint32_t u32[4];
@@ -48,20 +79,41 @@ typedef union {
     uint8_t  u8[16];
     int8_t   i8[16];
     int64_t  i64[2];
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v4f32 v4f32;
+    dw8_v2f64 v2f64;
+    dw8_v4i32 v4i32;
+    dw8_v4u32 v4u32;
+    dw8_v8i16 v8i16;
+    dw8_v8u16 v8u16;
+    dw8_v16i8 v16i8;
+    dw8_v16u8 v16u8;
+    dw8_v2i64 v2i64;
+    dw8_v2u64 v2u64;
+#endif
 } XMM;
 
 /* ---- Reentrant per-thread x86-32 CPU state ---- */
-typedef struct {
+typedef struct DW8_ALIGN16 {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     uint32_t eip;
     uint32_t cf, zf, sf, of, pf, af, df;
     double   st[8];
     int      fpu_top;
-    XMM      xmm[8];
     uint32_t fpu_sw;
-    uint16_t cs, ds, es, fs, gs, ss;
     uint32_t fs_base;
+    uint16_t cs, ds;
+    XMM      xmm[8];
+    uint16_t es, fs, gs, ss;
 } CPU;
+
+#ifdef __cplusplus
+static_assert(sizeof(XMM) == 16, "XMM must be 16 bytes");
+static_assert((offsetof(CPU, xmm) & 15u) == 0u, "CPU::xmm must be 16-byte aligned");
+#else
+_Static_assert(sizeof(XMM) == 16, "XMM must be 16 bytes");
+_Static_assert((offsetof(CPU, xmm) & 15u) == 0u, "CPU.xmm must be 16-byte aligned");
+#endif
 
 typedef void (*dw8_lifted_fn)(CPU *c);
 
@@ -493,12 +545,18 @@ static inline void op_pause(void) {
 }
 
 static inline void sse_haddps(XMM *d, XMM s) {
+#if defined(DW8_HAVE_SIMD_VEC) && defined(DW8_HAS_BUILTIN_SHUFFLE)
+    dw8_v4f32 ev = __builtin_shufflevector(d->v4f32, s.v4f32, 0, 2, 4, 6);
+    dw8_v4f32 od = __builtin_shufflevector(d->v4f32, s.v4f32, 1, 3, 5, 7);
+    d->v4f32 = ev + od;
+#else
     XMM r;
     r.f32[0] = d->f32[0] + d->f32[1];
     r.f32[1] = d->f32[2] + d->f32[3];
     r.f32[2] = s.f32[0] + s.f32[1];
     r.f32[3] = s.f32[2] + s.f32[3];
     *d = r;
+#endif
 }
 
 static inline void sse_movlhps(XMM *d, XMM s) {
@@ -506,10 +564,138 @@ static inline void sse_movlhps(XMM *d, XMM s) {
 }
 
 static inline void sse_pmaxsw(XMM *d, XMM s) {
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v8u16 m = (dw8_v8u16)(d->v8i16 > s.v8i16);
+    d->v8u16 = (d->v8u16 & m) | (s.v8u16 & ~m);
+#else
     for (int i = 0; i < 8; i++) {
         d->i16[i] = (d->i16[i] > s.i16[i]) ? d->i16[i] : s.i16[i];
     }
+#endif
 }
+
+/* Exact x86 MINPS/MAXPS/MINPD/MAXPD SIMD helpers: (d op s) ? d : s (preserves 2nd operand on NaN or +/-0 tie) */
+static inline XMM sse_vec_minps(XMM d, XMM s) {
+    XMM r;
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v4u32 m = (dw8_v4u32)(d.v4f32 < s.v4f32);
+    r.v4u32 = (d.v4u32 & m) | (s.v4u32 & ~m);
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = sse_minf(d.f32[i], s.f32[i]);
+#endif
+    return r;
+}
+
+static inline XMM sse_vec_maxps(XMM d, XMM s) {
+    XMM r;
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v4u32 m = (dw8_v4u32)(d.v4f32 > s.v4f32);
+    r.v4u32 = (d.v4u32 & m) | (s.v4u32 & ~m);
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = sse_maxf(d.f32[i], s.f32[i]);
+#endif
+    return r;
+}
+
+static inline XMM sse_vec_minpd(XMM d, XMM s) {
+    XMM r;
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v2u64 m = (dw8_v2u64)(d.v2f64 < s.v2f64);
+    r.v2u64 = (d.v2u64 & m) | (s.v2u64 & ~m);
+#else
+    for (int i = 0; i < 2; ++i) r.f64[i] = sse_mind(d.f64[i], s.f64[i]);
+#endif
+    return r;
+}
+
+static inline XMM sse_vec_maxpd(XMM d, XMM s) {
+    XMM r;
+#ifdef DW8_HAVE_SIMD_VEC
+    dw8_v2u64 m = (dw8_v2u64)(d.v2f64 > s.v2f64);
+    r.v2u64 = (d.v2u64 & m) | (s.v2u64 & ~m);
+#else
+    for (int i = 0; i < 2; ++i) r.f64[i] = sse_maxd(d.f64[i], s.f64[i]);
+#endif
+    return r;
+}
+
+#if defined(DW8_HAVE_SIMD_VEC) && defined(DW8_HAS_BUILTIN_SHUFFLE)
+#define DW8_SHUFFLE_PS(d_xmm, s_xmm, i0, i1, i2, i3) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v4u32 = __builtin_shufflevector((d_xmm).v4u32, _sh_s.v4u32, (i0), (i1), 4 + (i2), 4 + (i3)); \
+    } while (0)
+#define DW8_PSHUFD(d_xmm, s_xmm, i0, i1, i2, i3) \
+    do { \
+        dw8_v4u32 _sh_s = (s_xmm).v4u32; \
+        (d_xmm).v4u32 = __builtin_shufflevector(_sh_s, _sh_s, (i0), (i1), (i2), (i3)); \
+    } while (0)
+#define DW8_SHUFFLE_PD(d_xmm, s_xmm, i0, i1) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v2u64 = __builtin_shufflevector((d_xmm).v2u64, _sh_s.v2u64, (i0), 2 + (i1)); \
+    } while (0)
+#define DW8_UNPCKLPS(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v4u32 = __builtin_shufflevector((d_xmm).v4u32, _sh_s.v4u32, 0, 4, 1, 5); \
+    } while (0)
+#define DW8_UNPCKHPS(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v4u32 = __builtin_shufflevector((d_xmm).v4u32, _sh_s.v4u32, 2, 6, 3, 7); \
+    } while (0)
+#define DW8_UNPCKLPD(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v2u64 = __builtin_shufflevector((d_xmm).v2u64, _sh_s.v2u64, 0, 2); \
+    } while (0)
+#define DW8_UNPCKHPD(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).v2u64 = __builtin_shufflevector((d_xmm).v2u64, _sh_s.v2u64, 1, 3); \
+    } while (0)
+#else
+#define DW8_SHUFFLE_PS(d_xmm, s_xmm, i0, i1, i2, i3) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u32[0] = _sh_d.u32[i0]; (d_xmm).u32[1] = _sh_d.u32[i1]; \
+        (d_xmm).u32[2] = _sh_s.u32[i2]; (d_xmm).u32[3] = _sh_s.u32[i3]; \
+    } while (0)
+#define DW8_PSHUFD(d_xmm, s_xmm, i0, i1, i2, i3) \
+    do { \
+        XMM _sh_s = (s_xmm); \
+        (d_xmm).u32[0] = _sh_s.u32[i0]; (d_xmm).u32[1] = _sh_s.u32[i1]; \
+        (d_xmm).u32[2] = _sh_s.u32[i2]; (d_xmm).u32[3] = _sh_s.u32[i3]; \
+    } while (0)
+#define DW8_SHUFFLE_PD(d_xmm, s_xmm, i0, i1) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u64[0] = _sh_d.u64[i0]; (d_xmm).u64[1] = _sh_s.u64[i1]; \
+    } while (0)
+#define DW8_UNPCKLPS(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u32[0] = _sh_d.u32[0]; (d_xmm).u32[1] = _sh_s.u32[0]; \
+        (d_xmm).u32[2] = _sh_d.u32[1]; (d_xmm).u32[3] = _sh_s.u32[1]; \
+    } while (0)
+#define DW8_UNPCKHPS(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u32[0] = _sh_d.u32[2]; (d_xmm).u32[1] = _sh_s.u32[2]; \
+        (d_xmm).u32[2] = _sh_d.u32[3]; (d_xmm).u32[3] = _sh_s.u32[3]; \
+    } while (0)
+#define DW8_UNPCKLPD(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u64[0] = _sh_d.u64[0]; (d_xmm).u64[1] = _sh_s.u64[0]; \
+    } while (0)
+#define DW8_UNPCKHPD(d_xmm, s_xmm) \
+    do { \
+        XMM _sh_d = (d_xmm), _sh_s = (s_xmm); \
+        (d_xmm).u64[0] = _sh_d.u64[1]; (d_xmm).u64[1] = _sh_s.u64[1]; \
+    } while (0)
+#endif
 
 static inline void op_xlatb(CPU * __restrict c) {
     SET8L(c->eax, rd8(c->ebx + (uint32_t)R8L(c->eax)));
@@ -693,6 +879,98 @@ static inline void _dw8_wrf80(uint8_t * __restrict m, uint32_t a, double v) {
     memcpy(DW8_PTR_M(m, a), b, 10);
 }
 
+/* ---- Native block fast-paths for REP MOVSB/W/D and REP STOSB/W/D ---- */
+static inline void _dw8_rep_movs(uint8_t * __restrict m, CPU * __restrict c, uint32_t esz) {
+    uint32_t cnt = c->ecx;
+    if (!cnt) return;
+    if (DW8_LIKELY(!c->df)) {
+        uint64_t total = (uint64_t)cnt * (uint64_t)esz;
+        uint32_t si = c->esi;
+        uint32_t di = c->edi;
+        if (DW8_LIKELY((uint64_t)si + total <= 0x100000000ULL &&
+                       (uint64_t)di + total <= 0x100000000ULL)) {
+            if (di == si) {
+                c->esi = (uint32_t)(si + total);
+                c->edi = (uint32_t)(di + total);
+                c->ecx = 0u;
+                return;
+            }
+            /* Non-overlapping -> memcpy; di < si -> memmove; si < di < si + total MUST replicate forward (LZ77/RLE) */
+            if ((uint64_t)di + total <= (uint64_t)si || (uint64_t)si + total <= (uint64_t)di) {
+                memcpy(DW8_PTR_M(m, di), DW8_PTR_M(m, si), (size_t)total);
+                c->esi = (uint32_t)(si + total);
+                c->edi = (uint32_t)(di + total);
+                c->ecx = 0u;
+                return;
+            }
+            if (di < si) {
+                memmove(DW8_PTR_M(m, di), DW8_PTR_M(m, si), (size_t)total);
+                c->esi = (uint32_t)(si + total);
+                c->edi = (uint32_t)(di + total);
+                c->ecx = 0u;
+                return;
+            }
+        }
+    }
+    uint32_t st = c->df ? (uint32_t)(0u - esz) : esz;
+    if (esz == 1u) {
+        while (cnt--) { _dw8_wr8(m, c->edi, _dw8_rd8(m, c->esi)); c->esi += st; c->edi += st; }
+    } else if (esz == 2u) {
+        while (cnt--) { _dw8_wr16(m, c->edi, _dw8_rd16(m, c->esi)); c->esi += st; c->edi += st; }
+    } else {
+        while (cnt--) { _dw8_wr32(m, c->edi, _dw8_rd32(m, c->esi)); c->esi += st; c->edi += st; }
+    }
+    c->ecx = 0u;
+}
+
+static inline void _dw8_rep_stos(uint8_t * __restrict m, CPU * __restrict c, uint32_t esz) {
+    uint32_t cnt = c->ecx;
+    if (!cnt) return;
+    if (DW8_LIKELY(!c->df)) {
+        uint64_t total = (uint64_t)cnt * (uint64_t)esz;
+        uint32_t di = c->edi;
+        if (DW8_LIKELY((uint64_t)di + total <= 0x100000000ULL)) {
+            uint8_t *dst = (uint8_t *)DW8_PTR_M(m, di);
+            if (esz == 1u) {
+                memset(dst, (int)(uint8_t)c->eax, (size_t)total);
+            } else if (esz == 2u) {
+                uint16_t v = (uint16_t)c->eax;
+                if ((uint8_t)v == (uint8_t)(v >> 8)) {
+                    memset(dst, (int)(uint8_t)v, (size_t)total);
+                } else {
+                    for (uint32_t i = 0; i < cnt; ++i) memcpy(dst + (size_t)i * 2u, &v, 2u);
+                }
+            } else {
+                uint32_t v = c->eax;
+                uint32_t b0 = v & 0xFFu;
+                if (v == (b0 * 0x01010101u)) {
+                    memset(dst, (int)b0, (size_t)total);
+                } else {
+                    for (uint32_t i = 0; i < cnt; ++i) memcpy(dst + (size_t)i * 4u, &v, 4u);
+                }
+            }
+            c->edi = (uint32_t)(di + total);
+            c->ecx = 0u;
+            return;
+        }
+    }
+    uint32_t st = c->df ? (uint32_t)(0u - esz) : esz;
+    if (esz == 1u) {
+        uint8_t v = (uint8_t)c->eax;
+        while (cnt--) { _dw8_wr8(m, c->edi, v); c->edi += st; }
+    } else if (esz == 2u) {
+        uint16_t v = (uint16_t)c->eax;
+        while (cnt--) { _dw8_wr16(m, c->edi, v); c->edi += st; }
+    } else {
+        uint32_t v = c->eax;
+        while (cnt--) { _dw8_wr32(m, c->edi, v); c->edi += st; }
+    }
+    c->ecx = 0u;
+}
+
+static inline void rep_movs(CPU * __restrict c, uint32_t esz) { _dw8_rep_movs(g_dw8_mem_base, c, esz); }
+static inline void rep_stos(CPU * __restrict c, uint32_t esz) { _dw8_rep_stos(g_dw8_mem_base, c, esz); }
+
 #ifdef DW8_USE_LOCAL_MEM
 #define rd8(a)                       _dw8_rd8(_dw8_m, (a))
 #define rd16(a)                      _dw8_rd16(_dw8_m, (a))
@@ -739,6 +1017,8 @@ static inline void _dw8_wrf80(uint8_t * __restrict m, uint32_t a, double v) {
 #define atomic_xchg32(a, v)          _dw8_atomic_xchg32(_dw8_m, (a), (v))
 #define op_xlatb(c)                  _dw8_op_xlatb(_dw8_m, (c))
 #define bit_string_op(c, a, i, op)   _dw8_bit_string_op(_dw8_m, (c), (a), (i), (op))
+#define rep_movs(c, esz)             _dw8_rep_movs(_dw8_m, (c), (esz))
+#define rep_stos(c, esz)             _dw8_rep_stos(_dw8_m, (c), (esz))
 #endif /* DW8_USE_LOCAL_MEM */
 
 #ifdef __cplusplus

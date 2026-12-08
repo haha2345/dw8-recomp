@@ -8,8 +8,10 @@ mkdir -p "${BUILD_DIR}/obj"
 
 CC="${CC:-clang}"
 CXX="${CXX:-clang++}"
-CFLAGS="-std=c11 -O2 -g -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32"
-CXXFLAGS="-std=c++20 -O2 -g -Wall -Wextra -I${REPO_ROOT}/runtime/d3d9_bridge"
+HOST_OPT="${DW8_HOST_OPT:--O3}"
+CFLAGS="-std=c11 ${HOST_OPT} -g -ffunction-sections -fdata-sections -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32"
+CXXFLAGS="-std=c++20 ${HOST_OPT} -g -ffunction-sections -fdata-sections -Wall -Wextra -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
+LDFLAGS_GC="-Wl,--gc-sections"
 
 C_SOURCES=(
     "runtime/core/mem.c"
@@ -52,14 +54,14 @@ echo "[build_host] Archiving ${BUILD_DIR}/libdw8_runtime.a..."
 ar rcs "${BUILD_DIR}/libdw8_runtime.a" "${OBJS[@]}"
 
 echo "[build_host] Building smoke_test..."
-${CC} ${CFLAGS} "${REPO_ROOT}/host_pc/smoke_test.c" \
+${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" \
     "${BUILD_DIR}/libdw8_runtime.a" \
     -o "${BUILD_DIR}/smoke_test" -lstdc++ -lpthread -lm
 
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
 if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
-    ${CC} ${CFLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+    ${CC} ${CFLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime.a" \
         -o "${BUILD_DIR}/dw8_host" -lstdc++ -lpthread -lm -ldl
@@ -101,7 +103,7 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         FULL_OBJS+=("${obj}")
     done
     ar rcs "${BUILD_DIR}/libdw8_runtime_full.a" "${FULL_OBJS[@]}"
-    ${CC} ${FULL_C_FLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+    ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime_full.a" \
         "${FAUDIO_LIB}" \

@@ -21,7 +21,9 @@
 #include <string.h>
 
 #define DW8_MAX_FAUDIO_ENGINES 16
-#define DW8_MAX_FAUDIO_VOICES  512
+#define DW8_MAX_FAUDIO_VOICES  1024
+#define DW8_VOICE_TAG_MAGIC    0xFA020000u
+#define DW8_VOICE_TAG_MASK     0xFFFF0000u
 #define DW8_MAX_SEND_DESCS     32
 #define DW8_CB_QUEUE_CAP       1024
 #define DW8_CB_STACK_SIZE      (256u * 1024u)
@@ -301,7 +303,26 @@ static FAudio *lookup_engine(uint32_t guest_obj, int ensure_init) {
     return eng;
 }
 
+static inline void clear_guest_voice_tag(uint32_t guest_obj) {
+    if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
+        wr32(guest_obj + 4u, 0u);
+        wr32(guest_obj + 8u, 0u);
+    }
+}
+
 static int find_voice_idx_locked(uint32_t guest_obj) {
+    if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
+        uint32_t tag = rd32(guest_obj + 4u);
+        if (DW8_LIKELY((tag & DW8_VOICE_TAG_MASK) == DW8_VOICE_TAG_MAGIC)) {
+            uint32_t idx = tag & 0xFFFFu;
+            if (DW8_LIKELY(idx < DW8_MAX_FAUDIO_VOICES &&
+                           g_voices[idx].used &&
+                           g_voices[idx].guest_obj == guest_obj &&
+                           g_voices[idx].generation == rd32(guest_obj + 8u))) {
+                return (int)idx;
+            }
+        }
+    }
     for (int i = 0; i < DW8_MAX_FAUDIO_VOICES; ++i) {
         if (g_voices[i].used && g_voices[i].guest_obj == guest_obj) {
             return i;
@@ -336,6 +357,10 @@ static int alloc_voice_slot_locked(uint32_t guest_obj, dw8_voice_kind_t kind,
             g_voices[i].engine     = eng;
             g_voices[i].voice      = NULL;
             g_voices[i].cb_bridge  = NULL;
+            if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
+                wr32(guest_obj + 4u, DW8_VOICE_TAG_MAGIC | (uint32_t)i);
+                wr32(guest_obj + 8u, g_voices[i].generation);
+            }
             if (out_gen) *out_gen = g_voices[i].generation;
             return i;
         }
@@ -424,6 +449,7 @@ uint32_t dw8_faudio_engine_release(uint32_t guest_obj) {
         pthread_mutex_lock(&g_faudio_lock);
         for (int i = 0; i < DW8_MAX_FAUDIO_VOICES; ++i) {
             if (g_voices[i].used && g_voices[i].engine == eng) {
+                clear_guest_voice_tag(g_voices[i].guest_obj);
                 free(g_voices[i].cb_bridge);
                 g_voices[i].cb_bridge = NULL;
                 g_voices[i].used      = 0;
@@ -681,6 +707,7 @@ uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t g
                                            bridge ? &bridge->cb : NULL, psends, NULL);
     if (hr != FAUDIO_OK || !sv) {
         pthread_mutex_lock(&g_faudio_lock);
+        clear_guest_voice_tag(guest_voice_obj);
         g_voices[slot].used = 0;
         g_voices[slot].generation++;
         pthread_mutex_unlock(&g_faudio_lock);
@@ -918,6 +945,7 @@ void dw8_faudio_voice_destroy(uint32_t guest_voice) {
     if (idx >= 0) {
         v      = g_voices[idx].voice;
         bridge = g_voices[idx].cb_bridge;
+        clear_guest_voice_tag(g_voices[idx].guest_obj);
         g_voices[idx].used      = 0;
         g_voices[idx].generation++;
         g_voices[idx].voice     = NULL;

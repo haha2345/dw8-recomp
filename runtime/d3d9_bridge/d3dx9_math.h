@@ -34,4 +34,8 @@ Mat4* matrix_look_at_rh(Mat4* out, const Vec3* eye, const Vec3* at, const Vec3* 
 Quat* quaternion_rotation_matrix(Quat* out, const Mat4* m);
 Plane* plane_from_points(Plane* out, const Vec3* v1, const Vec3* v2, const Vec3* v3);
 
+// SIMD 4x4 matrix transpose helpers backed by DirectX::XMMatrixTranspose (SSE2 / ARM64 NEON)
+void matrix_transpose(Mat4* out, const Mat4* m);
+void matrix_transpose_array(Mat4* out, const Mat4* src, uint32_t count);
+
 } // namespace dw8::d3dx9

@@ -292,12 +292,123 @@ void SetOrUnsetEnv(const char *name, const std::string &val) {
     }
 }
 
+void GetStatMtime(const struct stat &st, int64_t *out_sec, int64_t *out_nsec) {
+#if defined(__ANDROID__) || defined(__linux__)
+    *out_sec = static_cast<int64_t>(st.st_mtim.tv_sec);
+    *out_nsec = static_cast<int64_t>(st.st_mtim.tv_nsec);
+#else
+    *out_sec = static_cast<int64_t>(st.st_mtime);
+    *out_nsec = 0;
+#endif
+}
+
+bool TryReuseExtractionStamp(const std::string &zip_path,
+                             uint64_t zip_size,
+                             int64_t zip_mtime_sec,
+                             int64_t zip_mtime_nsec,
+                             const std::string &dest_dir,
+                             AdrenoPackageMeta *out_meta) {
+    const std::string stamp_path = EnsureTrailingSlash(dest_dir) + ".extracted_stamp";
+    std::ifstream ifs(stamp_path);
+    if (!ifs.is_open()) {
+        return false;
+    }
+
+    std::string s_zip_path;
+    uint64_t s_zip_size = 0;
+    int64_t s_mtime_sec = -1;
+    int64_t s_mtime_nsec = -1;
+    uint64_t s_so_size = 0;
+    AdrenoPackageMeta meta;
+
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = line.substr(0, eq);
+        const std::string v = line.substr(eq + 1);
+        if (k == "zip_path") s_zip_path = v;
+        else if (k == "zip_size") s_zip_size = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "zip_mtime_sec") s_mtime_sec = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "zip_mtime_nsec") s_mtime_nsec = std::strtoll(v.c_str(), nullptr, 10);
+        else if (k == "so_size") s_so_size = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "library_name") meta.library_name = v;
+        else if (k == "name") meta.name = v;
+        else if (k == "driver_version") meta.driver_version = v;
+        else if (k == "vendor") meta.vendor = v;
+        else if (k == "min_api") meta.min_api = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+    }
+
+    if (s_zip_path != zip_path || s_zip_size != zip_size ||
+        s_mtime_sec != zip_mtime_sec || s_mtime_nsec != zip_mtime_nsec ||
+        meta.library_name.empty() || s_so_size == 0) {
+        return false;
+    }
+
+    const std::string so_path = EnsureTrailingSlash(dest_dir) + meta.library_name;
+    struct stat so_st{};
+    if (stat(so_path.c_str(), &so_st) != 0 || !S_ISREG(so_st.st_mode) ||
+        static_cast<uint64_t>(so_st.st_size) != s_so_size) {
+        return false;
+    }
+
+    DW8_DRV_LOGI("Reusing cached Turnip driver '%s' (%s) -> %s (%llu bytes; .extracted_stamp match)",
+                 meta.name.c_str(), meta.driver_version.c_str(),
+                 so_path.c_str(), static_cast<unsigned long long>(s_so_size));
+    if (out_meta) {
+        *out_meta = std::move(meta);
+    }
+    return true;
+}
+
+void WriteExtractionStamp(const std::string &dest_dir,
+                          const std::string &zip_path,
+                          uint64_t zip_size,
+                          int64_t zip_mtime_sec,
+                          int64_t zip_mtime_nsec,
+                          uint64_t so_size,
+                          const AdrenoPackageMeta &meta) {
+    std::string content;
+    content.reserve(512);
+    content += "zip_path=" + zip_path + "\n";
+    content += "zip_size=" + std::to_string(zip_size) + "\n";
+    content += "zip_mtime_sec=" + std::to_string(zip_mtime_sec) + "\n";
+    content += "zip_mtime_nsec=" + std::to_string(zip_mtime_nsec) + "\n";
+    content += "so_size=" + std::to_string(so_size) + "\n";
+    content += "library_name=" + meta.library_name + "\n";
+    content += "name=" + meta.name + "\n";
+    content += "driver_version=" + meta.driver_version + "\n";
+    content += "vendor=" + meta.vendor + "\n";
+    content += "min_api=" + std::to_string(meta.min_api) + "\n";
+
+    const std::vector<uint8_t> bytes(content.begin(), content.end());
+    const std::string stamp_path = EnsureTrailingSlash(dest_dir) + ".extracted_stamp";
+    (void)WriteBinaryFile(stamp_path, bytes, 0644);
+}
+
 }  // namespace
 
 bool ExtractAdrenoToolsZip(const std::string &zip_path,
                            const std::string &dest_dir,
                            AdrenoPackageMeta *out_meta,
                            std::string *out_error) {
+    struct stat zip_st{};
+    if (stat(zip_path.c_str(), &zip_st) != 0 || !S_ISREG(zip_st.st_mode)) {
+        if (out_error) *out_error = "Cannot stat Turnip driver zip: " + zip_path;
+        return false;
+    }
+    const uint64_t zip_size = static_cast<uint64_t>(zip_st.st_size);
+    int64_t zip_mtime_sec = 0;
+    int64_t zip_mtime_nsec = 0;
+    GetStatMtime(zip_st, &zip_mtime_sec, &zip_mtime_nsec);
+
+    if (TryReuseExtractionStamp(zip_path, zip_size, zip_mtime_sec, zip_mtime_nsec, dest_dir, out_meta)) {
+        return true;
+    }
+
     std::ifstream ifs(zip_path, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         if (out_error) *out_error = "Cannot open Turnip driver zip: " + zip_path;
@@ -384,6 +495,9 @@ bool ExtractAdrenoToolsZip(const std::string &zip_path,
         return false;
     }
 
+    WriteExtractionStamp(dest_dir, zip_path, zip_size, zip_mtime_sec, zip_mtime_nsec,
+                         static_cast<uint64_t>(so_bytes.size()), meta);
+
     DW8_DRV_LOGI("Extracted Turnip driver '%s' (%s) -> %s (%zu bytes)",
                  meta.name.c_str(), meta.driver_version.c_str(),
                  out_so_path.c_str(), so_bytes.size());
@@ -407,9 +521,12 @@ void ApplyAdreno740Environment(const AdrenoDriverConfig &cfg) {
     }
     SetOrUnsetEnv("DXVK_HUD", cfg.dxvk_hud);
 
-    if (!cfg.cache_dir.empty()) {
-        const std::string dxvk_cache = EnsureTrailingSlash(cfg.cache_dir) + "dxvk_state_cache";
-        const std::string mesa_cache = EnsureTrailingSlash(cfg.cache_dir) + "mesa_shader_cache";
+    // Persist Mesa Turnip & DXVK pipeline caches inside internal_data_dir (filesDir) rather
+    // than ephemeral cache_dir so Android storage sweeps do not wipe compiled shaders.
+    const std::string &persist_dir = !cfg.internal_data_dir.empty() ? cfg.internal_data_dir : cfg.cache_dir;
+    if (!persist_dir.empty()) {
+        const std::string dxvk_cache = EnsureTrailingSlash(persist_dir) + "dxvk_state_cache";
+        const std::string mesa_cache = EnsureTrailingSlash(persist_dir) + "mesa_shader_cache";
         MakeDirsRecursive(dxvk_cache);
         MakeDirsRecursive(mesa_cache);
         setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);

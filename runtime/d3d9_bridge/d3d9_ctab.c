@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* SIMD matrix transpose helpers from runtime/d3d9_bridge/d3dx9_c_bridge.cpp (DirectXMath) */
+extern void dw8_d3dx9_matrix_transpose(void *out, const void *m);
+extern void dw8_d3dx9_matrix_transpose_array(void *out, const void *src, uint32_t count);
+
 /* D3DXREGISTER_SET */
 #define DW8_D3DXRS_BOOL     0u
 #define DW8_D3DXRS_INT4     1u
@@ -517,24 +521,12 @@ static void ctab_GetConstantElement(CPU *c) {
     DW8_RET_STDCALL(c, 3, res);
 }
 
-/* Upload helper for matrices (handles column-major vs row-major packing & transpose) */
+/* Upload helper for a single matrix (handles column-major vs row-major packing & SIMD transpose) */
 static void ctab_upload_matrix(const ctab_table_t *t, const ctab_node_t *n,
                                uint32_t mat_va, uint32_t reg_offset, int transpose_call) {
     if (!mat_va) return;
-    const float *m = (const float *)DW8_PTR(mat_va);
-    float tmp[16];
-    /* HLSL default is column-major (D3DXPC_MATRIX_COLUMNS); SetMatrix transposes row-major input
-       into columns, while SetMatrixTranspose passes rows directly. Vice versa for MATRIX_ROWS. */
-    int need_transpose = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? (!transpose_call) : (transpose_call != 0);
-    if (need_transpose) {
-        for (int r = 0; r < 4; ++r) {
-            for (int col = 0; col < 4; ++col) {
-                tmp[r * 4 + col] = m[col * 4 + r];
-            }
-        }
-    } else {
-        memcpy(tmp, m, sizeof(tmp));
-    }
+    uint32_t limit = t->is_ps ? 224u : 256u;
+    if (n->reg_index + reg_offset >= limit) return;
     uint32_t regs = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS)
                     ? (n->cols ? n->cols : 4u)
                     : (n->rows ? n->rows : 4u);
@@ -542,8 +534,125 @@ static void ctab_upload_matrix(const ctab_table_t *t, const ctab_node_t *n,
     if (reg_offset + regs > n->reg_count) {
         regs = (reg_offset < n->reg_count) ? (n->reg_count - reg_offset) : 0u;
     }
-    if (regs > 0) {
+    if (n->reg_index + reg_offset + regs > limit) {
+        regs = limit - (n->reg_index + reg_offset);
+    }
+    if (regs == 0) return;
+
+    const float *m = (const float *)DW8_PTR(mat_va);
+    /* HLSL default is column-major (D3DXPC_MATRIX_COLUMNS); SetMatrix transposes row-major input
+       into columns, while SetMatrixTranspose passes rows directly. Vice versa for MATRIX_ROWS. */
+    int need_transpose = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? (!transpose_call) : (transpose_call != 0);
+    if (need_transpose) {
+        float tmp[16];
+        dw8_d3dx9_matrix_transpose(tmp, m);
         dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + reg_offset, tmp, regs);
+    } else {
+        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + reg_offset, m, regs);
+    }
+}
+
+/* Batched upload helper for SetMatrix[Transpose][Pointer]Array: coalesces contiguous register writes
+   into a single dw8_d3d9_set_shader_const_f call (using DirectXMath SIMD transpose when needed). */
+static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n,
+                                     uint32_t base_va, uint32_t cnt,
+                                     int is_ptr_array, int transpose_call) {
+    uint32_t limit = t->is_ps ? 224u : 256u;
+    if (n->reg_index >= limit || n->reg_count == 0 || cnt == 0) return;
+    uint32_t max_regs = n->reg_count;
+    if (n->reg_index + max_regs > limit) {
+        max_regs = limit - n->reg_index;
+    }
+
+    uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
+    uint32_t regs_per_elem = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS)
+                             ? (n->cols ? n->cols : 4u)
+                             : (n->rows ? n->rows : 4u);
+    if (regs_per_elem > 4u) regs_per_elem = 4u;
+
+    int need_transpose = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? (!transpose_call) : (transpose_call != 0);
+
+    /* Fast path for contiguous 4x4 matrix arrays in guest memory */
+    if (!is_ptr_array && stride == 4u && regs_per_elem == 4u) {
+        uint32_t max_elems = (max_regs + 3u) / 4u;
+        uint32_t actual_cnt = (cnt < max_elems) ? cnt : max_elems;
+        if (actual_cnt == 0) return;
+        uint32_t total_regs = actual_cnt * 4u;
+        if (total_regs > max_regs) total_regs = max_regs;
+
+        if (!need_transpose) {
+            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index,
+                                        (const float *)DW8_PTR(base_va), total_regs);
+            return;
+        }
+
+        float batch[256][4];
+        uint32_t full_mats = total_regs / 4u;
+        if (full_mats > 0) {
+            dw8_d3dx9_matrix_transpose_array(batch, DW8_PTR(base_va), full_mats);
+        }
+        uint32_t tail_regs = total_regs & 3u;
+        if (tail_regs > 0) {
+            float tmp[16];
+            dw8_d3dx9_matrix_transpose(tmp, DW8_PTR(base_va + full_mats * 64u));
+            memcpy(batch[full_mats * 4u], tmp, (size_t)tail_regs * 16u);
+        }
+        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, &batch[0][0], total_regs);
+        return;
+    }
+
+    /* General coalescing path (handles 4x3 / 3x4 bone palettes, pointer arrays, and NULL gaps) */
+    float batch[256][4];
+    uint32_t run_start = 0u;
+    uint32_t run_len   = 0u;
+
+    for (uint32_t i = 0; i < cnt; ++i) {
+        uint32_t reg_off = i * stride;
+        if (reg_off >= max_regs) break;
+
+        uint32_t m_va = is_ptr_array ? rd32(base_va + i * 4u) : (base_va + i * 64u);
+        if (!m_va) {
+            if (run_len > 0) {
+                dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+                                            &batch[run_start][0], run_len);
+                run_len = 0u;
+            }
+            continue;
+        }
+
+        uint32_t elem_regs = regs_per_elem;
+        if (reg_off + elem_regs > max_regs) {
+            elem_regs = max_regs - reg_off;
+        }
+        if (elem_regs == 0) continue;
+
+        if (run_len > 0 && reg_off != run_start + run_len) {
+            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+                                        &batch[run_start][0], run_len);
+            run_len = 0u;
+        }
+        if (run_len == 0) {
+            run_start = reg_off;
+        }
+
+        const float *m = (const float *)DW8_PTR(m_va);
+        if (need_transpose) {
+            if (elem_regs == 4u) {
+                dw8_d3dx9_matrix_transpose(batch[reg_off], m);
+            } else {
+                float tmp[16];
+                dw8_d3dx9_matrix_transpose(tmp, m);
+                memcpy(batch[reg_off], tmp, (size_t)elem_regs * 16u);
+            }
+        } else {
+            memcpy(batch[reg_off], m, (size_t)elem_regs * 16u);
+        }
+        run_len += elem_regs;
+    }
+
+    if (run_len > 0) {
+        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+                                    &batch[run_start][0], run_len);
     }
 }
 
@@ -701,15 +810,25 @@ static void ctab_SetFloatArray(CPU *c) {
         const ctab_node_t *n = &t->nodes[idx];
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
-            const float *src = (const float *)DW8_PTR(pf);
-            uint32_t regs = (cnt + 3u) / 4u;
-            if (regs > n->reg_count) regs = n->reg_count;
-            for (uint32_t r = 0; r < regs; ++r) {
-                float fv[4] = { 0, 0, 0, 0 };
-                for (uint32_t k = 0; k < 4u && r * 4u + k < cnt; ++k) {
-                    fv[k] = src[r * 4u + k];
+            uint32_t limit = t->is_ps ? 224u : 256u;
+            if (n->reg_index < limit) {
+                const float *src = (const float *)DW8_PTR(pf);
+                uint32_t regs = (cnt + 3u) / 4u;
+                if (regs > n->reg_count) regs = n->reg_count;
+                if (n->reg_index + regs > limit) regs = limit - n->reg_index;
+                if (regs > 0) {
+                    if (cnt >= regs * 4u) {
+                        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, src, regs);
+                    } else {
+                        float batch[256][4];
+                        batch[regs - 1u][0] = 0.0f;
+                        batch[regs - 1u][1] = 0.0f;
+                        batch[regs - 1u][2] = 0.0f;
+                        batch[regs - 1u][3] = 0.0f;
+                        memcpy(&batch[0][0], src, (size_t)cnt * sizeof(float));
+                        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, &batch[0][0], regs);
+                    }
                 }
-                dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + r, fv, 1u);
             }
         }
     }
@@ -765,12 +884,8 @@ static void ctab_SetMatrixArray(CPU *c) {
     int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
     if (t && idx >= 0 && pm && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
-        uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        for (uint32_t i = 0; i < cnt && i * stride < n->reg_count; ++i) {
-            ctab_upload_matrix(t, n, pm + i * 64u, i * stride, 0);
-        }
+        ctab_upload_matrix_array(t, &t->nodes[idx], pm, cnt, 0, 0);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -781,13 +896,8 @@ static void ctab_SetMatrixPointerArray(CPU *c) {
     int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t ppm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
     if (t && idx >= 0 && ppm && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
-        uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        for (uint32_t i = 0; i < cnt && i * stride < n->reg_count; ++i) {
-            uint32_t m_va = rd32(ppm + i * 4u);
-            if (m_va) ctab_upload_matrix(t, n, m_va, i * stride, 0);
-        }
+        ctab_upload_matrix_array(t, &t->nodes[idx], ppm, cnt, 1, 0);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -810,12 +920,8 @@ static void ctab_SetMatrixTransposeArray(CPU *c) {
     int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
     if (t && idx >= 0 && pm && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
-        uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        for (uint32_t i = 0; i < cnt && i * stride < n->reg_count; ++i) {
-            ctab_upload_matrix(t, n, pm + i * 64u, i * stride, 1);
-        }
+        ctab_upload_matrix_array(t, &t->nodes[idx], pm, cnt, 0, 1);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -826,13 +932,8 @@ static void ctab_SetMatrixTransposePointerArray(CPU *c) {
     int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t ppm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
     if (t && idx >= 0 && ppm && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
-        uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        for (uint32_t i = 0; i < cnt && i * stride < n->reg_count; ++i) {
-            uint32_t m_va = rd32(ppm + i * 4u);
-            if (m_va) ctab_upload_matrix(t, n, m_va, i * stride, 1);
-        }
+        ctab_upload_matrix_array(t, &t->nodes[idx], ppm, cnt, 1, 1);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }

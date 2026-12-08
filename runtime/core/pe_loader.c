@@ -102,6 +102,14 @@ int dw8_pe_load(const char *exe_path, dw8_pe_info_t *out_info) {
     info.section_count  = num_sections;
 
     g_image_delta = 0;
+#ifndef DW8_DYNAMIC_IMAGE_DELTA
+    if (image_base != DW8_IMAGE_BASE) {
+        fprintf(stderr, "[pe_loader] FATAL: expected fixed ImageBase 0x%08X, got 0x%08X\n",
+                DW8_IMAGE_BASE, image_base);
+        free(buf);
+        return -1;
+    }
+#endif
 
     /* Commit and copy PE headers */
     if (dw8_mem_commit(image_base, size_of_headers, DW8_PROT_RW) != 0) {

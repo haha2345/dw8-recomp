@@ -110,7 +110,7 @@ NO_FLAG_MNEMONICS = frozenset((
     "not", "div", "idiv",
     "nop", "hint_nop", "wait", "fwait", "fnop", "pause",
     "cld", "std", "stmxcsr", "ldmxcsr", "cpuid", "xlat", "xlatb",
-    "jmp", "loop",
+    "jmp", "loop", "ret", "retn", "retf",
 ))
 
 NO_FLAG_STRING_BASES = frozenset((
@@ -176,15 +176,91 @@ class DW8Lifter(Lifter):
     def sse(self, insn):
         m = insn.mnemonic
         ops = insn.operands
+        d = ops[0]
+        s = ops[1] if len(ops) > 1 else None
+
         if m == "haddps":
-            d, s = ops[0], ops[1]
             return [f"sse_haddps(&c->xmm[{self._xi(d)}], {self._xm(insn, s)});"]
         if m == "movlhps":
-            d, s = ops[0], ops[1]
             return [f"sse_movlhps(&c->xmm[{self._xi(d)}], c->xmm[{self._xi(s)}]);"]
         if m == "pmaxsw":
-            d, s = ops[0], ops[1]
             return [f"sse_pmaxsw(&c->xmm[{self._xi(d)}], {self._xm(insn, s)});"]
+
+        # ---- Native 128-bit SIMD vectorization for packed SSE / SSE2 ops ----
+        if m in ("addps", "subps", "mulps", "divps", "addpd", "subpd", "mulpd", "divpd"):
+            xd = self._xi(d)
+            vfield = "v2f64" if m.endswith("pd") else "v4f32"
+            cop = {"add": "+", "sub": "-", "mul": "*", "div": "/"}[m[:-2]]
+            return [f"c->xmm[{xd}].{vfield} {cop}= ({self._xm(insn, s)}).{vfield};"]
+
+        if m in ("minps", "maxps", "minpd", "maxpd"):
+            xd = self._xi(d)
+            return [f"c->xmm[{xd}] = sse_vec_{m}(c->xmm[{xd}], {self._xm(insn, s)});"]
+
+        if m in lift32_cpu.SSE_BITWISE:
+            xd = self._xi(d)
+            op = lift32_cpu.SSE_BITWISE[m]
+            if op == "^" and self._is_xmm(d) and self._is_xmm(s) and xd == self._xi(s):
+                return [f"c->xmm[{xd}].v4u32 = (dw8_v4u32){{0u, 0u, 0u, 0u}};"]
+            src = self._xm(insn, s)
+            if op == "andn":
+                return [f"{{ XMM _s = {src}; c->xmm[{xd}].v4u32 = (~c->xmm[{xd}].v4u32) & _s.v4u32; }}"]
+            return [f"c->xmm[{xd}].v4u32 {op}= ({src}).v4u32;"]
+
+        if m in ("shufps", "shufpd", "pshufd"):
+            xd = self._xi(d)
+            imm = (ops[2].imm & 0xFF) if len(ops) > 2 else 0
+            src = self._xm(insn, s)
+            if m == "shufps":
+                return [f"DW8_SHUFFLE_PS(c->xmm[{xd}], {src}, {imm & 3}, {(imm >> 2) & 3}, {(imm >> 4) & 3}, {(imm >> 6) & 3});"]
+            if m == "pshufd":
+                return [f"DW8_PSHUFD(c->xmm[{xd}], {src}, {imm & 3}, {(imm >> 2) & 3}, {(imm >> 4) & 3}, {(imm >> 6) & 3});"]
+            return [f"DW8_SHUFFLE_PD(c->xmm[{xd}], {src}, {imm & 1}, {(imm >> 1) & 1});"]
+
+        if m in ("unpcklps", "unpckhps", "unpcklpd", "unpckhpd"):
+            xd = self._xi(d)
+            macro = {
+                "unpcklps": "DW8_UNPCKLPS",
+                "unpckhps": "DW8_UNPCKHPS",
+                "unpcklpd": "DW8_UNPCKLPD",
+                "unpckhpd": "DW8_UNPCKHPD",
+            }[m]
+            return [f"{macro}(c->xmm[{xd}], {self._xm(insn, s)});"]
+
+        if m in lift32_cpu.SSE_PINT:
+            xd = self._xi(d)
+            cop, bits, _n = lift32_cpu.SSE_PINT[m]
+            vfield = {8: "v16u8", 16: "v8u16", 32: "v4u32", 64: "v2u64"}[bits]
+            return [f"c->xmm[{xd}].{vfield} {cop}= ({self._xm(insn, s)}).{vfield};"]
+
+        if m == "pmullw":
+            xd = self._xi(d)
+            return [f"c->xmm[{xd}].v8u16 *= ({self._xm(insn, s)}).v8u16;"]
+
+        if m in lift32_cpu.SSE_PCMP:
+            xd = self._xi(d)
+            cop, bits, sgn = lift32_cpu.SSE_PCMP[m]
+            ufield = {8: "v16u8", 16: "v8u16", 32: "v4u32"}[bits]
+            cfield = ufield if sgn == "u" else {8: "v16i8", 16: "v8i16", 32: "v4i32"}[bits]
+            return [f"{{ XMM _s = {self._xm(insn, s)}; c->xmm[{xd}].{ufield} = (dw8_{ufield})(c->xmm[{xd}].{cfield} {cop} _s.{cfield}); }}"]
+
+        mm = lift32_cpu.SSE_CMP_RE.match(m)
+        if mm and mm.group(2) in ("ps", "pd"):
+            xd = self._xi(d)
+            pred, wide = mm.group(1), (mm.group(2) == "pd")
+            ffield, ufield, utype = ("v2f64", "v2u64", "dw8_v2u64") if wide else ("v4f32", "v4u32", "dw8_v4u32")
+            pred_expr = {
+                "eq":    f"({utype})(_d == _s)",
+                "lt":    f"({utype})(_d < _s)",
+                "le":    f"({utype})(_d <= _s)",
+                "unord": f"(({utype})(_d != _d) | ({utype})(_s != _s))",
+                "neq":   f"(~({utype})(_d == _s))",
+                "nlt":   f"(~({utype})(_d < _s))",
+                "nle":   f"(~({utype})(_d <= _s))",
+                "ord":   f"(~(({utype})(_d != _d) | ({utype})(_s != _s)))",
+            }[pred]
+            return [f"{{ dw8_{ffield} _d = c->xmm[{xd}].{ffield}, _s = ({self._xm(insn, s)}).{ffield}; c->xmm[{xd}].{ufield} = {pred_expr}; }}"]
+
         return super().sse(insn)
 
     def fpu(self, insn):
@@ -251,10 +327,30 @@ class DW8Lifter(Lifter):
                 return (0, 0) if rep else (0, ALL_FLAGS)
             return (ALL_FLAGS, 0)
 
-        # Direct call: get-PC idiom pushes EIP without transferring; real call preserves ALL_FLAGS
+        # Direct call: get-PC idiom pushes EIP without transferring; inter-procedural
+        # summaries refine known direct calls & IAT thunks when available.
         if m == "call":
-            if ops and ops[0].type == X86_OP_IMM and ops[0].imm == insn.address + insn.size:
-                return (0, 0)
+            if ops and ops[0].type == X86_OP_IMM:
+                tgt = ops[0].imm & 0xFFFFFFFF
+                if tgt == insn.address + insn.size:
+                    return (0, 0)
+                if tgt in CRT_DIRECT_OVERRIDES:
+                    return (0, 0)
+                callee_map = getattr(self, "interproc_entry_live_in", None)
+                kill_map = getattr(self, "interproc_must_kill", None)
+                if callee_map is not None and tgt in callee_map:
+                    km = kill_map[tgt] if (kill_map is not None and tgt in kill_map) else 0
+                    return (callee_map[tgt], km)
+            elif (
+                ops
+                and ops[0].type == X86_OP_MEM
+                and ops[0].mem.base == 0
+                and ops[0].mem.index == 0
+                and self.seg_name(ops[0]) != "fs"
+            ):
+                iat_vas = getattr(self, "iat_slot_vas", None)
+                if iat_vas and (ops[0].mem.disp & 0xFFFFFFFF) in iat_vas:
+                    return (0, 0)
             return (ALL_FLAGS, 0)
 
         # Conditional jumps / cmov / setcc / loopcc
@@ -318,16 +414,18 @@ class DW8Lifter(Lifter):
         # Conservative default: reads all flags, kills none
         return (ALL_FLAGS, 0)
 
-    def _analyze_flags(self, insns, labels):
-        """Run sound intra-function CFG backward liveness analysis over arithmetic EFLAGS.
+    def _analyze_flags(self, insns, labels, ret_live_out=ALL_FLAGS):
+        """Run sound CFG backward liveness analysis over arithmetic EFLAGS.
 
-        Returns a list `live_after` of length len(insns) where `live_after[i]` is the
-        bitmask of flags that may be read after instruction `i`.
+        Returns `(live_after, entry_live_in)` where `live_after[i]` is the bitmask
+        of flags that may be read after instruction `i`, and `entry_live_in` is the
+        bitmask of flags read on entry to this function before being overwritten.
         """
         n = len(insns)
         if n == 0:
-            return []
+            return ([], 0)
 
+        callee_map = getattr(self, "interproc_entry_live_in", None)
         addr_to_idx = {ins.address: i for i, ins in enumerate(insns)}
         effects = [self._insn_flag_effects(ins) for ins in insns]
 
@@ -358,7 +456,14 @@ class DW8Lifter(Lifter):
         gen_b = [0] * num_b
         kill_b = [0] * num_b
         succs = [[] for _ in range(num_b)]
-        exits_func = [False] * num_b
+        exit_mask_b = [0] * num_b
+
+        def ext_target_live(tva):
+            if tva in CRT_DIRECT_OVERRIDES:
+                return 0
+            if callee_map is not None and tva in callee_map:
+                return callee_map[tva]
+            return ALL_FLAGS
 
         for b in range(num_b):
             s = block_starts[b]
@@ -383,39 +488,51 @@ class DW8Lifter(Lifter):
             if parts[0] in REP_PREFIXES and len(parts) > 1 and parts[1] not in STRING_OPS:
                 m = parts[1]
 
-            if m in TERMINATORS_NO_FALLTHROUGH:
-                exits_func[b] = True
+            if m in ("ret", "retn", "retf"):
+                exit_mask_b[b] |= ret_live_out
+            elif m in TERMINATORS_NO_FALLTHROUGH:
+                exit_mask_b[b] |= ALL_FLAGS
             elif m == "jmp":
                 ops = last_ins.operands
                 t = ops[0] if ops else None
-                if t is not None and t.type == X86_OP_IMM and t.imm in addr_to_idx:
-                    succs[b].append(idx_to_block[addr_to_idx[t.imm]])
+                if t is not None and t.type == X86_OP_IMM:
+                    tva = t.imm & 0xFFFFFFFF
+                    if tva in addr_to_idx:
+                        succs[b].append(idx_to_block[addr_to_idx[tva]])
+                    else:
+                        exit_mask_b[b] |= ext_target_live(tva)
                 elif last_ins.address in self.jumptables:
                     for tv in sorted(set(self.jumptables[last_ins.address])):
                         if tv in addr_to_idx:
                             succs[b].append(idx_to_block[addr_to_idx[tv]])
-                    # Fallback dispatch_jmp(c, _jt) can exit function
-                    exits_func[b] = True
+                    # Fallback dispatch_jmp(c, _jt) conservatively keeps ALL_FLAGS
+                    exit_mask_b[b] |= ALL_FLAGS
                 else:
-                    exits_func[b] = True
+                    exit_mask_b[b] |= ALL_FLAGS
             elif (m.startswith("j") and self._cond(m) is not None) or m in (
                 "loop", "loope", "loopz", "loopne", "loopnz"
             ):
                 if e < n:
                     succs[b].append(idx_to_block[e])
                 else:
-                    exits_func[b] = True
+                    nxt = last_ins.address + last_ins.size
+                    exit_mask_b[b] |= ext_target_live(nxt)
                 ops = last_ins.operands
                 t = ops[0] if ops else None
-                if t is not None and t.type == X86_OP_IMM and t.imm in addr_to_idx:
-                    succs[b].append(idx_to_block[addr_to_idx[t.imm]])
+                if t is not None and t.type == X86_OP_IMM:
+                    tva = t.imm & 0xFFFFFFFF
+                    if tva in addr_to_idx:
+                        succs[b].append(idx_to_block[addr_to_idx[tva]])
+                    else:
+                        exit_mask_b[b] |= ext_target_live(tva)
                 else:
-                    exits_func[b] = True
+                    exit_mask_b[b] |= ALL_FLAGS
             else:
                 if e < n:
                     succs[b].append(idx_to_block[e])
                 else:
-                    exits_func[b] = True
+                    nxt = last_ins.address + last_ins.size
+                    exit_mask_b[b] |= ext_target_live(nxt)
 
         # Monotone fixed-point backward dataflow over 6-bit flag masks
         live_in = [0] * num_b
@@ -424,7 +541,7 @@ class DW8Lifter(Lifter):
         while changed:
             changed = False
             for b in range(num_b - 1, -1, -1):
-                lo = ALL_FLAGS if exits_func[b] else 0
+                lo = exit_mask_b[b]
                 for sb in succs[b]:
                     lo |= live_in[sb]
                 li = (lo & ~kill_b[b]) | gen_b[b]
@@ -444,7 +561,7 @@ class DW8Lifter(Lifter):
                 u, d = effects[i]
                 live = (live & ~d) | u
 
-        return live_after
+        return (live_after, live_in[0])
 
     # ---- Optimized single-eval memory RMW helpers ----
     def _mem_rmw_parts(self, insn, op):
@@ -788,15 +905,15 @@ class DW8Lifter(Lifter):
                     step = f"uint32_t _st = c->df ? (uint32_t)(-{esz}) : {esz}u;"
 
                     if base.startswith("stos"):
-                        body = f"{wfn}(c->edi, {areg}); c->edi += _st;"
                         if rep:
-                            return [f"{{ {step} while (c->ecx) {{ {body} c->ecx--; }} }}"]
+                            return [f"rep_stos(c, {esz}u);"]
+                        body = f"{wfn}(c->edi, {areg}); c->edi += _st;"
                         return [f"{{ {step} {body} }}"]
 
                     if base.startswith("movs"):
-                        body = f"{wfn}(c->edi, {rfn}(c->esi)); c->esi += _st; c->edi += _st;"
                         if rep:
-                            return [f"{{ {step} while (c->ecx) {{ {body} c->ecx--; }} }}"]
+                            return [f"rep_movs(c, {esz}u);"]
+                        body = f"{wfn}(c->edi, {rfn}(c->esi)); c->esi += _st; c->edi += _st;"
                         return [f"{{ {step} {body} }}"]
 
                     if base.startswith("lods"):
@@ -829,8 +946,9 @@ class DW8Lifter(Lifter):
 
         return super().translate(insn, labels)
 
-    def lift_function(self, code, start):
-        self.jumptables = {}
+    def disasm_function_ir(self, code, start):
+        """Disassemble `code` at `start` and resolve intra-function labels & jump tables."""
+        jumptables = {}
         insns = list(self.md.disasm(code, start))
         end = start + len(code)
 
@@ -847,7 +965,6 @@ class DW8Lifter(Lifter):
                     insns.append(ins)
                 end = max(end, insns[-1].address + insns[-1].size)
 
-        self.func_start, self.func_end = start, end
         insn_addrs = set(ins.address for ins in insns)
         labels = set()
         for ins in insns:
@@ -862,10 +979,15 @@ class DW8Lifter(Lifter):
                         if op.mem.index and op.mem.scale == 4 and self.in_image(d):
                             tgts = self.resolve_jumptable(d)
                             if tgts:
-                                self.jumptables[ins.address] = tgts
+                                jumptables[ins.address] = tgts
                                 labels.update(t for t in tgts if t in insn_addrs)
 
-        live_after = self._analyze_flags(insns, labels)
+        return insns, end, labels, jumptables
+
+    def emit_function_ir(self, start, end, insns, labels, jumptables, ret_live_out=ALL_FLAGS):
+        self.func_start, self.func_end = start, end
+        self.jumptables = jumptables
+        live_after, _entry_live = self._analyze_flags(insns, labels, ret_live_out=ret_live_out)
 
         out = []
         out.append(f"void L_{start:08X}(CPU * __restrict c)")
@@ -887,21 +1009,35 @@ class DW8Lifter(Lifter):
         out.append("}")
         return "\n".join(out)
 
+    def lift_function(self, code, start, ret_live_out=ALL_FLAGS):
+        insns, end, labels, jumptables = self.disasm_function_ir(code, start)
+        return self.emit_function_ir(start, end, insns, labels, jumptables, ret_live_out=ret_live_out)
 
-def parse_relocs(pe, image_base):
+
+def parse_relocs_and_iat(pe, image_base, image_size):
     import pefile
     reloc_vas = set()
+    iat_vas = set()
     try:
         pe.parse_data_directories(
-            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"]]
+            directories=[
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            ]
         )
         for br in getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []):
             for e in br.entries:
                 if e.type == 3:  # IMAGE_REL_BASED_HIGHLOW
                     reloc_vas.add((image_base + e.rva) & 0xFFFFFFFF)
+        for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
+            for imp in getattr(entry, "imports", []):
+                addr = getattr(imp, "address", 0)
+                if addr:
+                    va = addr if (image_base <= addr < image_base + image_size) else (image_base + addr)
+                    iat_vas.add(va & 0xFFFFFFFF)
     except Exception as ex:
-        print(f"[!] reloc parse failed: {ex}", file=sys.stderr)
-    return reloc_vas
+        print(f"[!] reloc/IAT parse failed: {ex}", file=sys.stderr)
+    return reloc_vas, iat_vas
 
 
 def write_lifted_decls(out_dir, lifted_vas):
@@ -1031,21 +1167,440 @@ def estimate_span(md, read_va, va, text_end, max_bytes=4096):
     return max(1, end - va)
 
 
-def scan_dispatch_targets(text, text_start, text_end):
-    found = set()
-    for m in _LITERAL_DISPATCH_RE.finditer(text):
-        va = int(m.group(1), 16)
-        if text_start <= va < text_end:
-            found.add(va)
-    for line in text.splitlines():
-        if "GVA(" in line and not any(
-            k in line for k in ("rd8(", "rd16(", "rd32(", "rd64(", "rdf", "rds", "rdxm(", "rdi")
+def scan_ir_targets_and_refs(lifter, insns, end, labels, jumptables, text_start, text_end):
+    """Scan disassembled function IR for:
+      - `all_targets`: every .text VA reachable by direct call/jump/fallthrough or GVA reference
+      - `addr_refs`:   every .text VA materialized as a non-branch pointer/immediate (address-taken)
+    """
+    direct_targets = set()
+    addr_refs = set()
+
+    for ins in insns:
+        m = ins.mnemonic
+        if m.startswith("lock "):
+            m = m[5:]
+        parts = m.split()
+        if parts[0] in REP_PREFIXES and len(parts) > 1 and parts[1] not in STRING_OPS:
+            m = parts[1]
+        ops = ins.operands
+        nxt = ins.address + ins.size
+
+        if m == "call" and ops and ops[0].type == X86_OP_IMM:
+            tva = ops[0].imm & 0xFFFFFFFF
+            if tva != nxt and text_start <= tva < text_end:
+                direct_targets.add(tva)
+            continue
+
+        if m == "jmp":
+            if ops and ops[0].type == X86_OP_IMM:
+                tva = ops[0].imm & 0xFFFFFFFF
+                if tva not in labels and text_start <= tva < text_end:
+                    direct_targets.add(tva)
+                continue
+            if ins.address in jumptables:
+                for tv in jumptables[ins.address]:
+                    if tv not in labels and text_start <= tv < text_end:
+                        direct_targets.add(tv)
+                        addr_refs.add(tv)
+
+        if (m.startswith("j") and lifter._cond(m) is not None) or m in (
+            "loop", "loope", "loopz", "loopne", "loopnz"
         ):
-            for m in re.finditer(r"GVA\(0x([0-9A-Fa-f]{6,8})u?\)", line):
-                va = int(m.group(1), 16)
-                if text_start <= va < text_end:
-                    found.add(va)
-    return found
+            if ops and ops[0].type == X86_OP_IMM:
+                tva = ops[0].imm & 0xFFFFFFFF
+                if tva not in labels and text_start <= tva < text_end:
+                    direct_targets.add(tva)
+                continue
+
+        # Non-direct-branch operands: check immediate pointers & LEA/write displacements into .text
+        for op_idx, op in enumerate(ops):
+            if op.type == X86_OP_IMM:
+                val = op.imm & 0xFFFFFFFF
+                if text_start <= val < text_end:
+                    # Check if marked relocatable (or no reloc table -> conservatively treat as code ref)
+                    enc = getattr(ins, "encoding", None)
+                    io = getattr(enc, "imm_offset", 0) if enc else 0
+                    if not lifter.reloc_vas or (io and ((ins.address + io) & 0xFFFFFFFF) in lifter.reloc_vas):
+                        addr_refs.add(val)
+            elif op.type == X86_OP_MEM:
+                disp = op.mem.disp & 0xFFFFFFFF
+                if text_start <= disp < text_end and lifter.disp_is_addr(ins, disp):
+                    # LEA or destination memory operand (`mov [code_va], ...`) materializes GVA without rd*()
+                    if m == "lea" or (op_idx == 0 and m in ("mov",)):
+                        addr_refs.add(disp)
+
+    last = insns[-1].mnemonic.split()[-1] if insns else None
+    if last not in ("ret", "retn", "retf", "jmp", "iret", "iretd", "hlt"):
+        nxt = insns[-1].address + insns[-1].size if insns else end
+        if text_start <= nxt < text_end:
+            direct_targets.add(nxt)
+
+    return (direct_targets | addr_refs), addr_refs
+
+
+def collect_static_data_code_refs(pe, image_base, lifted_set, text_start, text_end):
+    """Scan all non-.text PE sections (4-byte aligned dwords) for pointers to lifted functions."""
+    import struct
+    refs = set()
+    for sec in getattr(pe, "sections", []):
+        sec_va = (image_base + sec.VirtualAddress) & 0xFFFFFFFF
+        if text_start <= sec_va < text_end:
+            continue
+        raw = sec.get_data()
+        n4 = len(raw) & ~3
+        for (val,) in struct.iter_unpack("<I", raw[:n4]):
+            if val in lifted_set:
+                refs.add(val)
+    return refs
+
+
+def solve_interproc_eflags(lifter, ir_map, addr_taken_set, iat_slot_vas):
+    """Whole-program monotone least-fixed-point inter-procedural EFLAGS analysis.
+
+    Computes for every function `fn_va` in `ir_map`:
+      - `entry_live_in[fn_va]`: flags possibly read on entry to `fn_va` before overwrite
+      - `ret_live_out[fn_va]`:  flags possibly read by ANY caller after `fn_va` returns
+
+    Soundness guarantees:
+      - Address-taken functions (`addr_taken_set`, including entry point, RTTI, .reloc,
+        .rdata/.data pointers, and immediate code pointers) start with `ret_live_out = ALL_FLAGS`.
+      - Non-IAT indirect calls conservatively read `ALL_FLAGS` on entry.
+      - Verified Win32 IAT import slot calls (`call dword ptr [iat_va]`) and native CRT
+        overrides (`memcpy`/`memmove`/`memset`) read `0` flags on entry.
+      - Direct tail jumps (`jmp G`, external `jcc G`, extent fallthrough `nxt`) propagate
+        BOTH `entry_live_in[G]` back into the jumper AND `ret_live_out[jumper]` forward to `G`.
+    """
+    lifter.interproc_entry_live_in = None
+    lifter.interproc_must_kill = None
+    lifter.iat_slot_vas = iat_slot_vas
+
+    # Prebuild compact block-level transfer summaries per function
+    fn_summaries = {}
+    fwd_summaries = {}
+    callers_of = collections.defaultdict(set)
+
+    for fn_va, (insns, end, labels, jumptables) in ir_map.items():
+        lifter.jumptables = jumptables
+        n = len(insns)
+        if n == 0:
+            fn_summaries[fn_va] = (0, [], [], [], [], [], [], [], [], [], ())
+            fwd_summaries[fn_va] = (0, [], [], [], [], [], [])
+            continue
+
+        addr_to_idx = {ins.address: i for i, ins in enumerate(insns)}
+        leaders = {0}
+        for i, ins in enumerate(insns):
+            if ins.address in labels:
+                leaders.add(i)
+            m = ins.mnemonic
+            if m.startswith("lock "):
+                m = m[5:]
+            parts = m.split()
+            if parts[0] in REP_PREFIXES and len(parts) > 1 and parts[1] not in STRING_OPS:
+                m = parts[1]
+            if (
+                m in TERMINATORS_NO_FALLTHROUGH
+                or m == "call"
+                or m == "jmp"
+                or (m.startswith("j") and lifter._cond(m) is not None)
+                or m in ("loop", "loope", "loopz", "loopne", "loopnz")
+            ):
+                if i + 1 < n:
+                    leaders.add(i + 1)
+
+        block_starts = sorted(leaders)
+        num_b = len(block_starts)
+        idx_to_block = {s: b for b, s in enumerate(block_starts)}
+
+        pre_gen = [0] * num_b
+        pre_kill = [0] * num_b
+        full_gen = [0] * num_b
+        full_kill = [0] * num_b
+        succs = [[] for _ in range(num_b)]
+        preds = [[] for _ in range(num_b)]
+        static_exit = [0] * num_b
+        is_ret = [False] * num_b
+        has_plain_ext_exit = [False] * num_b
+        dyn_call_tgt = [None] * num_b
+        ext_tail_tgts = [[] for _ in range(num_b)]
+        all_tail_callees = set()
+
+        def add_ext_edge(b_idx, tva):
+            if tva in CRT_DIRECT_OVERRIDES:
+                has_plain_ext_exit[b_idx] = True
+                return
+            if tva in ir_map:
+                ext_tail_tgts[b_idx].append(tva)
+                all_tail_callees.add(tva)
+                callers_of[tva].add(fn_va)
+            else:
+                static_exit[b_idx] |= ALL_FLAGS
+                has_plain_ext_exit[b_idx] = True
+
+        for b in range(num_b):
+            s = block_starts[b]
+            e = block_starts[b + 1] if b + 1 < num_b else n
+
+            pg = 0
+            pk = 0
+            for i in range(e - 2, s - 1, -1):
+                u, d = lifter._insn_flag_effects(insns[i])
+                pg = (pg & ~d) | u
+                pk |= d
+            pre_gen[b] = pg
+            pre_kill[b] = pk
+
+            last_ins = insns[e - 1]
+            u_last, d_last = lifter._insn_flag_effects(last_ins)
+            fg = u_last
+            fk = d_last
+            for i in range(e - 2, s - 1, -1):
+                u, d = lifter._insn_flag_effects(insns[i])
+                fg = (fg & ~d) | u
+                fk |= d
+            full_gen[b] = fg
+            full_kill[b] = fk
+
+            m = last_ins.mnemonic
+            if m.startswith("lock "):
+                m = m[5:]
+            parts = m.split()
+            if parts[0] in REP_PREFIXES and len(parts) > 1 and parts[1] not in STRING_OPS:
+                m = parts[1]
+            ops = last_ins.operands
+            nxt = last_ins.address + last_ins.size
+
+            if m in ("ret", "retn", "retf"):
+                is_ret[b] = True
+            elif m in TERMINATORS_NO_FALLTHROUGH:
+                static_exit[b] |= ALL_FLAGS
+            elif m == "call":
+                if e < n:
+                    succs[b].append(idx_to_block[e])
+                else:
+                    add_ext_edge(b, nxt)
+                if ops and ops[0].type == X86_OP_IMM:
+                    tva = ops[0].imm & 0xFFFFFFFF
+                    if tva != nxt and tva not in CRT_DIRECT_OVERRIDES and tva in ir_map:
+                        dyn_call_tgt[b] = tva
+                        callers_of[tva].add(fn_va)
+            elif m == "jmp":
+                t = ops[0] if ops else None
+                if t is not None and t.type == X86_OP_IMM:
+                    tva = t.imm & 0xFFFFFFFF
+                    if tva in addr_to_idx:
+                        succs[b].append(idx_to_block[addr_to_idx[tva]])
+                    else:
+                        add_ext_edge(b, tva)
+                elif last_ins.address in jumptables:
+                    for tv in sorted(set(jumptables[last_ins.address])):
+                        if tv in addr_to_idx:
+                            succs[b].append(idx_to_block[addr_to_idx[tv]])
+                    static_exit[b] |= ALL_FLAGS
+                    has_plain_ext_exit[b] = True
+                else:
+                    static_exit[b] |= ALL_FLAGS
+                    has_plain_ext_exit[b] = True
+            elif (m.startswith("j") and lifter._cond(m) is not None) or m in (
+                "loop", "loope", "loopz", "loopne", "loopnz"
+            ):
+                if e < n:
+                    succs[b].append(idx_to_block[e])
+                else:
+                    add_ext_edge(b, nxt)
+                t = ops[0] if ops else None
+                if t is not None and t.type == X86_OP_IMM:
+                    tva = t.imm & 0xFFFFFFFF
+                    if tva in addr_to_idx:
+                        succs[b].append(idx_to_block[addr_to_idx[tva]])
+                    else:
+                        add_ext_edge(b, tva)
+                else:
+                    static_exit[b] |= ALL_FLAGS
+                    has_plain_ext_exit[b] = True
+            else:
+                if e < n:
+                    succs[b].append(idx_to_block[e])
+                else:
+                    add_ext_edge(b, nxt)
+
+            for sb in succs[b]:
+                preds[sb].append(b)
+
+        fn_summaries[fn_va] = (
+            num_b,
+            pre_gen,
+            pre_kill,
+            full_gen,
+            full_kill,
+            succs,
+            static_exit,
+            is_ret,
+            dyn_call_tgt,
+            ext_tail_tgts,
+            tuple(all_tail_callees),
+        )
+        fwd_summaries[fn_va] = (
+            num_b,
+            preds,
+            full_kill,
+            is_ret,
+            has_plain_ext_exit,
+            dyn_call_tgt,
+            ext_tail_tgts,
+        )
+
+    # ---- Pass 1A: Greatest-fixed-point forward must-kill summary per function ----
+    must_kill = {va: (0 if fwd_summaries[va][0] == 0 else ALL_FLAGS) for va in ir_map}
+    mk_work = collections.deque(ir_map.keys())
+    mk_in_q = set(ir_map.keys())
+
+    while mk_work:
+        fn_va = mk_work.popleft()
+        mk_in_q.discard(fn_va)
+        num_b, preds, full_kill, is_ret, has_plain_ext_exit, dyn_call_tgt, ext_tail_tgts = fwd_summaries[fn_va]
+        if num_b == 0:
+            continue
+
+        # Compute reachable blocks from entry block 0 + forward must-killed mask
+        out_k = [ALL_FLAGS] * num_b
+        reach = [False] * num_b
+        reach[0] = True
+        chg = True
+        while chg:
+            chg = False
+            for b in range(num_b):
+                if b == 0:
+                    in_k = 0
+                else:
+                    in_k = ALL_FLAGS
+                    any_r = False
+                    for pb in preds[b]:
+                        if reach[pb]:
+                            any_r = True
+                            in_k &= out_k[pb]
+                    if not any_r:
+                        continue
+                    if not reach[b]:
+                        reach[b] = True
+                        chg = True
+                ctgt = dyn_call_tgt[b]
+                bk = full_kill[b] | (must_kill[ctgt] if ctgt is not None else 0)
+                nk = in_k | bk
+                if nk != out_k[b]:
+                    out_k[b] = nk
+                    chg = True
+
+        fn_mk = ALL_FLAGS
+        for b in range(num_b):
+            if not reach[b]:
+                continue
+            if is_ret[b] or has_plain_ext_exit[b]:
+                fn_mk &= out_k[b]
+            for et in ext_tail_tgts[b]:
+                fn_mk &= (out_k[b] | must_kill[et])
+
+        if fn_mk != must_kill[fn_va]:
+            assert (must_kill[fn_va] & ~fn_mk) != 0, "non-monotone must_kill!"
+            must_kill[fn_va] = fn_mk
+            for caller in callers_of[fn_va]:
+                if caller not in mk_in_q:
+                    mk_in_q.add(caller)
+                    mk_work.append(caller)
+
+    # ---- Pass 1B: Least-fixed-point backward entry_live_in & ret_live_out ----
+    entry_live_in = {va: 0 for va in ir_map}
+    ret_live_out = {va: (ALL_FLAGS if va in addr_taken_set else 0) for va in ir_map}
+
+    worklist = collections.deque(ir_map.keys())
+    in_queue = set(ir_map.keys())
+
+    def enqueue(va):
+        if va not in in_queue:
+            in_queue.add(va)
+            worklist.append(va)
+
+    def eval_one(fn_va):
+        (
+            num_b,
+            pre_gen,
+            pre_kill,
+            full_gen,
+            full_kill,
+            succs,
+            static_exit,
+            is_ret,
+            dyn_call_tgt,
+            ext_tail_tgts,
+            tail_callees,
+        ) = fn_summaries[fn_va]
+        if num_b == 0:
+            return False
+
+        rlo = ret_live_out[fn_va]
+        li_arr = [0] * num_b
+        lo_arr = [0] * num_b
+        changed_local = True
+        while changed_local:
+            changed_local = False
+            for b in range(num_b - 1, -1, -1):
+                lo = static_exit[b] | (rlo if is_ret[b] else 0)
+                for sb in succs[b]:
+                    lo |= li_arr[sb]
+                for et in ext_tail_tgts[b]:
+                    lo |= entry_live_in[et]
+                ctgt = dyn_call_tgt[b]
+                if ctgt is not None:
+                    l_before = (lo & ~must_kill[ctgt]) | entry_live_in[ctgt]
+                    li = (l_before & ~pre_kill[b]) | pre_gen[b]
+                else:
+                    li = (lo & ~full_kill[b]) | full_gen[b]
+                if lo != lo_arr[b] or li != li_arr[b]:
+                    lo_arr[b] = lo
+                    li_arr[b] = li
+                    changed_local = True
+
+        mutated = False
+        new_eli = li_arr[0]
+        if new_eli != entry_live_in[fn_va]:
+            assert (new_eli & ~entry_live_in[fn_va]) != 0, "non-monotone entry_live_in!"
+            entry_live_in[fn_va] = new_eli
+            mutated = True
+            for caller in callers_of[fn_va]:
+                enqueue(caller)
+
+        for b in range(num_b):
+            ctgt = dyn_call_tgt[b]
+            if ctgt is not None:
+                need = lo_arr[b]
+                if (ret_live_out[ctgt] | need) != ret_live_out[ctgt]:
+                    ret_live_out[ctgt] |= need
+                    mutated = True
+                    enqueue(ctgt)
+
+        if rlo:
+            for tc in tail_callees:
+                if (ret_live_out[tc] | rlo) != ret_live_out[tc]:
+                    ret_live_out[tc] |= rlo
+                    mutated = True
+                    enqueue(tc)
+
+        return mutated
+
+    steps = 0
+    while worklist:
+        va = worklist.popleft()
+        in_queue.discard(va)
+        eval_one(va)
+        steps += 1
+
+    # Self-verification sweep: assert global fixed-point stability across all functions
+    for va in ir_map:
+        assert not eval_one(va), f"Inter-procedural EFLAGS fixed-point not converged at {va:#x}"
+
+    lifter.interproc_entry_live_in = entry_live_in
+    lifter.interproc_must_kill = must_kill
+    return entry_live_in, ret_live_out, must_kill, steps
 
 
 def load_rtti_seeds(rtti_path, text_start, text_end):
@@ -1223,7 +1778,107 @@ def selftest():
     assert "void L_00401000(CPU * __restrict c)" in out, out
     assert "uint8_t * __restrict const _dw8_m = g_dw8_mem_base;" in out, out
 
-    print("[OK] dw8_lift.py selftest: all 18 flag-liveness & alias-free soundness assertions passed!")
+    # 19. Native 128-bit SIMD SSE vectorization checks
+    #     xorps xmm0, xmm0 (0F 57 C0)
+    #     addps xmm1, xmm2 (0F 58 CA)
+    #     minps xmm1, xmm2 (0F 5D CA)
+    #     shufps xmm1, xmm2, 0xE4 (0F C6 CA E4)
+    #     paddd xmm3, xmm4 (66 0F FE DC)
+    #     pcmpgtd xmm3, xmm4 (66 0F 66 DC)
+    #     cmpltps xmm1, xmm2 (0F C2 CA 01)
+    #     ret (C3)
+    sse_code = (
+        b"\x0f\x57\xc0"
+        b"\x0f\x58\xca"
+        b"\x0f\x5d\xca"
+        b"\x0f\xc6\xca\xe4"
+        b"\x66\x0f\xfe\xdc"
+        b"\x66\x0f\x66\xdc"
+        b"\x0f\xc2\xca\x01"
+        b"\xc3"
+    )
+    out = lift(sse_code)
+    assert "c->xmm[0].v4u32 = (dw8_v4u32){0u, 0u, 0u, 0u};" in out, out
+    assert "c->xmm[1].v4f32 += (c->xmm[2]).v4f32;" in out, out
+    assert "c->xmm[1] = sse_vec_minps(c->xmm[1], c->xmm[2]);" in out, out
+    assert "DW8_SHUFFLE_PS(c->xmm[1], c->xmm[2], 0, 1, 2, 3);" in out, out
+    assert "c->xmm[3].v4u32 += (c->xmm[4]).v4u32;" in out, out
+    assert "(dw8_v4u32)(c->xmm[3].v4i32 > _s.v4i32)" in out, out
+    assert "(dw8_v4u32)(_d < _s)" in out, out
+
+    # 20. Fast-path rep_movs / rep_stos vs non-rep movsd/stosd vs SSE2 movsd
+    #     rep movsd (F3 A5); rep stosb (F3 AA); movsd (A5); movsd xmm0, xmm1 (F2 0F 10 C1); ret (C3)
+    rep_code = b"\xf3\xa5\xf3\xaa\xa5\xf2\x0f\x10\xc1\xc3"
+    out = lift(rep_code)
+    assert "rep_movs(c, 4u);" in out, out
+    assert "rep_stos(c, 1u);" in out, out
+    assert "wr32(c->edi, rd32(c->esi));" in out, out
+    assert "c->xmm[0].f64[0] = c->xmm[1].f64[0];" in out, out
+
+    # 21. Inter-procedural two-pass EFLAGS DCE soundness & precision:
+    #   - 0x401000 (entry/addr-taken root):
+    #       sub esp, 8 (83 EC 08)          <- dead flags across call to normal callee 0x402000!
+    #       call 0x402000 (E8 F8 0F 00 00) <- at 0x401003, next=0x401008, disp=0xFF8 -> 0x402000
+    #       add esp, 8 (83 C4 08)          <- kills ALL_FLAGS after call 0x402000!
+    #       call 0x403000 (E8 F0 1F 00 00) <- at 0x40100B, next=0x401010, disp=0x1FF0 -> 0x403000
+    #       je +2 (74 02)                  <- reads ZF returned by 0x403000!
+    #       xor eax, eax (31 C0)
+    #       stc / add edx, ecx (01 CA)     <- sets CF before calling CF-reading helper 0x404000!
+    #       call 0x404000 (E8 E5 2F 00 00) <- at 0x401016, next=0x40101B, disp=0x2FE5 -> 0x404000
+    #       xor eax, eax (31 C0)           <- live into ret because 0x401000 is in addr_taken!
+    #       ret (C3)
+    #   - 0x402000 (normal non-addr-taken callee):
+    #       add eax, 5 (83 C0 05); add esp, 4 (83 C4 04); ret (C3)
+    #       -> caller kills flags after call 0x402000, so ret_live_out[0x402000] == 0!
+    #          BOTH `add eax, 5` and `add esp, 4` become flag-free `+=`!
+    #   - 0x403000 (flag-returning callee):
+    #       cmp eax, 42 (83 F8 2A); ret (C3)
+    #       -> caller does `je` after call 0x403000, so ret_live_out[0x403000] == F_ZF -> `flags_sub_zf`!
+    #   - 0x404000 (flag-reading asm helper):
+    #       adc eax, 0 (83 D0 00); ret (C3)
+    #       -> entry_live_in[0x404000] == F_CF -> caller's `add edx, ecx` MUST preserve CF (`flags_add_no_pf`)!
+    fn_1000 = (
+        b"\x83\xec\x08"
+        b"\xe8\xf8\x0f\x00\x00"
+        b"\x83\xc4\x08"
+        b"\xe8\xf0\x1f\x00\x00"
+        b"\x74\x02"
+        b"\x31\xc0"
+        b"\x01\xca"
+        b"\xe8\xe5\x2f\x00\x00"
+        b"\x31\xc0"
+        b"\xc3"
+    )
+    fn_2000 = b"\x83\xc0\x05\x83\xc4\x04\xc3"
+    fn_3000 = b"\x83\xf8\x2a\xc3"
+    fn_4000 = b"\x83\xd0\x00\xc3"
+
+    lf_ip = DW8Lifter(None, 0x00400000, 0x00200000)
+    ir_map = {
+        0x00401000: lf_ip.disasm_function_ir(fn_1000, 0x00401000),
+        0x00402000: lf_ip.disasm_function_ir(fn_2000, 0x00402000),
+        0x00403000: lf_ip.disasm_function_ir(fn_3000, 0x00403000),
+        0x00404000: lf_ip.disasm_function_ir(fn_4000, 0x00404000),
+    }
+    eli, rlo, mk, _steps = solve_interproc_eflags(lf_ip, ir_map, {0x00401000}, set())
+    assert eli[0x00402000] == 0 and rlo[0x00402000] == 0 and mk[0x00402000] == ALL_FLAGS, (eli, rlo, mk)
+    assert eli[0x00403000] == 0 and rlo[0x00403000] == F_ZF and mk[0x00403000] == ALL_FLAGS, (eli, rlo, mk)
+    assert eli[0x00404000] == F_CF and rlo[0x00404000] == 0 and mk[0x00404000] == ALL_FLAGS, (eli, rlo, mk)
+
+    c_1000 = lf_ip.emit_function_ir(0x00401000, *ir_map[0x00401000][1:2], ir_map[0x00401000][0], ir_map[0x00401000][2], ir_map[0x00401000][3], ret_live_out=rlo[0x00401000])
+    c_2000 = lf_ip.emit_function_ir(0x00402000, ir_map[0x00402000][1], ir_map[0x00402000][0], ir_map[0x00402000][2], ir_map[0x00402000][3], ret_live_out=rlo[0x00402000])
+    c_3000 = lf_ip.emit_function_ir(0x00403000, ir_map[0x00403000][1], ir_map[0x00403000][0], ir_map[0x00403000][2], ir_map[0x00403000][3], ret_live_out=rlo[0x00403000])
+    c_4000 = lf_ip.emit_function_ir(0x00404000, ir_map[0x00404000][1], ir_map[0x00404000][0], ir_map[0x00404000][2], ir_map[0x00404000][3], ret_live_out=rlo[0x00404000])
+
+    assert "c->esp -= (uint32_t)(0x8u);" in c_1000, c_1000       # dead before call 0x402000!
+    assert "c->esp += (uint32_t)(0x8u);" in c_1000, c_1000       # dead before call 0x403000!
+    assert "flags_add_no_pf(c, c->edx, c->ecx, 4)" in c_1000, c_1000  # CF preserved for 0x404000!
+    assert "c->eax += (uint32_t)(0x5u);" in c_2000, c_2000
+    assert "c->esp += (uint32_t)(0x4u);" in c_2000, c_2000       # epilogue add esp flag-free!
+    assert "flags_sub_zf(c, c->eax, 0x2Au, 4);" in c_3000, c_3000
+    assert "flags_adc(" in c_4000, c_4000
+
+    print("[OK] dw8_lift.py selftest: all 21 SIMD, REP, inter-procedural flag-liveness & alias-free assertions passed!")
 
 
 def main():
@@ -1260,14 +1915,16 @@ def main():
     pe = pefile.PE(args.pe, fast_load=True)
     image_base = pe.OPTIONAL_HEADER.ImageBase
     image_size = pe.OPTIONAL_HEADER.SizeOfImage
+    entry_point_va = (image_base + pe.OPTIONAL_HEADER.AddressOfEntryPoint) & 0xFFFFFFFF
     lift32_cpu.IMAGE_BASE = image_base
 
     def read_va(va, n):
         return pe.get_data(va - image_base, n)
 
-    reloc_vas = parse_relocs(pe, image_base)
+    reloc_vas, iat_slot_vas = parse_relocs_and_iat(pe, image_base, image_size)
     print(
-        f"[*] PE: ImageBase={image_base:#x} SizeOfImage={image_size:#x} relocs={len(reloc_vas)}",
+        f"[*] PE: ImageBase={image_base:#x} SizeOfImage={image_size:#x} "
+        f"EntryPoint={entry_point_va:#x} relocs={len(reloc_vas)} iat_slots={len(iat_slot_vas)}",
         file=sys.stderr,
     )
 
@@ -1291,44 +1948,130 @@ def main():
 
     lifter = DW8Lifter(args.pe, image_base, image_size, read_va)
     lifter.reloc_vas = reloc_vas
+    lifter.iat_slot_vas = iat_slot_vas
 
+    # ---- Pass 1: Disassemble all initial + closure functions into IR ----
+    chunk_size = max(1, args.chunk_size)
+    num_chunks = (len(targets) + chunk_size - 1) // chunk_size
+
+    ir_map = {}
+    chunk_plan = []  # list of (header_comment, [va, ...]) preserving exact chunk layout
     lifted_set = set()
-    lifted_vas = []
+    pending_targets = set()
+    code_addr_refs = set()
+
+    for chunk_idx in range(num_chunks):
+        batch = targets[chunk_idx * chunk_size : (chunk_idx + 1) * chunk_size]
+        chunk_vas = []
+        for va in batch:
+            size = all_bounds[va]
+            if not size:
+                continue
+            code = read_va(va, size)
+            ir = lifter.disasm_function_ir(code, va)
+            ir_map[va] = ir
+            lifted_set.add(va)
+            chunk_vas.append(va)
+            found_tgts, arefs = scan_ir_targets_and_refs(
+                lifter, ir[0], ir[1], ir[2], ir[3], args.text_start, args.text_end
+            )
+            pending_targets |= found_tgts
+            code_addr_refs |= arefs
+        chunk_plan.append(("/* AUTO-GENERATED by tools/lift/dw8_lift.py - do not edit */", chunk_vas))
+
+    rtti_seeds = load_rtti_seeds(args.rtti_seeds, args.text_start, args.text_end)
+    reloc_seeds = load_reloc_code_seeds(pe, image_base, reloc_vas, args.text_start, args.text_end)
+    pending_targets |= rtti_seeds
+    pending_targets |= reloc_seeds
+    pending_targets -= lifted_set
+    closure_round = 0
+    while pending_targets and closure_round < 12:
+        closure_round += 1
+        round_vas = sorted(pending_targets)
+        pending_targets = set()
+        print(
+            f"[*] Pass 1 closure round {closure_round}: disassembling {len(round_vas)} missing .text targets",
+            file=sys.stderr,
+        )
+        for off in range(0, len(round_vas), chunk_size):
+            batch = round_vas[off : off + chunk_size]
+            chunk_vas = []
+            for va in batch:
+                if va in lifted_set:
+                    continue
+                size = estimate_span(lifter.md, read_va, va, args.text_end)
+                if not size:
+                    continue
+                code = read_va(va, size)
+                ir = lifter.disasm_function_ir(code, va)
+                ir_map[va] = ir
+                lifted_set.add(va)
+                chunk_vas.append(va)
+                found_tgts, arefs = scan_ir_targets_and_refs(
+                    lifter, ir[0], ir[1], ir[2], ir[3], args.text_start, args.text_end
+                )
+                for dst in found_tgts:
+                    if dst not in lifted_set:
+                        pending_targets.add(dst)
+                code_addr_refs |= arefs
+            if chunk_vas:
+                chunk_plan.append(
+                    (f"/* AUTO-GENERATED closure round {closure_round} by tools/lift/dw8_lift.py */", chunk_vas)
+                )
+        pending_targets -= lifted_set
+
+    # ---- Whole-Program Inter-Procedural EFLAGS Liveness Analysis ----
+    static_data_refs = collect_static_data_code_refs(
+        pe, image_base, lifted_set, args.text_start, args.text_end
+    )
+    addr_taken_set = (
+        ({entry_point_va} | rtti_seeds | reloc_seeds | static_data_refs | code_addr_refs) & lifted_set
+    )
+    entry_live_in, ret_live_out, must_kill, ip_steps = solve_interproc_eflags(
+        lifter, ir_map, addr_taken_set, iat_slot_vas
+    )
+    nonzero_eli = sum(1 for v in entry_live_in.values() if v != 0)
+    zero_rlo = sum(1 for v in ret_live_out.values() if v == 0)
+    partial_rlo = sum(1 for v in ret_live_out.values() if 0 < v < ALL_FLAGS)
+    full_mk = sum(1 for v in must_kill.values() if v == ALL_FLAGS)
+    print(
+        f"[*] Inter-procedural EFLAGS solved ({ip_steps:,} evals): "
+        f"addr_taken={len(addr_taken_set):,}, "
+        f"entry_reads_flags={nonzero_eli:,}/{len(ir_map):,}, "
+        f"must_kill_all={full_mk:,}/{len(ir_map):,}, "
+        f"ret_dead_all_flags={zero_rlo:,}/{len(ir_map):,}, "
+        f"ret_partial_flags={partial_rlo:,}",
+        file=sys.stderr,
+    )
+
+    # ---- Pass 2: Emit optimized C chunks ----
+    lifted_vas = sorted(lifted_set)
     todo_counts = collections.Counter()
     total_todos = 0
     total_lines = 0
     chunk_files = []
-    pending_targets = set()
 
-    chunk_size = max(1, args.chunk_size)
-    num_chunks = (len(targets) + chunk_size - 1) // chunk_size
-
-    for chunk_idx in range(num_chunks):
-        batch = targets[chunk_idx * chunk_size : (chunk_idx + 1) * chunk_size]
+    for chunk_idx, (hdr_comment, chunk_vas) in enumerate(chunk_plan):
         parts = [
-            "/* AUTO-GENERATED by tools/lift/dw8_lift.py - do not edit */",
+            hdr_comment,
             "#define DW8_USE_LOCAL_MEM 1",
             '#include "cpu.h"',
             '#include "cpu_fpu_ext.h"',
             '#include "dw8_lifted_decls.h"',
             "",
         ]
-        for va in batch:
-            size = all_bounds[va]
-            if not size:
-                continue
-            code = read_va(va, size)
-            body = lifter.lift_function(code, va)
+        for va in chunk_vas:
+            insns, end, labels, jumptables = ir_map[va]
+            body = lifter.emit_function_ir(
+                va, end, insns, labels, jumptables, ret_live_out=ret_live_out[va]
+            )
             if "RECOMP_TODO" in body:
                 for line in body.splitlines():
                     if "RECOMP_TODO(" in line:
                         total_todos += 1
                         todo_counts[line.strip()] += 1
-            pending_targets |= scan_dispatch_targets(body, args.text_start, args.text_end)
             parts.append(body)
             parts.append("")
-            lifted_vas.append(va)
-            lifted_set.add(va)
 
         chunk_text = "\n".join(parts)
         total_lines += chunk_text.count("\n") + 1
@@ -1337,69 +2080,12 @@ def main():
             f.write(chunk_text)
         chunk_files.append(chunk_path)
 
-        if (chunk_idx + 1) % 10 == 0 or (chunk_idx + 1) == num_chunks:
+        if (chunk_idx + 1) % 15 == 0 or (chunk_idx + 1) == len(chunk_plan):
             print(
-                f"[+] emitted {chunk_idx + 1}/{num_chunks} chunks "
-                f"({len(lifted_vas)}/{len(targets)} funcs)",
+                f"[+] emitted {chunk_idx + 1}/{len(chunk_plan)} chunks",
                 file=sys.stderr,
             )
 
-    # Fixed-point catalog closure: lift all missing literal dispatch targets + RTTI seeds + reloc code seeds
-    rtti_seeds = load_rtti_seeds(args.rtti_seeds, args.text_start, args.text_end)
-    reloc_seeds = load_reloc_code_seeds(pe, image_base, reloc_vas, args.text_start, args.text_end)
-    pending_targets |= rtti_seeds
-    pending_targets |= reloc_seeds
-    pending_targets -= lifted_set
-    closure_chunk_idx = num_chunks
-    closure_round = 0
-    while pending_targets and closure_round < 12:
-        closure_round += 1
-        round_vas = sorted(pending_targets)
-        pending_targets = set()
-        print(
-            f"[*] Closure round {closure_round}: lifting {len(round_vas)} missing .text targets",
-            file=sys.stderr,
-        )
-        for off in range(0, len(round_vas), chunk_size):
-            batch = round_vas[off : off + chunk_size]
-            parts = [
-                f"/* AUTO-GENERATED closure round {closure_round} by tools/lift/dw8_lift.py */",
-                "#define DW8_USE_LOCAL_MEM 1",
-                '#include "cpu.h"',
-                '#include "cpu_fpu_ext.h"',
-                '#include "dw8_lifted_decls.h"',
-                "",
-            ]
-            for va in batch:
-                if va in lifted_set:
-                    continue
-                size = estimate_span(lifter.md, read_va, va, args.text_end)
-                if not size:
-                    continue
-                code = read_va(va, size)
-                body = lifter.lift_function(code, va)
-                if "RECOMP_TODO" in body:
-                    for line in body.splitlines():
-                        if "RECOMP_TODO(" in line:
-                            total_todos += 1
-                            todo_counts[line.strip()] += 1
-                for dst in scan_dispatch_targets(body, args.text_start, args.text_end):
-                    if dst not in lifted_set:
-                        pending_targets.add(dst)
-                parts.append(body)
-                parts.append("")
-                lifted_vas.append(va)
-                lifted_set.add(va)
-            chunk_text = "\n".join(parts)
-            total_lines += chunk_text.count("\n") + 1
-            chunk_path = os.path.join(args.out_dir, f"dw8_chunk_{closure_chunk_idx:03d}.c")
-            with open(chunk_path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(chunk_text)
-            chunk_files.append(chunk_path)
-            closure_chunk_idx += 1
-        pending_targets -= lifted_set
-
-    lifted_vas.sort()
     decls_path = write_lifted_decls(args.out_dir, lifted_vas)
     table_path = write_lifted_table(args.out_dir, lifted_vas)
 
