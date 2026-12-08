@@ -68,4 +68,47 @@ else
     echo "[build_host] Note: ${LIFTED_LIB} not present yet (skipping dw8_host link; smoke_test ready)"
 fi
 
+# Optional full-backend build (dxvk-native + FAudio + SDL2)
+DXVK_DIR="${REPO_ROOT}/build/dxvk_native_x64"
+FAUDIO_LIB="${REPO_ROOT}/build/faudio_x64/libFAudio.a"
+if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO_LIB}" ]]; then
+    echo "[build_host] Building full-backend dw8_host_full (dxvk-native + FAudio + SDL2)..."
+    mkdir -p "${BUILD_DIR}/obj_full"
+    SDL_CFLAGS="$(sdl2-config --cflags)"
+    SDL_LIBS="$(sdl2-config --libs)"
+    FULL_DEFS="-DDW8_ENABLE_DXVK_NATIVE -DDW8_ENABLE_FAUDIO -DDW8_ENABLE_SDL2"
+    FULL_C_FLAGS="${CFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/third_party/FAudio/include"
+    FULL_CXX_FLAGS="${CXXFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${DXVK_DIR}/include/dxvk"
+
+    FULL_C_SOURCES=(
+        "${C_SOURCES[@]}"
+        "runtime/audio/faudio_backend.c"
+        "runtime/input/sdl_input_backend.c"
+    )
+    FULL_CXX_SOURCES=(
+        "${CXX_SOURCES[@]}"
+        "runtime/d3d9_bridge/dxvk_backend.cpp"
+    )
+    FULL_OBJS=()
+    for src in "${FULL_C_SOURCES[@]}"; do
+        obj="${BUILD_DIR}/obj_full/$(basename "${src}").o"
+        ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/${src}" -o "${obj}"
+        FULL_OBJS+=("${obj}")
+    done
+    for src in "${FULL_CXX_SOURCES[@]}"; do
+        obj="${BUILD_DIR}/obj_full/$(basename "${src}").o"
+        ${CXX} ${FULL_CXX_FLAGS} -c "${REPO_ROOT}/${src}" -o "${obj}"
+        FULL_OBJS+=("${obj}")
+    done
+    ar rcs "${BUILD_DIR}/libdw8_runtime_full.a" "${FULL_OBJS[@]}"
+    ${CC} ${FULL_C_FLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+        "${LIFTED_LIB}" \
+        "${BUILD_DIR}/libdw8_runtime_full.a" \
+        "${FAUDIO_LIB}" \
+        -L"${DXVK_DIR}/lib" -Wl,-rpath,"${DXVK_DIR}/lib" -ldxvk_d3d9 \
+        ${SDL_LIBS} -lstdc++ -lpthread -lm -ldl \
+        -o "${BUILD_DIR}/dw8_host_full"
+    echo "[build_host] Built: ${BUILD_DIR}/dw8_host_full"
+fi
+
 echo "[build_host] Done: ${BUILD_DIR}/smoke_test"

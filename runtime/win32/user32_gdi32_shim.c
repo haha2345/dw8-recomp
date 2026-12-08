@@ -4,8 +4,12 @@
  * Stage-1 USER32.dll (33 imports) and GDI32.dll (1 import) shims.
  */
 #include "win32_common.h"
+#include "dw8_window_bridge.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
+#ifdef DW8_ENABLE_SDL2
+#include "../input/sdl_input_backend.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -39,6 +43,29 @@ static uint32_t    g_next_atom = 0xC001u;
 static uint32_t    g_next_hwnd = 0x00200010u;
 static uint32_t    g_next_msg  = 0xC100u;
 static uint32_t    g_cur_cursor = 0x00010001u;
+#ifdef DW8_ENABLE_SDL2
+static int         g_posted_quit = 0;
+static uint32_t    g_posted_quit_code = 0;
+#endif
+
+/* ---- Host window / event bridge (runtime/win32/dw8_window_bridge.h) ---- */
+#ifdef DW8_ENABLE_SDL2
+void *dw8_host_get_native_window(uint32_t guest_hwnd) {
+    return dw8_sdl_get_window(guest_hwnd);
+}
+
+void dw8_host_pump_events(void) {
+    dw8_sdl_pump_events();
+}
+#else
+__attribute__((weak)) void *dw8_host_get_native_window(uint32_t guest_hwnd) {
+    (void)guest_hwnd;
+    return NULL;
+}
+
+__attribute__((weak)) void dw8_host_pump_events(void) {
+}
+#endif
 
 static wnd_obj_t *find_hwnd(uint32_t hwnd) {
     for (int i = 0; i < DW8_MAX_HWNDS; ++i) {
@@ -164,12 +191,19 @@ static void u32_CreateWindowExW(CPU *c) {
     }
     fprintf(stderr, "[user32] CreateWindowExW(class=\"%s\", title=\"%s\", %dx%d) -> HWND 0x%08X\n",
             cname, title, w, h, hwnd);
+#ifdef DW8_ENABLE_SDL2
+    dw8_sdl_create_window(hwnd, w, h, "Dynasty Warriors 8 (dw8-recomp)");
+#endif
     DW8_RET_STDCALL(c, 12, hwnd);
 }
 
 static void u32_DestroyWindow(CPU *c) {
-    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    uint32_t hwnd = DW8_ARG(c, 0);
+    wnd_obj_t *w = find_hwnd(hwnd);
     if (w) w->used = 0;
+#ifdef DW8_ENABLE_SDL2
+    dw8_sdl_destroy_window(hwnd);
+#endif
     DW8_RET_STDCALL(c, 1, 1);
 }
 
@@ -261,11 +295,50 @@ static void u32_SetRect(CPU *c) {
     DW8_RET_STDCALL(c, 5, 1);
 }
 
-static void u32_PeekMessageA(CPU *c)       { DW8_RET_STDCALL(c, 5, 0); }
+static void u32_PeekMessageA(CPU *c) {
+#ifdef DW8_ENABLE_SDL2
+    uint32_t msg_va = DW8_ARG(c, 0);
+    uint32_t hwnd   = DW8_ARG(c, 1);
+    uint32_t remove = DW8_ARG(c, 4) & 1u; /* PM_REMOVE */
+    dw8_host_pump_events();
+
+    int has_quit = 0;
+    uint32_t quit_code = 0u;
+    if (dw8_sdl_consume_quit((int)remove)) {
+        has_quit = 1;
+        quit_code = 0u;
+    } else if (g_posted_quit) {
+        has_quit = 1;
+        quit_code = g_posted_quit_code;
+        if (remove) g_posted_quit = 0;
+    }
+
+    if (has_quit) {
+        if (msg_va) {
+            wr32(msg_va + 0u,  hwnd);
+            wr32(msg_va + 4u,  0x0012u); /* WM_QUIT */
+            wr32(msg_va + 8u,  quit_code);
+            wr32(msg_va + 12u, 0u);
+            wr32(msg_va + 16u, (uint32_t)dw8_monotonic_ms());
+            wr32(msg_va + 20u, 0u);
+            wr32(msg_va + 24u, 0u);
+        }
+        DW8_RET_STDCALL(c, 5, 1);
+        return;
+    }
+#endif
+    DW8_RET_STDCALL(c, 5, 0);
+}
 static void u32_TranslateMessage(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
 static void u32_DispatchMessageA(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
 static void u32_DefWindowProcA(CPU *c)     { DW8_RET_STDCALL(c, 4, 0); }
-static void u32_PostQuitMessage(CPU *c)    { DW8_RET_STDCALL_VOID(c, 1); }
+static void u32_PostQuitMessage(CPU *c) {
+#ifdef DW8_ENABLE_SDL2
+    g_posted_quit = 1;
+    g_posted_quit_code = DW8_ARG(c, 0);
+#endif
+    DW8_RET_STDCALL_VOID(c, 1);
+}
 static void u32_PostThreadMessageA(CPU *c) { DW8_RET_STDCALL(c, 4, 1); }
 static void u32_GetQueueStatus(CPU *c)     { DW8_RET_STDCALL(c, 1, 0); }
 static void u32_RegisterWindowMessageA(CPU *c) { DW8_RET_STDCALL(c, 1, g_next_msg++); }

@@ -1,0 +1,82 @@
+/*
+ * runtime/input/sdl_input_backend.h
+ *
+ * SDL2 window, event pump, keyboard (DIK_*), and gamepad (DIJOYSTATE/DIJOYSTATE2)
+ * backend for dw8-recomp, plus automated test injection hooks.
+ */
+#ifndef DW8_SDL_INPUT_BACKEND_H
+#define DW8_SDL_INPUT_BACKEND_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* DirectInput DIK_* scancodes commonly used by DW8 & tests */
+#define DW8_DIK_ESCAPE      0x01u
+#define DW8_DIK_1           0x02u
+#define DW8_DIK_2           0x03u
+#define DW8_DIK_3           0x04u
+#define DW8_DIK_Q           0x10u
+#define DW8_DIK_W           0x11u
+#define DW8_DIK_E           0x12u
+#define DW8_DIK_R           0x13u
+#define DW8_DIK_T           0x14u
+#define DW8_DIK_I           0x17u
+#define DW8_DIK_O           0x18u
+#define DW8_DIK_RETURN      0x1Cu
+#define DW8_DIK_A           0x1Eu
+#define DW8_DIK_S           0x1Fu
+#define DW8_DIK_D           0x20u
+#define DW8_DIK_F           0x21u
+#define DW8_DIK_G           0x22u
+#define DW8_DIK_H           0x23u
+#define DW8_DIK_J           0x24u
+#define DW8_DIK_K           0x25u
+#define DW8_DIK_L           0x26u
+#define DW8_DIK_LSHIFT      0x2Au
+#define DW8_DIK_M           0x32u
+#define DW8_DIK_COMMA       0x33u
+#define DW8_DIK_PERIOD      0x34u
+#define DW8_DIK_SLASH       0x35u
+#define DW8_DIK_SPACE       0x39u
+#define DW8_DIK_F1          0x3Bu
+#define DW8_DIK_UP          0xC8u
+#define DW8_DIK_LEFT        0xCBu
+#define DW8_DIK_RIGHT       0xCDu
+#define DW8_DIK_DOWN        0xD0u
+
+/* Automated testing input injection hooks (always available) */
+void dw8_input_inject_key(uint8_t dik_code, int down);
+void dw8_input_inject_button(int btn_idx, int down);
+void dw8_input_inject_axis(int axis_idx, int16_t value); /* 0:LX, 1:LY, 2:RX, 3:RY, 4:LT, 5:RT */
+void dw8_input_inject_pov(uint32_t pov_hundredths_deg);  /* 0xFFFFFFFF = centered */
+void dw8_input_clear_injected(void);
+
+#ifdef DW8_ENABLE_SDL2
+
+/* Window management (called by user32_gdi32_shim.c) */
+void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const char *title);
+void  dw8_sdl_destroy_window(uint32_t guest_hwnd);
+void *dw8_sdl_get_window(uint32_t guest_hwnd);
+void  dw8_sdl_pump_events(void);
+int   dw8_sdl_consume_quit(int remove_flag);
+
+/* DirectInput8 state readback (called by dinput8_shim.c) */
+void        dw8_sdl_get_keyboard_state(uint8_t out_dik[256]);
+void        dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
+                                      uint8_t *dst, uint32_t cb_data);
+int         dw8_sdl_get_gamepad_count(void);
+const char *dw8_sdl_get_gamepad_name(int pad_idx);
+
+/* Clean teardown */
+void dw8_sdl_shutdown(void);
+
+#endif /* DW8_ENABLE_SDL2 */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DW8_SDL_INPUT_BACKEND_H */

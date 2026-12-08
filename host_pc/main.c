@@ -9,6 +9,7 @@
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
+#include "../runtime/d3d9_bridge/dxvk_backend.h"
 #include "../runtime/win32/win32_common.h"
 
 #include <execinfo.h>
@@ -70,6 +71,8 @@ int main(int argc, char **argv) {
     const char *game_dir = NULL;
     int trace = 0;
     uint32_t max_frames = 0;
+    uint32_t dump_frame = 0;
+    const char *dump_path = NULL;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
@@ -78,13 +81,16 @@ int main(int argc, char **argv) {
             max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strncmp(argv[i], "--max-frames=", 13) == 0) {
             max_frames = (uint32_t)strtoul(argv[i] + 13, NULL, 10);
+        } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 2 < argc) {
+            dump_frame = (uint32_t)strtoul(argv[++i], NULL, 10);
+            dump_path  = argv[++i];
         } else if (!game_dir) {
             game_dir = argv[i];
         }
     }
 
     if (!game_dir) {
-        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] <path-to-DW8-dir>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] [--dump-frame N out.ppm] <path-to-DW8-dir>\n", argv[0]);
         return 1;
     }
 
@@ -97,6 +103,9 @@ int main(int argc, char **argv) {
 
     dw8_win32_set_game_dir(game_dir);
     dw8_d3d9_set_max_frames(max_frames);
+    if (dump_frame > 0 && dump_path) {
+        dw8_d3d9_set_dump_frame(dump_frame, dump_path);
+    }
 
     if (dw8_dispatch_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize dispatcher\n");

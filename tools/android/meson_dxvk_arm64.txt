@@ -1,0 +1,22 @@
+# tools/android/meson_dxvk_arm64.txt
+#
+# Meson cross-compilation file for building dxvk-native (D3D9) targeting
+# Android ARM64 (API 29+) using Android NDK r27c at /opt/android-ndk/current.
+
+[binaries]
+c = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang'
+cpp = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++'
+ar = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+strip = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+pkg-config = 'pkg-config'
+
+[built-in options]
+c_args = ['-fPIC']
+cpp_args = ['-fPIC', '-D__ANDROID__']
+cpp_link_args = ['-static-libstdc++', '-llog', '-landroid']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
