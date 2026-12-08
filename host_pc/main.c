@@ -2,34 +2,93 @@
  * host_pc/main.c
  *
  * Desktop PC bring-up host for dw8-recomp.
- * Usage: dw8_host [--trace] <path-to-DW8-dir>
+ * Usage: dw8_host [--trace] [--max-frames N] <path-to-DW8-dir>
  */
+#define _GNU_SOURCE
 #include "../runtime/core/cpu.h"
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/win32/win32_common.h"
 
+#include <execinfo.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void dw8_crash_handler(int sig, siginfo_t *info, void *ucontext) {
+    (void)ucontext;
+    const char *sname = (sig == SIGSEGV) ? "SIGSEGV" :
+                        (sig == SIGBUS)  ? "SIGBUS"  :
+                        (sig == SIGILL)  ? "SIGILL"  :
+                        (sig == SIGFPE)  ? "SIGFPE"  : "SIGNAL";
+    uintptr_t fault = info ? (uintptr_t)info->si_addr : 0;
+    uintptr_t base  = (uintptr_t)g_dw8_mem_base;
+
+    char msg[512];
+    int len = 0;
+    if (base != 0 && fault >= base && (fault - base) < (uintptr_t)DW8_MEM_WINDOW_SIZE) {
+        uint32_t guest_va = (uint32_t)(fault - base);
+        len = snprintf(msg, sizeof(msg),
+                       "\n[CRASH] %s (si_code=%d) host_addr=0x%llx mem_base=0x%llx -> guest_va=0x%08X\n",
+                       sname, info ? info->si_code : 0,
+                       (unsigned long long)fault, (unsigned long long)base, guest_va);
+    } else {
+        len = snprintf(msg, sizeof(msg),
+                       "\n[CRASH] %s (si_code=%d) host_addr=0x%llx mem_base=0x%llx (outside 4 GiB guest window)\n",
+                       sname, info ? info->si_code : 0,
+                       (unsigned long long)fault, (unsigned long long)base);
+    }
+    if (len > 0) (void)write(STDERR_FILENO, msg, (size_t)len);
+
+    void *bt[32];
+    int n = backtrace(bt, 32);
+    if (n > 0) {
+        const char *hdr = "[CRASH] Native backtrace:\n";
+        (void)write(STDERR_FILENO, hdr, strlen(hdr));
+        backtrace_symbols_fd(bt, n, STDERR_FILENO);
+    }
+    _exit(128 + sig);
+}
+
+static void dw8_install_crash_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = dw8_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+}
 
 int main(int argc, char **argv) {
     const char *game_dir = NULL;
     int trace = 0;
+    uint32_t max_frames = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
             trace = 1;
+        } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
+            max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strncmp(argv[i], "--max-frames=", 13) == 0) {
+            max_frames = (uint32_t)strtoul(argv[i] + 13, NULL, 10);
         } else if (!game_dir) {
             game_dir = argv[i];
         }
     }
 
     if (!game_dir) {
-        fprintf(stderr, "Usage: %s [--trace] <path-to-DW8-dir>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] <path-to-DW8-dir>\n", argv[0]);
         return 1;
     }
+
+    dw8_install_crash_handler();
 
     if (dw8_mem_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize 4 GiB guest memory window\n");
@@ -37,6 +96,7 @@ int main(int argc, char **argv) {
     }
 
     dw8_win32_set_game_dir(game_dir);
+    dw8_d3d9_set_max_frames(max_frames);
 
     if (dw8_dispatch_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize dispatcher\n");

@@ -152,19 +152,35 @@ static void winmm_timeKillEvent(CPU *c)   { DW8_RET_STDCALL(c, 1, 0u); }
 /* ============================================================================
  * ole32.dll (7 imports) + CoCreateInstance GUID dispatcher
  * ============================================================================ */
-/* CLSID_XAudio2:     5a508685-a254-4fba-9b82-9a24b00306af */
+/* CLSID_XAudio2:              5a508685-a254-4fba-9b82-9a24b00306af */
 static const dw8_guid_t kCLSID_XAudio2 = {
     0x5a508685u, 0xa254u, 0x4fbau, {0x9b, 0x82, 0x9a, 0x24, 0xb0, 0x03, 0x06, 0xaf}
 };
-/* CLSID_XAudio2Debug: db05ea35-0329-4d4b-a53a-6dead03d3852 */
+/* CLSID_XAudio2Debug:         db05ea35-0329-4d4b-a53a-6dead03d3852 */
 static const dw8_guid_t kCLSID_XAudio2Debug = {
     0xdb05ea35u, 0x0329u, 0x4d4bu, {0xa5, 0x3a, 0x6d, 0xea, 0xd0, 0x3d, 0x38, 0x52}
 };
-/* CLSID_FilterGraph: e436ebb3-524f-11ce-9f53-0020af0ba770 */
+/* CLSID_AudioVolumeMeter:     6a93130e-1d53-41d1-a9cf-e758800bb179 (XAudio2 2.7) */
+static const dw8_guid_t kCLSID_AudioVolumeMeter = {
+    0x6a93130eu, 0x1d53u, 0x41d1u, {0xa9, 0xcf, 0xe7, 0x58, 0x80, 0x0b, 0xb1, 0x79}
+};
+/* CLSID_AudioVolumeMeterDbg:  2139e6da-c341-4774-9ac3-b4e026347f64 */
+static const dw8_guid_t kCLSID_AudioVolumeMeterDebug = {
+    0x2139e6dau, 0xc341u, 0x4774u, {0x9a, 0xc3, 0xb4, 0xe0, 0x26, 0x34, 0x7f, 0x64}
+};
+/* CLSID_AudioReverb:          f4769300-b949-4df9-b333-00d33932e9a6 (XAudio2 2.7) */
+static const dw8_guid_t kCLSID_AudioReverb = {
+    0xf4769300u, 0xb949u, 0x4df9u, {0xb3, 0x33, 0x00, 0xd3, 0x39, 0x32, 0xe9, 0xa6}
+};
+/* CLSID_AudioReverbDebug:     c2633b16-471b-4498-b8c5-4f0959e2ec09 */
+static const dw8_guid_t kCLSID_AudioReverbDebug = {
+    0xc2633b16u, 0x471bu, 0x4498u, {0xb8, 0xc5, 0x4f, 0x09, 0x59, 0xe2, 0xec, 0x09}
+};
+/* CLSID_FilterGraph:          e436ebb3-524f-11ce-9f53-0020af0ba770 */
 static const dw8_guid_t kCLSID_FilterGraph = {
     0xe436ebb3u, 0x524fu, 0x11ceu, {0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70}
 };
-/* CLSID_WMAsfReader: 187463a0-5bb7-11d3-acbe-0080c75e246e */
+/* CLSID_WMAsfReader:          187463a0-5bb7-11d3-acbe-0080c75e246e */
 static const dw8_guid_t kCLSID_WMAsfReader = {
     0x187463a0u, 0x5bb7u, 0x11d3u, {0xac, 0xbe, 0x00, 0x80, 0xc7, 0x5e, 0x24, 0x6e}
 };
@@ -197,6 +213,10 @@ static void ole_CoCreateInstance(CPU *c) {
     uint32_t obj = 0;
     if (dw8_guid_eq(&clsid, &kCLSID_XAudio2) || dw8_guid_eq(&clsid, &kCLSID_XAudio2Debug)) {
         obj = dw8_xaudio2_create_instance(&riid);
+    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeter) || dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeterDebug)) {
+        obj = dw8_xaudio2_create_xapo("AudioVolumeMeter", &riid);
+    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioReverb) || dw8_guid_eq(&clsid, &kCLSID_AudioReverbDebug)) {
+        obj = dw8_xaudio2_create_xapo("AudioReverb", &riid);
     } else if (dw8_guid_eq(&clsid, &kCLSID_FilterGraph)) {
         obj = dw8_dshow_create_filter_graph(&riid);
     } else if (dw8_guid_eq(&clsid, &kCLSID_WMAsfReader)) {

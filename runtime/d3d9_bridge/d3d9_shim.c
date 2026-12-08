@@ -5,12 +5,101 @@
  * resource COM objects) and d3dx9_43.dll (6 math functions wired to
  * d3dx9_math.cpp + D3DXGetShaderConstantTable stub).
  */
+#include "d3d9_ctab.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* ============================================================================
+ * Device shader constant register files (SM 3.0: VS 256c/16i/16b, PS 224c/16i/16b)
+ * ============================================================================ */
+static float    g_vs_const_f[256][4];
+static float    g_ps_const_f[224][4];
+static int32_t  g_vs_const_i[16][4];
+static int32_t  g_ps_const_i[16][4];
+static uint32_t g_vs_const_b[16];
+static uint32_t g_ps_const_b[16];
+
+void dw8_d3d9_set_shader_const_f(int is_ps, uint32_t start_reg, const float *data, uint32_t vec4_count) {
+    if (!data || vec4_count == 0) return;
+    uint32_t limit = is_ps ? 224u : 256u;
+    if (start_reg >= limit) return;
+    if (start_reg + vec4_count > limit) vec4_count = limit - start_reg;
+    float (*dst)[4] = is_ps ? g_ps_const_f : g_vs_const_f;
+    memcpy(dst[start_reg], data, (size_t)vec4_count * 16u);
+}
+
+void dw8_d3d9_set_shader_const_i(int is_ps, uint32_t start_reg, const int32_t *data, uint32_t vec4_count) {
+    if (!data || vec4_count == 0) return;
+    if (start_reg >= 16u) return;
+    if (start_reg + vec4_count > 16u) vec4_count = 16u - start_reg;
+    int32_t (*dst)[4] = is_ps ? g_ps_const_i : g_vs_const_i;
+    memcpy(dst[start_reg], data, (size_t)vec4_count * 16u);
+}
+
+void dw8_d3d9_set_shader_const_b(int is_ps, uint32_t start_reg, const uint32_t *data, uint32_t count) {
+    if (!data || count == 0) return;
+    if (start_reg >= 16u) return;
+    if (start_reg + count > 16u) count = 16u - start_reg;
+    uint32_t *dst = is_ps ? g_ps_const_b : g_vs_const_b;
+    memcpy(&dst[start_reg], data, (size_t)count * 4u);
+}
+
+void dw8_d3d9_get_shader_const_f(int is_ps, uint32_t start_reg, float *out, uint32_t vec4_count) {
+    if (!out || vec4_count == 0) return;
+    uint32_t limit = is_ps ? 224u : 256u;
+    if (start_reg >= limit) return;
+    if (start_reg + vec4_count > limit) vec4_count = limit - start_reg;
+    const float (*src)[4] = is_ps ? g_ps_const_f : g_vs_const_f;
+    memcpy(out, src[start_reg], (size_t)vec4_count * 16u);
+}
+
+void dw8_d3d9_get_shader_const_i(int is_ps, uint32_t start_reg, int32_t *out, uint32_t vec4_count) {
+    if (!out || vec4_count == 0) return;
+    if (start_reg >= 16u) return;
+    if (start_reg + vec4_count > 16u) vec4_count = 16u - start_reg;
+    const int32_t (*src)[4] = is_ps ? g_ps_const_i : g_vs_const_i;
+    memcpy(out, src[start_reg], (size_t)vec4_count * 16u);
+}
+
+void dw8_d3d9_get_shader_const_b(int is_ps, uint32_t start_reg, uint32_t *out, uint32_t count) {
+    if (!out || count == 0) return;
+    if (start_reg >= 16u) return;
+    if (start_reg + count > 16u) count = 16u - start_reg;
+    const uint32_t *src = is_ps ? g_ps_const_b : g_vs_const_b;
+    memcpy(out, &src[start_reg], (size_t)count * 4u);
+}
+
+static uint32_t g_d3d9_max_frames = 0;
+static uint32_t g_d3d9_frames     = 0;
+static uint32_t g_stat_tex        = 0;
+static uint32_t g_stat_vb         = 0;
+static uint32_t g_stat_ib         = 0;
+static uint32_t g_stat_rt         = 0;
+static uint32_t g_stat_vs         = 0;
+static uint32_t g_stat_ps         = 0;
+static uint32_t g_stat_vdecl      = 0;
+static uint32_t g_stat_draws      = 0;
+
+void dw8_d3d9_set_max_frames(uint32_t max_frames) {
+    g_d3d9_max_frames = max_frames;
+}
+
+uint32_t dw8_d3d9_get_frame_count(void) {
+    return g_d3d9_frames;
+}
+
+void dw8_d3d9_print_stats(void) {
+    fprintf(stderr,
+            "[d3d9] Stats: frames=%u draws=%u textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u\n",
+            g_d3d9_frames, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib,
+            g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl);
+    dw8_d3d9_ctab_print_stats();
+}
 
 /* C bridge to runtime/d3d9_bridge/d3dx9_math.cpp */
 extern void *dw8_d3dx9_matrix_multiply(void *out, const void *m1, const void *m2);
@@ -25,7 +114,7 @@ extern void *dw8_d3dx9_plane_from_points(void *out, const void *v1, const void *
  * ============================================================================ */
 #define DEF_OK_N(N) static void d3d_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
 DEF_OK_N(1) DEF_OK_N(2) DEF_OK_N(3) DEF_OK_N(4) DEF_OK_N(5)
-DEF_OK_N(6) DEF_OK_N(7) DEF_OK_N(9)
+DEF_OK_N(6) DEF_OK_N(7)
 #undef DEF_OK_N
 
 static void d3d_unknown_qi(CPU *c) {
@@ -51,7 +140,6 @@ static uint32_t g_vtbl_surface = 0;
 static uint32_t g_vtbl_texture = 0;
 static uint32_t g_vtbl_buffer  = 0;
 static uint32_t g_vtbl_shader  = 0;
-static uint32_t g_vtbl_consttbl = 0;
 static uint32_t g_vtbl_d3d9    = 0;
 static uint32_t g_vtbl_device  = 0;
 
@@ -256,37 +344,66 @@ static uint32_t get_shader_vtbl(void) {
     return g_vtbl_shader;
 }
 
-/* ID3DXConstantTable stub (26 methods) */
-static void ctbl_GetDesc(CPU *c) {
-    uint32_t desc = DW8_ARG(c, 1);
-    if (desc) memset(DW8_PTR(desc), 0, 12); /* Creator=0, Version=0, Constants=0 */
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+/* Device shader constant setters/getters wired to shared register file */
+static void dev_SetVSConstF(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_f(0, reg, (const float *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
-static void ctbl_GetConstantByName(CPU *c) {
-    DW8_RET_STDCALL(c, 3, 0u); /* NULL handle */
+static void dev_GetVSConstF(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_f(0, reg, (float *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
-static uint32_t get_consttbl_vtbl(void) {
-    if (g_vtbl_consttbl) return g_vtbl_consttbl;
-    static const dw8_shim_fn fns[26] = {
-        d3d_unknown_qi, d3d_unknown_addref, d3d_unknown_release,
-        d3d_ok_1, d3d_ok_1,              /* GetBufferPointer(1), GetBufferSize(1) */
-        ctbl_GetDesc,                    /* 5  GetDesc(2) */
-        d3d_ok_4,                        /* 6  GetConstantDesc(4) */
-        d3d_ok_2,                        /* 7  GetSamplerIndex(2) */
-        d3d_ok_3,                        /* 8  GetConstant(3) */
-        ctbl_GetConstantByName,          /* 9  GetConstantByName(3) */
-        d3d_ok_3,                        /* 10 GetConstantElement(3) */
-        d3d_ok_2,                        /* 11 SetDefaults(2) */
-        d3d_ok_5,                        /* 12 SetValue(5) */
-        d3d_ok_4, d3d_ok_5,              /* 13 SetBool(4), 14 SetBoolArray(5) */
-        d3d_ok_4, d3d_ok_5,              /* 15 SetInt(4), 16 SetIntArray(5) */
-        d3d_ok_4, d3d_ok_5,              /* 17 SetFloat(4), 18 SetFloatArray(5) */
-        d3d_ok_4, d3d_ok_5,              /* 19 SetVector(4), 20 SetVectorArray(5) */
-        d3d_ok_4, d3d_ok_5,              /* 21 SetMatrix(4), 22 SetMatrixArray(5) */
-        d3d_ok_5, d3d_ok_4, d3d_ok_5     /* 23..25 */
-    };
-    g_vtbl_consttbl = dw8_com_build_vtable("ID3DXConstantTable", NULL, fns, 26);
-    return g_vtbl_consttbl;
+static void dev_SetVSConstI(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_i(0, reg, (const int32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_GetVSConstI(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_i(0, reg, (int32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_SetVSConstB(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_b(0, reg, (const uint32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_GetVSConstB(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_b(0, reg, (uint32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_SetPSConstF(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_f(1, reg, (const float *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_GetPSConstF(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_f(1, reg, (float *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_SetPSConstI(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_i(1, reg, (const int32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_GetPSConstI(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_i(1, reg, (int32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_SetPSConstB(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_set_shader_const_b(1, reg, (const uint32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
+}
+static void dev_GetPSConstB(CPU *c) {
+    uint32_t reg = DW8_ARG(c, 1), data = DW8_ARG(c, 2), cnt = DW8_ARG(c, 3);
+    if (data) dw8_d3d9_get_shader_const_b(1, reg, (uint32_t *)DW8_PTR(data), cnt);
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
 /* ============================================================================
@@ -297,36 +414,43 @@ static void dev_GetDeviceCaps(CPU *c);
 static void dev_CreateTexture(CPU *c) {
     uint32_t w = DW8_ARG(c, 1), h = DW8_ARG(c, 2), fmt = DW8_ARG(c, 5), out = DW8_ARG(c, 7);
     if (out) wr32(out, alloc_d3d_res(get_texture_vtbl(), 0, w, h, fmt));
+    __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 9, DW8_S_OK);
 }
 static void dev_CreateVolumeTexture(CPU *c) {
     uint32_t out = DW8_ARG(c, 8);
     if (out) wr32(out, alloc_d3d_res(get_texture_vtbl(), 0, 64, 64, 21));
+    __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 10, DW8_S_OK);
 }
 static void dev_CreateCubeTexture(CPU *c) {
     uint32_t out = DW8_ARG(c, 6);
     if (out) wr32(out, alloc_d3d_res(get_texture_vtbl(), 0, 64, 64, 21));
+    __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 8, DW8_S_OK);
 }
 static void dev_CreateVertexBuffer(CPU *c) {
     uint32_t len = DW8_ARG(c, 1), out = DW8_ARG(c, 5);
     if (out) wr32(out, alloc_d3d_res(get_buffer_vtbl(), 0, len, 1, 0));
+    __atomic_fetch_add(&g_stat_vb, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 7, DW8_S_OK);
 }
 static void dev_CreateIndexBuffer(CPU *c) {
     uint32_t len = DW8_ARG(c, 1), out = DW8_ARG(c, 5);
     if (out) wr32(out, alloc_d3d_res(get_buffer_vtbl(), 0, len, 1, 0));
+    __atomic_fetch_add(&g_stat_ib, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 7, DW8_S_OK);
 }
 static void dev_CreateRenderTarget(CPU *c) {
     uint32_t w = DW8_ARG(c, 1), h = DW8_ARG(c, 2), fmt = DW8_ARG(c, 3), out = DW8_ARG(c, 7);
     if (out) wr32(out, alloc_d3d_res(get_surface_vtbl(), 0, w, h, fmt));
+    __atomic_fetch_add(&g_stat_rt, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 9, DW8_S_OK);
 }
 static void dev_CreateDepthStencilSurface(CPU *c) {
     uint32_t w = DW8_ARG(c, 1), h = DW8_ARG(c, 2), fmt = DW8_ARG(c, 3), out = DW8_ARG(c, 7);
     if (out) wr32(out, alloc_d3d_res(get_surface_vtbl(), 0, w, h, fmt));
+    __atomic_fetch_add(&g_stat_rt, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 9, DW8_S_OK);
 }
 static void dev_CreateOffscreenPlainSurface(CPU *c) {
@@ -357,16 +481,25 @@ static void dev_CreateStateBlock(CPU *c) {
 static void dev_CreateVertexDeclaration(CPU *c) {
     uint32_t out = DW8_ARG(c, 2);
     if (out) wr32(out, alloc_d3d_res(get_shader_vtbl(), 0, 0, 0, 0));
+    __atomic_fetch_add(&g_stat_vdecl, 1u, __ATOMIC_RELAXED);
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_CreateVertexShader(CPU *c) {
     uint32_t out = DW8_ARG(c, 2);
     if (out) wr32(out, alloc_d3d_res(get_shader_vtbl(), 0, 0, 0, 0));
+    uint32_t n = __atomic_add_fetch(&g_stat_vs, 1u, __ATOMIC_RELAXED);
+    if (n <= 5 || (n % 50) == 0) {
+        fprintf(stderr, "[d3d9] CreateVertexShader #%u (func=0x%08X)\n", n, DW8_ARG(c, 1));
+    }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_CreatePixelShader(CPU *c) {
     uint32_t out = DW8_ARG(c, 2);
     if (out) wr32(out, alloc_d3d_res(get_shader_vtbl(), 0, 0, 0, 0));
+    uint32_t n = __atomic_add_fetch(&g_stat_ps, 1u, __ATOMIC_RELAXED);
+    if (n <= 5 || (n % 50) == 0) {
+        fprintf(stderr, "[d3d9] CreatePixelShader #%u (func=0x%08X)\n", n, DW8_ARG(c, 1));
+    }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_CreateQuery(CPU *c) {
@@ -374,14 +507,24 @@ static void dev_CreateQuery(CPU *c) {
     if (out) wr32(out, alloc_d3d_res(get_shader_vtbl(), 0, 0, 0, 0));
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
+static void dev_DrawPrimitive(CPU *c)          { __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED); DW8_RET_STDCALL(c, 4, DW8_S_OK); }
+static void dev_DrawIndexedPrimitive(CPU *c)   { __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED); DW8_RET_STDCALL(c, 7, DW8_S_OK); }
+static void dev_DrawPrimitiveUP(CPU *c)        { __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED); DW8_RET_STDCALL(c, 5, DW8_S_OK); }
+static void dev_DrawIndexedPrimitiveUP(CPU *c) { __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED); DW8_RET_STDCALL(c, 9, DW8_S_OK); }
 static void dev_GetAvailableTextureMem(CPU *c) {
     DW8_RET_STDCALL(c, 1, 512u * 1024u * 1024u);
 }
 static void dev_Present(CPU *c) {
-    static uint32_t s_frame = 0;
-    s_frame++;
-    if (s_frame <= 5 || (s_frame % 60) == 0) {
-        fprintf(stderr, "[d3d9] IDirect3DDevice9::Present() frame #%u\n", s_frame);
+    uint32_t frame = __atomic_add_fetch(&g_d3d9_frames, 1u, __ATOMIC_RELAXED);
+    if (frame <= 10 || (frame % 60) == 0 || (g_d3d9_max_frames && frame >= g_d3d9_max_frames)) {
+        fprintf(stderr, "[d3d9] IDirect3DDevice9::Present() frame #%u (draws=%u tex=%u vb=%u ib=%u vs=%u ps=%u)\n",
+                frame, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib, g_stat_vs, g_stat_ps);
+    }
+    if (g_d3d9_max_frames > 0 && frame >= g_d3d9_max_frames) {
+        dw8_d3d9_print_stats();
+        fprintf(stderr, "[host] Reached --max-frames %u cleanly; exiting with code 0.\n", g_d3d9_max_frames);
+        fflush(stderr);
+        exit(0);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -470,10 +613,10 @@ static uint32_t get_device_vtbl(void) {
         d3d_ok_1,                       /* 78  GetSoftwareVertexProcessing(1) */
         d3d_ok_2,                       /* 79  SetNPatchMode(2) */
         d3d_ok_1,                       /* 80  GetNPatchMode(1) */
-        d3d_ok_4,                       /* 81  DrawPrimitive(4) */
-        d3d_ok_7,                       /* 82  DrawIndexedPrimitive(7) */
-        d3d_ok_5,                       /* 83  DrawPrimitiveUP(5) */
-        d3d_ok_9,                       /* 84  DrawIndexedPrimitiveUP(9) */
+        dev_DrawPrimitive,              /* 81  DrawPrimitive(4) */
+        dev_DrawIndexedPrimitive,       /* 82  DrawIndexedPrimitive(7) */
+        dev_DrawPrimitiveUP,            /* 83  DrawPrimitiveUP(5) */
+        dev_DrawIndexedPrimitiveUP,     /* 84  DrawIndexedPrimitiveUP(9) */
         d3d_ok_7,                       /* 85  ProcessVertices(7) */
         dev_CreateVertexDeclaration,    /* 86  CreateVertexDeclaration(3) */
         d3d_ok_2,                       /* 87  SetVertexDeclaration(2) */
@@ -483,12 +626,12 @@ static uint32_t get_device_vtbl(void) {
         dev_CreateVertexShader,         /* 91  CreateVertexShader(3) */
         d3d_ok_2,                       /* 92  SetVertexShader(2) */
         d3d_ok_2,                       /* 93  GetVertexShader(2) */
-        d3d_ok_4,                       /* 94  SetVertexShaderConstantF(4) */
-        d3d_ok_4,                       /* 95  GetVertexShaderConstantF(4) */
-        d3d_ok_4,                       /* 96  SetVertexShaderConstantI(4) */
-        d3d_ok_4,                       /* 97  GetVertexShaderConstantI(4) */
-        d3d_ok_4,                       /* 98  SetVertexShaderConstantB(4) */
-        d3d_ok_4,                       /* 99  GetVertexShaderConstantB(4) */
+        dev_SetVSConstF,                /* 94  SetVertexShaderConstantF(4) */
+        dev_GetVSConstF,                /* 95  GetVertexShaderConstantF(4) */
+        dev_SetVSConstI,                /* 96  SetVertexShaderConstantI(4) */
+        dev_GetVSConstI,                /* 97  GetVertexShaderConstantI(4) */
+        dev_SetVSConstB,                /* 98  SetVertexShaderConstantB(4) */
+        dev_GetVSConstB,                /* 99  GetVertexShaderConstantB(4) */
         d3d_ok_5,                       /* 100 SetStreamSource(5) */
         d3d_ok_5,                       /* 101 GetStreamSource(5) */
         d3d_ok_3,                       /* 102 SetStreamSourceFreq(3) */
@@ -498,12 +641,12 @@ static uint32_t get_device_vtbl(void) {
         dev_CreatePixelShader,          /* 106 CreatePixelShader(3) */
         d3d_ok_2,                       /* 107 SetPixelShader(2) */
         d3d_ok_2,                       /* 108 GetPixelShader(2) */
-        d3d_ok_4,                       /* 109 SetPixelShaderConstantF(4) */
-        d3d_ok_4,                       /* 110 GetPixelShaderConstantF(4) */
-        d3d_ok_4,                       /* 111 SetPixelShaderConstantI(4) */
-        d3d_ok_4,                       /* 112 GetPixelShaderConstantI(4) */
-        d3d_ok_4,                       /* 113 SetPixelShaderConstantB(4) */
-        d3d_ok_4,                       /* 114 GetPixelShaderConstantB(4) */
+        dev_SetPSConstF,                /* 109 SetPixelShaderConstantF(4) */
+        dev_GetPSConstF,                /* 110 GetPixelShaderConstantF(4) */
+        dev_SetPSConstI,                /* 111 SetPixelShaderConstantI(4) */
+        dev_GetPSConstI,                /* 112 GetPixelShaderConstantI(4) */
+        dev_SetPSConstB,                /* 113 SetPixelShaderConstantB(4) */
+        dev_GetPSConstB,                /* 114 GetPixelShaderConstantB(4) */
         d3d_ok_4,                       /* 115 DrawRectPatch(4) */
         d3d_ok_4,                       /* 116 DrawTriPatch(4) */
         d3d_ok_2,                       /* 117 DeletePatch(2) */
@@ -733,10 +876,12 @@ static void shim_D3DXPlaneFromPoints(CPU *c) {
 }
 
 static void shim_D3DXGetShaderConstantTable(CPU *c) {
-    uint32_t ppct = DW8_ARG(c, 1);
-    uint32_t ct = alloc_d3d_res(get_consttbl_vtbl(), 0, 0, 0, 0);
+    uint32_t pfunc = DW8_ARG(c, 0);
+    uint32_t ppct  = DW8_ARG(c, 1);
+    uint32_t hr = DW8_S_OK;
+    uint32_t ct = dw8_d3d9_ctab_create(pfunc, &hr);
     if (ppct) wr32(ppct, ct);
-    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+    DW8_RET_STDCALL(c, 2, hr);
 }
 
 void dw8_register_d3d9_shims(void) {

@@ -658,6 +658,8 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
 
     int fd = open(host_path, flags, 0644);
     if (fd < 0) {
+        fprintf(stderr, "[file] CreateFile(\"%s\" -> \"%s\") FAILED (%s)\n",
+                win_path, host_path, strerror(errno));
         dw8_set_last_error(c, (errno == ENOENT) ? DW8_ERROR_FILE_NOT_FOUND : DW8_ERROR_ACCESS_DENIED);
         return 0xFFFFFFFFu; /* INVALID_HANDLE_VALUE */
     }
@@ -671,6 +673,7 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
     }
     obj->u.file.fd = fd;
     obj->u.file.is_std = 0;
+    fprintf(stderr, "[file] CreateFile(\"%s\" -> \"%s\") -> 0x%X\n", win_path, host_path, h);
     dw8_set_last_error(c, DW8_ERROR_SUCCESS);
     return h;
 }
@@ -1598,19 +1601,43 @@ static void k32_CreateFileW(CPU *c) {
     DW8_RET_STDCALL(c, 7, h);
 }
 
+static void signal_overlapped_event(uint32_t ovl_va) {
+    uint32_t hev = rd32(ovl_va + 16u);
+    if (hev) {
+        kobj_t *ev = htbl_get(hev);
+        if (ev && ev->kind == HOBJ_EVENT) {
+            pthread_mutex_lock(&ev->u.event.mtx);
+            ev->u.event.signaled = 1;
+            pthread_cond_broadcast(&ev->u.event.cv);
+            pthread_mutex_unlock(&ev->u.event.mtx);
+        }
+    }
+}
+
 static void k32_ReadFile(CPU *c) {
     uint32_t h        = DW8_ARG(c, 0);
     uint32_t buf_va   = DW8_ARG(c, 1);
     uint32_t nbytes   = DW8_ARG(c, 2);
     uint32_t read_va  = DW8_ARG(c, 3);
-    /* uint32_t ovl_va = DW8_ARG(c, 4); */
+    uint32_t ovl_va   = DW8_ARG(c, 4);
     kobj_t *obj = htbl_get(h);
     if (!obj || obj->kind != HOBJ_FILE) {
         dw8_set_last_error(c, DW8_ERROR_INVALID_HANDLE);
         DW8_RET_STDCALL(c, 5, 0);
         return;
     }
-    ssize_t r = read(obj->u.file.fd, DW8_PTR(buf_va), (size_t)nbytes);
+    ssize_t r;
+    if (ovl_va) {
+        uint64_t off = ((uint64_t)rd32(ovl_va + 12u) << 32) | (uint64_t)rd32(ovl_va + 8u);
+        r = pread(obj->u.file.fd, DW8_PTR(buf_va), (size_t)nbytes, (off_t)off);
+        if (r >= 0) {
+            wr32(ovl_va + 0u, 0u);
+            wr32(ovl_va + 4u, (uint32_t)r);
+            signal_overlapped_event(ovl_va);
+        }
+    } else {
+        r = read(obj->u.file.fd, DW8_PTR(buf_va), (size_t)nbytes);
+    }
     if (r < 0) {
         if (read_va) wr32(read_va, 0);
         dw8_set_last_error(c, DW8_ERROR_ACCESS_DENIED);
@@ -1618,6 +1645,7 @@ static void k32_ReadFile(CPU *c) {
         return;
     }
     if (read_va) wr32(read_va, (uint32_t)r);
+    dw8_set_last_error(c, DW8_ERROR_SUCCESS);
     DW8_RET_STDCALL(c, 5, 1);
 }
 
@@ -1626,25 +1654,39 @@ static void k32_WriteFile(CPU *c) {
     uint32_t buf_va   = DW8_ARG(c, 1);
     uint32_t nbytes   = DW8_ARG(c, 2);
     uint32_t writ_va  = DW8_ARG(c, 3);
+    uint32_t ovl_va   = DW8_ARG(c, 4);
     int fd = -1;
+    int is_disk = 0;
     if (h == g_std_handles[1]) fd = STDOUT_FILENO;
     else if (h == g_std_handles[2]) fd = STDERR_FILENO;
     else {
         kobj_t *obj = htbl_get(h);
-        if (obj && obj->kind == HOBJ_FILE) fd = obj->u.file.fd;
+        if (obj && obj->kind == HOBJ_FILE) { fd = obj->u.file.fd; is_disk = 1; }
     }
     if (fd < 0) {
         dw8_set_last_error(c, DW8_ERROR_INVALID_HANDLE);
         DW8_RET_STDCALL(c, 5, 0);
         return;
     }
-    ssize_t w = write(fd, DW8_PTR(buf_va), (size_t)nbytes);
+    ssize_t w;
+    if (ovl_va && is_disk) {
+        uint64_t off = ((uint64_t)rd32(ovl_va + 12u) << 32) | (uint64_t)rd32(ovl_va + 8u);
+        w = pwrite(fd, DW8_PTR(buf_va), (size_t)nbytes, (off_t)off);
+        if (w >= 0) {
+            wr32(ovl_va + 0u, 0u);
+            wr32(ovl_va + 4u, (uint32_t)w);
+            signal_overlapped_event(ovl_va);
+        }
+    } else {
+        w = write(fd, DW8_PTR(buf_va), (size_t)nbytes);
+    }
     if (w < 0) {
         if (writ_va) wr32(writ_va, 0);
         DW8_RET_STDCALL(c, 5, 0);
         return;
     }
     if (writ_va) wr32(writ_va, (uint32_t)w);
+    dw8_set_last_error(c, DW8_ERROR_SUCCESS);
     DW8_RET_STDCALL(c, 5, 1);
 }
 

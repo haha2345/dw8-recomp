@@ -60,6 +60,41 @@ void dw8_dispatch_set_trace(int enabled) {
     g_trace_imports = enabled;
 }
 
+/* ---- Native CRT overrides for MSVC asm memcpy/memmove/memset (which use inline .text jump tables) ---- */
+static void crt_native_memmove(CPU *c) {
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t src = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0 && dst && src) {
+        memmove(DW8_PTR(dst), DW8_PTR(src), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+static void crt_native_memset(CPU *c) {
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t val = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0 && dst) {
+        memset(DW8_PTR(dst), (int)(val & 0xFFu), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+static void override_lifted_fn(uint32_t va, dw8_lifted_fn fn) {
+    if (!g_fn_table || !va || !fn) return;
+    uint32_t idx = hash_va(va) & g_fn_mask;
+    while (g_fn_table[idx].va != 0) {
+        if (g_fn_table[idx].va == va) {
+            g_fn_table[idx].fn = fn;
+            return;
+        }
+        idx = (idx + 1u) & g_fn_mask;
+    }
+}
+
 int dw8_dispatch_init(void) {
     const char *env = getenv("DW8_TRACE");
     if (env && env[0] == '1') {
@@ -95,6 +130,14 @@ int dw8_dispatch_init(void) {
         }
         g_fn_table[idx].va = va;
         g_fn_table[idx].fn = fn;
+    }
+
+    /* Replace MSVC 2010 hand-written asm memcpy/memmove/memset (which embed
+       inline .text jump tables) with native C implementations when running Launch.exe */
+    if (count > 16u) {
+        override_lifted_fn(0x005B1DD0u, crt_native_memmove); /* memcpy */
+        override_lifted_fn(0x005B3A90u, crt_native_memmove); /* memmove */
+        override_lifted_fn(0x005B3910u, crt_native_memset);  /* memset */
     }
     return 0;
 }

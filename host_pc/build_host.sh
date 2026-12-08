@@ -20,6 +20,7 @@ C_SOURCES=(
     "runtime/win32/misc_win32_shim.c"
     "runtime/win32/steam_api_shim.c"
     "runtime/vcomp/vcomp_shim.c"
+    "runtime/d3d9_bridge/d3d9_ctab.c"
     "runtime/d3d9_bridge/d3d9_shim.c"
     "runtime/audio/xaudio2_shim.c"
     "runtime/video/dshow_shim.c"
@@ -58,7 +59,7 @@ ${CC} ${CFLAGS} "${REPO_ROOT}/host_pc/smoke_test.c" \
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
 if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
-    ${CC} ${CFLAGS} "${REPO_ROOT}/host_pc/main.c" \
+    ${CC} ${CFLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime.a" \
         -o "${BUILD_DIR}/dw8_host" -lstdc++ -lpthread -lm

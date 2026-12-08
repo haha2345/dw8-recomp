@@ -47,6 +47,30 @@ static wnd_obj_t *find_hwnd(uint32_t hwnd) {
     return NULL;
 }
 
+/*
+ * Helper for RegisterClassExW / GetClassInfoExW / CreateWindowExW:
+ * Launch.exe's TC build passes narrow ASCII/CP932 strings (e.g. "SM7EX_WIN_TC")
+ * directly to *W window APIs! Detect whether the string is valid UTF-16LE
+ * (high byte 0 for ASCII prefix) vs narrow ANSI bytes, so both match reliably
+ * and logs print cleanly.
+ */
+static void read_win_wstr_smart(uint32_t va, char *dst, size_t cap) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (va < 0x10000u) return;
+    uint8_t b0 = rd8(va);
+    uint8_t b1 = rd8(va + 1u);
+    uint8_t b2 = rd8(va + 2u);
+    uint8_t b3 = rd8(va + 3u);
+    /* If bytes 0..3 are all printable ASCII (e.g. "SM7E"), it's a narrow string cast to LPCWSTR */
+    if (b0 >= 0x20 && b0 < 0x7F && b1 >= 0x20 && b1 < 0x7F &&
+        (b2 == 0 || (b2 >= 0x20 && b2 < 0x7F)) && (b3 == 0 || b3 >= 0x20)) {
+        dw8_read_cstr(va, dst, cap);
+        return;
+    }
+    dw8_read_wstr_utf8(va, dst, cap);
+}
+
 static void u32_RegisterClassExW(CPU *c) {
     uint32_t wcx = DW8_ARG(c, 0);
     if (!wcx) { DW8_RET_STDCALL(c, 1, 0); return; }
@@ -54,7 +78,7 @@ static void u32_RegisterClassExW(CPU *c) {
     uint32_t wndproc  = rd32(wcx + 8);
     uint32_t cname_va = rd32(wcx + 40);
     char cname[128] = "DW8WindowClass";
-    if (cname_va >= 0x10000u) dw8_read_wstr_utf8(cname_va, cname, sizeof(cname));
+    if (cname_va >= 0x10000u) read_win_wstr_smart(cname_va, cname, sizeof(cname));
 
     for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {
         if (!g_classes[i].used) {
@@ -76,7 +100,7 @@ static void u32_GetClassInfoExW(CPU *c) {
     uint32_t cname_va = DW8_ARG(c, 1);
     uint32_t wcx_va   = DW8_ARG(c, 2);
     char cname[128] = "";
-    if (cname_va >= 0x10000u) dw8_read_wstr_utf8(cname_va, cname, sizeof(cname));
+    if (cname_va >= 0x10000u) read_win_wstr_smart(cname_va, cname, sizeof(cname));
     for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {
         if (g_classes[i].used && strcmp(g_classes[i].class_name, cname) == 0) {
             if (wcx_va) {
@@ -105,9 +129,14 @@ static void u32_CreateWindowExW(CPU *c) {
     int32_t  h        = (int32_t)DW8_ARG(c, 7);
     uint32_t menu     = DW8_ARG(c, 9);
 
+    if (x == (int32_t)0x80000000u) x = 0;
+    if (y == (int32_t)0x80000000u) y = 0;
+    if (w == (int32_t)0x80000000u || w <= 0) w = 1280;
+    if (h == (int32_t)0x80000000u || h <= 0) h = 720;
+
     char cname[128] = "", title[256] = "";
-    if (cls_va >= 0x10000u)   dw8_read_wstr_utf8(cls_va, cname, sizeof(cname));
-    if (title_va >= 0x10000u) dw8_read_wstr_utf8(title_va, title, sizeof(title));
+    if (cls_va >= 0x10000u)   read_win_wstr_smart(cls_va, cname, sizeof(cname));
+    if (title_va >= 0x10000u) read_win_wstr_smart(title_va, title, sizeof(title));
 
     uint32_t wndproc = 0;
     for (int i = 0; i < DW8_MAX_WND_CLASSES; ++i) {

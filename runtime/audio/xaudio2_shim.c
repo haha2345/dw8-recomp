@@ -17,6 +17,75 @@ DEF_XA_OK(1) DEF_XA_OK(2) DEF_XA_OK(3) DEF_XA_OK(4) DEF_XA_OK(5) DEF_XA_OK(6)
 
 static uint32_t g_vtbl_xaudio2 = 0;
 static uint32_t g_vtbl_voice   = 0;
+static uint32_t g_vtbl_xapo    = 0;
+
+/* --- IXAPO / IXAPOParameters (AudioVolumeMeter / AudioReverb) --- */
+static void xapo_QueryInterface(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0), ppv = DW8_ARG(c, 2);
+    if (ppv) wr32(ppv, self);
+    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+}
+static void xapo_AddRef(CPU *c)  { DW8_RET_STDCALL(c, 1, 2u); }
+static void xapo_Release(CPU *c) { DW8_RET_STDCALL(c, 1, 1u); }
+
+static void xapo_GetRegistrationProperties(CPU *c) {
+    uint32_t pp = DW8_ARG(c, 1);
+    if (pp) {
+        uint32_t props = dw8_heap_alloc(1060u, 1);
+        wr32(props + 1044u, 1u); /* MinInputBufferCount */
+        wr32(props + 1048u, 1u); /* MaxInputBufferCount */
+        wr32(props + 1052u, 1u); /* MinOutputBufferCount */
+        wr32(props + 1056u, 1u); /* MaxOutputBufferCount */
+        wr32(pp, props);
+    }
+    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+}
+
+static void xapo_CalcFrames(CPU *c) {
+    DW8_RET_STDCALL(c, 2, DW8_ARG(c, 1));
+}
+
+static uint32_t get_xapo_vtbl(void) {
+    if (g_vtbl_xapo) return g_vtbl_xapo;
+    static const char *const names[13] = {
+        "QueryInterface", "AddRef", "Release",
+        "GetRegistrationProperties", "IsInputFormatSupported", "IsOutputFormatSupported",
+        "Initialize", "Reset", "LockForProcess", "UnlockForProcess",
+        "Process", "CalcInputFrames", "CalcOutputFrames"
+    };
+    static const dw8_shim_fn fns[13] = {
+        xapo_QueryInterface,            /* 0  (3) */
+        xapo_AddRef,                    /* 1  (1) */
+        xapo_Release,                   /* 2  (1) */
+        xapo_GetRegistrationProperties, /* 3  (2) */
+        xa_ok_4,                        /* 4  IsInputFormatSupported(4) */
+        xa_ok_4,                        /* 5  IsOutputFormatSupported(4) */
+        xa_ok_3,                        /* 6  Initialize(3) */
+        xa_ok_1,                        /* 7  Reset(1) */
+        xa_ok_5,                        /* 8  LockForProcess(5) */
+        xa_ok_1,                        /* 9  UnlockForProcess(1) */
+        xa_ok_6,                        /* 10 Process(6) */
+        xapo_CalcFrames,                /* 11 CalcInputFrames(2) */
+        xapo_CalcFrames,                /* 12 CalcOutputFrames(2) */
+    };
+    g_vtbl_xapo = dw8_com_build_vtable("IXAPO", names, fns, 13);
+    return g_vtbl_xapo;
+}
+
+uint32_t dw8_xaudio2_create_xapo(const char *kind, const dw8_guid_t *riid) {
+    (void)riid;
+    uint32_t obj = dw8_com_alloc(16u);
+    wr32(obj, get_xapo_vtbl());
+    fprintf(stderr, "[xaudio2] Created synthetic XAPO (%s) 0x%08X\n",
+            kind ? kind : "unknown", obj);
+    return obj;
+}
+
+static void voice_GetEffectState(CPU *c) {
+    uint32_t pen = DW8_ARG(c, 2);
+    if (pen) wr32(pen, 1u);
+    DW8_RET_STDCALL_VOID(c, 3);
+}
 
 /* --- IXAudio2Voice / IXAudio2SourceVoice (does NOT inherit IUnknown!) --- */
 static void voice_GetVoiceDetails(CPU *c) {
@@ -55,7 +124,7 @@ static uint32_t get_voice_vtbl(void) {
         xa_ok_2,                 /* 2  SetEffectChain(2) */
         xa_ok_3,                 /* 3  EnableEffect(3) */
         xa_ok_3,                 /* 4  DisableEffect(3) */
-        xa_ok_3,                 /* 5  GetEffectState(3) */
+        voice_GetEffectState,    /* 5  GetEffectState(3) */
         xa_ok_5,                 /* 6  SetEffectParameters(5) */
         xa_ok_4,                 /* 7  GetEffectParameters(4) */
         xa_ok_3,                 /* 8  SetFilterParameters(3) */

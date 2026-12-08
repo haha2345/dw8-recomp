@@ -79,8 +79,14 @@ uint64_t dw8_monotonic_ms(void);
 
 /* COM factories provided by audio & video subsystems */
 uint32_t dw8_xaudio2_create_instance(const dw8_guid_t *riid);
+uint32_t dw8_xaudio2_create_xapo(const char *kind, const dw8_guid_t *riid);
 uint32_t dw8_dshow_create_filter_graph(const dw8_guid_t *riid);
 uint32_t dw8_dshow_create_wmasf_reader(const dw8_guid_t *riid);
+
+/* D3D9 bring-up controls & stats */
+void     dw8_d3d9_set_max_frames(uint32_t max_frames);
+uint32_t dw8_d3d9_get_frame_count(void);
+void     dw8_d3d9_print_stats(void);
 
 #ifdef __cplusplus
 }
