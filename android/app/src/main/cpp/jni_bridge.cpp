@@ -24,6 +24,12 @@
 #include "mem.h"
 #include "pe_loader.h"
 #include "win32_common.h"
+#ifdef DW8_ENABLE_FAUDIO
+#include "faudio_backend.h"
+#endif
+#ifdef DW8_ENABLE_SDL2
+#include "sdl_input_backend.h"
+#endif
 #endif
 
 #define DW8_JNI_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DW8JNI", __VA_ARGS__)
@@ -279,7 +285,16 @@ Java_com_dw8recomp_MainActivity_nativeApplyConfig(
     return ofs.good() ? JNI_TRUE : JNI_FALSE;
 }
 
-// 4. Attach/detach ANativeWindow from SurfaceView for Vulkan WSI presentation (Phase 4).
+// Exported C accessor consumed by libdxvk_d3d9.so's Android WSI bridge
+// (dlsym(RTLD_DEFAULT, "dw8_android_get_native_window")) so VkSurfaceKHR is
+// created directly on MainActivity's SurfaceView ANativeWindow using Turnip.
+__attribute__((visibility("default")))
+ANativeWindow *dw8_android_get_native_window(void) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    return g_native_window;
+}
+
+// 4. Attach/detach ANativeWindow from SurfaceView for Vulkan WSI presentation.
 JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeSetSurface(
     JNIEnv *env,
@@ -319,8 +334,11 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
     }
 
     g_game_thread = std::thread([game_dir, jMaxFrames]() {
-        DW8_JNI_LOGI("Game thread started (dir=%s, maxFrames=%d, vkHandle=%p)",
-                     game_dir.c_str(), jMaxFrames, dw8::android::GetActiveVulkanHandle());
+        DW8_JNI_LOGI("Game thread started (dir=%s, maxFrames=%d, vkHandle=%p, vkGetProc=%p, turnip=%d)",
+                     game_dir.c_str(), jMaxFrames,
+                     dw8::android::GetActiveVulkanHandle(),
+                     dw8::android::GetActiveVkGetInstanceProcAddr(),
+                     dw8_android_is_using_turnip());
         SetStatus("Running: initializing 4 GiB guest window...");
 
 #ifdef DW8_LINK_RUNTIME
@@ -366,6 +384,12 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         dispatch(&cpu, pe_info.entry_point_va);
 
         dw8_d3d9_print_stats();
+#ifdef DW8_ENABLE_FAUDIO
+        dw8_faudio_shutdown();
+#endif
+#ifdef DW8_ENABLE_SDL2
+        dw8_sdl_shutdown();
+#endif
         dw8_dispatch_shutdown();
         dw8_mem_shutdown();
         SetStatus("Stopped cleanly");

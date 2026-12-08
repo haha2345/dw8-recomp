@@ -99,6 +99,10 @@ static uint32_t g_stat_vs         = 0;
 static uint32_t g_stat_ps         = 0;
 static uint32_t g_stat_vdecl      = 0;
 static uint32_t g_stat_draws      = 0;
+static uint32_t g_draws_this_frame = 0;
+static uint32_t g_last_frame_draws = 0;
+static uint32_t g_peak_frame_draws = 0;
+static uint32_t g_peak_frame_num   = 0;
 
 void dw8_d3d9_set_max_frames(uint32_t max_frames) {
     g_d3d9_max_frames = max_frames;
@@ -117,12 +121,23 @@ void dw8_d3d9_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
 #endif
 }
 
+void dw8_d3d9_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
+#ifdef DW8_ENABLE_DXVK_NATIVE
+    dw8_dxvk_add_dump_frame(frame_num, ppm_path);
+#else
+    (void)frame_num;
+    (void)ppm_path;
+#endif
+}
+
 void dw8_d3d9_print_stats(void) {
     fprintf(stderr,
-            "[d3d9] Stats: frames=%u draws=%u textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u\n",
-            g_d3d9_frames, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib,
-            g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl);
+            "[d3d9] Stats: frames=%u draws=%u (last_frame=%u peak=%u@f%u) textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u\n",
+            g_d3d9_frames, g_stat_draws, g_last_frame_draws, g_peak_frame_draws, g_peak_frame_num,
+            g_stat_tex, g_stat_vb, g_stat_ib, g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl);
     dw8_d3d9_ctab_print_stats();
+    dw8_xaudio2_print_stats();
+    dw8_vcomp_print_stats();
 }
 
 /* C bridge to runtime/d3d9_bridge/d3dx9_math.cpp */
@@ -1527,6 +1542,7 @@ static void dev_CreateQuery(CPU *c) {
 
 static void dev_DrawPrimitive(CPU *c) {
     __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_is_active()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_draw_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3)));
@@ -1537,6 +1553,7 @@ static void dev_DrawPrimitive(CPU *c) {
 }
 static void dev_DrawIndexedPrimitive(CPU *c) {
     __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_is_active()) {
         DW8_RET_STDCALL(c, 7, dw8_dxvk_dev_draw_indexed_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), (int32_t)DW8_ARG(c, 2),
@@ -1548,6 +1565,7 @@ static void dev_DrawIndexedPrimitive(CPU *c) {
 }
 static void dev_DrawPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_is_active()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_draw_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
@@ -1558,6 +1576,7 @@ static void dev_DrawPrimitiveUP(CPU *c) {
 }
 static void dev_DrawIndexedPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_is_active()) {
         DW8_RET_STDCALL(c, 9, dw8_dxvk_dev_draw_indexed_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3),
@@ -1570,6 +1589,13 @@ static void dev_DrawIndexedPrimitiveUP(CPU *c) {
 
 static void dev_Present(CPU *c) {
     uint32_t frame = __atomic_add_fetch(&g_d3d9_frames, 1u, __ATOMIC_RELAXED);
+    uint32_t fdraws = __atomic_exchange_n(&g_draws_this_frame, 0u, __ATOMIC_RELAXED);
+    g_last_frame_draws = fdraws;
+    if (fdraws > g_peak_frame_draws) {
+        g_peak_frame_draws = fdraws;
+        g_peak_frame_num   = frame;
+    }
+    dw8_input_script_tick(frame);
     uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_is_active()) {
@@ -1577,8 +1603,8 @@ static void dev_Present(CPU *c) {
     }
 #endif
     if (frame <= 10 || (frame % 60) == 0 || (g_d3d9_max_frames && frame >= g_d3d9_max_frames)) {
-        fprintf(stderr, "[d3d9] IDirect3DDevice9::Present() frame #%u (draws=%u tex=%u vb=%u ib=%u vs=%u ps=%u)\n",
-                frame, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib, g_stat_vs, g_stat_ps);
+        fprintf(stderr, "[d3d9] IDirect3DDevice9::Present() frame #%u (fdraws=%u total_draws=%u tex=%u vb=%u ib=%u vs=%u ps=%u)\n",
+                frame, fdraws, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib, g_stat_vs, g_stat_ps);
     }
     if (g_d3d9_max_frames > 0 && frame >= g_d3d9_max_frames) {
         dw8_d3d9_print_stats();

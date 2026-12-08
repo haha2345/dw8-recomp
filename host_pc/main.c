@@ -55,6 +55,15 @@ static void dw8_crash_handler(int sig, siginfo_t *info, void *ucontext) {
     _exit(128 + sig);
 }
 
+static void dw8_usr1_handler(int sig) {
+    (void)sig;
+    const char *hdr = "\n[DIAG] SIGUSR1 native backtrace:\n";
+    (void)write(STDERR_FILENO, hdr, strlen(hdr));
+    void *bt[32];
+    int n = backtrace(bt, 32);
+    if (n > 0) backtrace_symbols_fd(bt, n, STDERR_FILENO);
+}
+
 static void dw8_install_crash_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -65,14 +74,22 @@ static void dw8_install_crash_handler(void) {
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+
+    struct sigaction su;
+    memset(&su, 0, sizeof(su));
+    su.sa_handler = dw8_usr1_handler;
+    sigemptyset(&su.sa_mask);
+    sigaction(SIGUSR1, &su, NULL);
 }
 
 int main(int argc, char **argv) {
     const char *game_dir = NULL;
     int trace = 0;
     uint32_t max_frames = 0;
-    uint32_t dump_frame = 0;
-    const char *dump_path = NULL;
+    struct { uint32_t frame; const char *path; } dumps[32];
+    int num_dumps = 0;
+    const char *input_scripts[16];
+    int num_scripts = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
@@ -82,15 +99,24 @@ int main(int argc, char **argv) {
         } else if (strncmp(argv[i], "--max-frames=", 13) == 0) {
             max_frames = (uint32_t)strtoul(argv[i] + 13, NULL, 10);
         } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 2 < argc) {
-            dump_frame = (uint32_t)strtoul(argv[++i], NULL, 10);
-            dump_path  = argv[++i];
+            uint32_t df = (uint32_t)strtoul(argv[++i], NULL, 10);
+            const char *dp = argv[++i];
+            if (df > 0 && dp && num_dumps < 32) {
+                dumps[num_dumps].frame = df;
+                dumps[num_dumps].path  = dp;
+                num_dumps++;
+            }
+        } else if (strcmp(argv[i], "--input-script") == 0 && i + 1 < argc) {
+            if (num_scripts < 16) input_scripts[num_scripts++] = argv[++i];
+        } else if (strncmp(argv[i], "--input-script=", 15) == 0) {
+            if (num_scripts < 16) input_scripts[num_scripts++] = argv[i] + 15;
         } else if (!game_dir) {
             game_dir = argv[i];
         }
     }
 
     if (!game_dir) {
-        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] [--dump-frame N out.ppm] <path-to-DW8-dir>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] [--dump-frame N out.ppm ...] [--input-script \"frame:key:dur,...\"] <path-to-DW8-dir>\n", argv[0]);
         return 1;
     }
 
@@ -103,8 +129,11 @@ int main(int argc, char **argv) {
 
     dw8_win32_set_game_dir(game_dir);
     dw8_d3d9_set_max_frames(max_frames);
-    if (dump_frame > 0 && dump_path) {
-        dw8_d3d9_set_dump_frame(dump_frame, dump_path);
+    for (int i = 0; i < num_dumps; ++i) {
+        dw8_d3d9_add_dump_frame(dumps[i].frame, dumps[i].path);
+    }
+    for (int i = 0; i < num_scripts; ++i) {
+        dw8_input_script_parse(input_scripts[i]);
     }
 
     if (dw8_dispatch_init() != 0) {

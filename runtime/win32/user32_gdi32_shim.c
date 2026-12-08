@@ -48,6 +48,29 @@ static int         g_posted_quit = 0;
 static uint32_t    g_posted_quit_code = 0;
 #endif
 
+typedef struct {
+    uint32_t hwnd;
+    uint32_t msg;
+    uint32_t wparam;
+    uint32_t lparam;
+} dw8_win_msg_t;
+
+#define DW8_MSG_QUEUE_CAP 32
+static dw8_win_msg_t g_msg_q[DW8_MSG_QUEUE_CAP];
+static uint32_t      g_msg_head = 0;
+static uint32_t      g_msg_tail = 0;
+static uint32_t      g_msg_cnt  = 0;
+
+static void win_enqueue_msg(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam) {
+    if (g_msg_cnt >= DW8_MSG_QUEUE_CAP) return;
+    g_msg_q[g_msg_tail].hwnd   = hwnd;
+    g_msg_q[g_msg_tail].msg    = msg;
+    g_msg_q[g_msg_tail].wparam = wparam;
+    g_msg_q[g_msg_tail].lparam = lparam;
+    g_msg_tail = (g_msg_tail + 1u) % DW8_MSG_QUEUE_CAP;
+    g_msg_cnt++;
+}
+
 /* ---- Host window / event bridge (runtime/win32/dw8_window_bridge.h) ---- */
 #ifdef DW8_ENABLE_SDL2
 void *dw8_host_get_native_window(uint32_t guest_hwnd) {
@@ -208,16 +231,36 @@ static void u32_DestroyWindow(CPU *c) {
 }
 
 static void u32_ShowWindow(CPU *c) {
+    uint32_t hwnd = DW8_ARG(c, 0);
+    uint32_t cmd  = DW8_ARG(c, 1);
+    wnd_obj_t *w = find_hwnd(hwnd);
+    if (w && cmd != 0u) {
+        /* Deliver WM_ACTIVATE (WA_ACTIVE=1) so DW8 marks its window active and polls DirectInput! */
+        win_enqueue_msg(hwnd, 0x0006u /* WM_ACTIVATE */, 1u /* WA_ACTIVE */, 0u);
+    }
     DW8_RET_STDCALL(c, 2, 1);
 }
 
 static void u32_SetWindowPos(CPU *c) {
-    wnd_obj_t *w = find_hwnd(DW8_ARG(c, 0));
+    uint32_t hwnd  = DW8_ARG(c, 0);
+    uint32_t flags = DW8_ARG(c, 6);
+    wnd_obj_t *w = find_hwnd(hwnd);
     if (w) {
-        w->x = (int32_t)DW8_ARG(c, 2);
-        w->y = (int32_t)DW8_ARG(c, 3);
-        w->w = (int32_t)DW8_ARG(c, 4);
-        w->h = (int32_t)DW8_ARG(c, 5);
+        if (!(flags & 0x0002u)) { /* !SWP_NOMOVE */
+            w->x = (int32_t)DW8_ARG(c, 2);
+            w->y = (int32_t)DW8_ARG(c, 3);
+        }
+        if (!(flags & 0x0001u)) { /* !SWP_NOSIZE */
+            int32_t nw = (int32_t)DW8_ARG(c, 4);
+            int32_t nh = (int32_t)DW8_ARG(c, 5);
+            if (nw > 0 && nh > 0) {
+                w->w = nw;
+                w->h = nh;
+#ifdef DW8_ENABLE_SDL2
+                dw8_sdl_resize_window(hwnd, nw, nh);
+#endif
+            }
+        }
     }
     DW8_RET_STDCALL(c, 7, 1);
 }
@@ -296,12 +339,33 @@ static void u32_SetRect(CPU *c) {
 }
 
 static void u32_PeekMessageA(CPU *c) {
-#ifdef DW8_ENABLE_SDL2
     uint32_t msg_va = DW8_ARG(c, 0);
     uint32_t hwnd   = DW8_ARG(c, 1);
     uint32_t remove = DW8_ARG(c, 4) & 1u; /* PM_REMOVE */
+#ifdef DW8_ENABLE_SDL2
     dw8_host_pump_events();
+#endif
 
+    if (g_msg_cnt > 0) {
+        dw8_win_msg_t m = g_msg_q[g_msg_head];
+        if (remove) {
+            g_msg_head = (g_msg_head + 1u) % DW8_MSG_QUEUE_CAP;
+            g_msg_cnt--;
+        }
+        if (msg_va) {
+            wr32(msg_va + 0u,  m.hwnd);
+            wr32(msg_va + 4u,  m.msg);
+            wr32(msg_va + 8u,  m.wparam);
+            wr32(msg_va + 12u, m.lparam);
+            wr32(msg_va + 16u, (uint32_t)dw8_monotonic_ms());
+            wr32(msg_va + 20u, 0u);
+            wr32(msg_va + 24u, 0u);
+        }
+        DW8_RET_STDCALL(c, 5, 1);
+        return;
+    }
+
+#ifdef DW8_ENABLE_SDL2
     int has_quit = 0;
     uint32_t quit_code = 0u;
     if (dw8_sdl_consume_quit((int)remove)) {
@@ -326,11 +390,43 @@ static void u32_PeekMessageA(CPU *c) {
         DW8_RET_STDCALL(c, 5, 1);
         return;
     }
+#else
+    (void)hwnd;
 #endif
     DW8_RET_STDCALL(c, 5, 0);
 }
 static void u32_TranslateMessage(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
-static void u32_DispatchMessageA(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_DispatchMessageA(CPU *c) {
+    uint32_t msg_va = DW8_ARG(c, 0);
+    uint32_t ret = 0u;
+    if (msg_va) {
+        uint32_t hwnd   = rd32(msg_va + 0u);
+        uint32_t msg    = rd32(msg_va + 4u);
+        uint32_t wparam = rd32(msg_va + 8u);
+        uint32_t lparam = rd32(msg_va + 12u);
+        wnd_obj_t *w = find_hwnd(hwnd);
+        if (w && w->wndproc) {
+            fprintf(stderr, "[user32] DispatchMessageA(hwnd=0x%08X, msg=0x%X, wp=0x%X, lp=0x%X) -> wndproc=0x%08X\n",
+                    hwnd, msg, wparam, lparam, w->wndproc);
+            uint32_t saved_ebx = c->ebx;
+            uint32_t saved_esi = c->esi;
+            uint32_t saved_edi = c->edi;
+            uint32_t saved_ebp = c->ebp;
+            push32(c, lparam);
+            push32(c, wparam);
+            push32(c, msg);
+            push32(c, hwnd);
+            push32(c, 0x0EFFFFFEu);
+            dispatch(c, w->wndproc);
+            ret = c->eax;
+            c->ebx = saved_ebx;
+            c->esi = saved_esi;
+            c->edi = saved_edi;
+            c->ebp = saved_ebp;
+        }
+    }
+    DW8_RET_STDCALL(c, 1, ret);
+}
 static void u32_DefWindowProcA(CPU *c)     { DW8_RET_STDCALL(c, 4, 0); }
 static void u32_PostQuitMessage(CPU *c) {
 #ifdef DW8_ENABLE_SDL2

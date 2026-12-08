@@ -35,12 +35,14 @@ void     dw8_d3d9_recycle_guest_obj(uint32_t guest_va);
 
 /* Public frame dump control (callable from host_pc/main.c or tests). */
 void dw8_d3d9_set_dump_frame(uint32_t frame_num, const char *ppm_path);
+void dw8_d3d9_add_dump_frame(uint32_t frame_num, const char *ppm_path);
 
 #ifdef DW8_ENABLE_DXVK_NATIVE
 
 /* Backend status & frame dump */
 int  dw8_dxvk_is_active(void);
 void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path);
+void dw8_dxvk_add_dump_frame(uint32_t frame_num, const char *ppm_path);
 
 /* Common IUnknown / IDirect3DResource9 */
 uint32_t dw8_dxvk_addref(uint32_t guest_obj);

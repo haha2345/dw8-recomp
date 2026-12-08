@@ -72,8 +72,9 @@ uint32_t dw8_faudio_source_set_freq_ratio(uint32_t guest_voice, float ratio, uin
 void     dw8_faudio_source_get_freq_ratio(uint32_t guest_voice, float *out_ratio);
 uint32_t dw8_faudio_source_set_sample_rate(uint32_t guest_voice, uint32_t new_rate);
 
-/* Global teardown (stops callback dispatcher thread cleanly) */
+/* Global teardown (stops callback dispatcher thread cleanly) & stats */
 void     dw8_faudio_shutdown(void);
+void     dw8_faudio_print_stats(void);
 
 #endif /* DW8_ENABLE_FAUDIO */
 

@@ -604,3 +604,11 @@ uint32_t dw8_xaudio2_create_instance(const dw8_guid_t *riid) {
 #endif
     return obj;
 }
+
+void dw8_xaudio2_print_stats(void) {
+#ifdef DW8_ENABLE_FAUDIO
+    dw8_faudio_print_stats();
+#else
+    fprintf(stderr, "[xaudio2] Stats: headless stub mode (FAudio disabled)\n");
+#endif
+}

@@ -46,6 +46,7 @@ struct AdrenoDriverConfig {
 
 struct AdrenoDriverState {
     void *vulkan_handle = nullptr;
+    void *vk_get_instance_proc_addr = nullptr;
     bool using_turnip = false;
     bool turbo_enabled = false;
     AdrenoPackageMeta meta;
@@ -70,8 +71,18 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
 // Unloads the active Vulkan handle and disables turbo clocks if enabled.
 void UnloadAdrenoVulkanDriver(AdrenoDriverState *state);
 
-// Global accessor for the active Vulkan dlopen handle (for Phase 4 DXVK-Native integration).
+// Global accessor for the active Vulkan dlopen handle and vkGetInstanceProcAddr
+// (consumed by dxvk-native's Android Vulkan loader bridge).
 void *GetActiveVulkanHandle();
+void *GetActiveVkGetInstanceProcAddr();
 const AdrenoDriverState &GetActiveDriverState();
 
 }  // namespace dw8::android
+
+// C-linkage symbols exported from libdw8recomp.so for dynamic lookup via
+// dlsym(RTLD_DEFAULT, ...) from libdxvk_d3d9.so (Turnip/libadrenotools bridge).
+extern "C" {
+void *dw8_android_get_vk_instance_proc_addr(void);
+void *dw8_android_get_vulkan_handle(void);
+int   dw8_android_is_using_turnip(void);
+}

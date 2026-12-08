@@ -1,7 +1,11 @@
 # tools/android/meson_dxvk_arm64.txt
 #
-# Meson cross-compilation file for building dxvk-native (D3D9) targeting
-# Android ARM64 (API 29+) using Android NDK r27c at /opt/android-ndk/current.
+# Meson cross-compilation file for building dxvk-native (D3D9-only) targeting
+# Android ARM64 (API 29+, Retroid Pocket 6 / Snapdragon 8 Gen 2 / Adreno 740)
+# using Android NDK r27c at /opt/android-ndk/current.
+#
+# Usage: invoked by tools/android/build_dxvk_arm64.sh alongside a generated
+# pkg-config overlay pointing pkg_config_libdir to build/android_arm64/sdl2/lib/pkgconfig.
 
 [binaries]
 c = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang'
@@ -11,9 +15,13 @@ strip = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-fPIC']
-cpp_args = ['-fPIC', '-D__ANDROID__']
+c_args = ['-fPIC', '-O2', '-march=armv8.2-a+crypto+fp16', '-D_GNU_SOURCE']
+cpp_args = ['-fPIC', '-O2', '-march=armv8.2-a+crypto+fp16', '-D_GNU_SOURCE']
+c_link_args = ['-llog', '-landroid']
 cpp_link_args = ['-static-libstdc++', '-llog', '-landroid']
+
+[properties]
+needs_exe_wrapper = true
 
 [host_machine]
 system = 'android'

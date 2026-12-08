@@ -31,9 +31,9 @@ extern "C" {
 #define DW8_COM_THUNK_BASE   0x0E100000u
 #define DW8_COM_THUNK_END    0x0E180000u
 #define DW8_COM_ARENA_BASE   0x0E180000u
-#define DW8_COM_ARENA_END    0x0E200000u
+#define DW8_COM_ARENA_END    0x0E800000u
 
-#define DW8_STACK_BASE       0x0F000000u
+#define DW8_STACK_BASE       0x0E800000u
 #define DW8_STACK_END        0x10000000u
 #define DW8_MAIN_STACK_SIZE  (4u * 1024u * 1024u)
 

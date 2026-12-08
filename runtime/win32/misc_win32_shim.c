@@ -32,8 +32,45 @@ typedef struct {
 
 static reg_val_t g_reg_vals[DW8_MAX_REG_VALS];
 static uint32_t  g_next_hkey = 0x00400010u;
+static int       g_reg_defaults_inited = 0;
+
+static void reg_set_default_dword(const char *name, uint32_t val) {
+    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
+        if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, name) == 0) {
+            return; /* already stored */
+        }
+    }
+    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
+        if (!g_reg_vals[i].used) {
+            g_reg_vals[i].used = 1;
+            snprintf(g_reg_vals[i].name, sizeof(g_reg_vals[i].name), "%s", name);
+            g_reg_vals[i].type = 4u; /* REG_DWORD */
+            g_reg_vals[i].size = 4u;
+            memcpy(g_reg_vals[i].data, &val, 4u);
+            return;
+        }
+    }
+}
+
+static void reg_ensure_defaults(void) {
+    if (g_reg_defaults_inited) return;
+    g_reg_defaults_inited = 1;
+    /* Default widescreen 1280x720 config per docs/config_registry_spec.md */
+    reg_set_default_dword("Resolution", 3u); /* 1280x720 (16:9) */
+    reg_set_default_dword("WindowMode", 1u); /* Windowed */
+    reg_set_default_dword("Vsync",      1u); /* 60 FPS */
+    reg_set_default_dword("MovieMode",  0u); /* Movies off for fast bring-up */
+    reg_set_default_dword("Language",   1u); /* Default language */
+    reg_set_default_dword("Filter",     1u);
+    reg_set_default_dword("Setting",    1u); /* Medium preset */
+    reg_set_default_dword("PostEffect", 1u);
+    reg_set_default_dword("BgmVolume",  15u);
+    reg_set_default_dword("SeVolume",   15u);
+    reg_set_default_dword("VoiceVolume",15u);
+}
 
 static void adv_RegOpenKeyExA(CPU *c) {
+    reg_ensure_defaults();
     char subkey[256];
     dw8_read_cstr(DW8_ARG(c, 1), subkey, sizeof(subkey));
     uint32_t phk = DW8_ARG(c, 4);
@@ -44,6 +81,7 @@ static void adv_RegOpenKeyExA(CPU *c) {
 }
 
 static void adv_RegCreateKeyExA(CPU *c) {
+    reg_ensure_defaults();
     char subkey[256];
     dw8_read_cstr(DW8_ARG(c, 1), subkey, sizeof(subkey));
     uint32_t phk  = DW8_ARG(c, 7);
@@ -56,6 +94,7 @@ static void adv_RegCreateKeyExA(CPU *c) {
 }
 
 static void adv_RegQueryValueExA(CPU *c) {
+    reg_ensure_defaults();
     char vname[128];
     dw8_read_cstr(DW8_ARG(c, 1), vname, sizeof(vname));
     uint32_t type_va = DW8_ARG(c, 3);

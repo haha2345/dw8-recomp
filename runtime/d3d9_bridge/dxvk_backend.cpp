@@ -69,8 +69,57 @@ IDirect3DDevice9 *g_active_device = nullptr;
 uint32_t          g_active_device_va = 0;
 bool              g_backend_active = false;
 
-uint32_t    g_dump_frame_num = 0;
-std::string g_dump_ppm_path;
+struct DumpEntry {
+    uint32_t    frame_num = 0;
+    std::string ppm_path;
+};
+
+std::vector<DumpEntry> g_dump_frames;
+
+static const D3DDISPLAYMODE kStdDw8Modes[] = {
+    {  640,  480, 60, D3DFMT_X8R8G8B8 },
+    {  800,  600, 60, D3DFMT_X8R8G8B8 },
+    { 1024,  768, 60, D3DFMT_X8R8G8B8 },
+    { 1280,  720, 60, D3DFMT_X8R8G8B8 },
+    { 1280,  768, 60, D3DFMT_X8R8G8B8 },
+    { 1280,  960, 60, D3DFMT_X8R8G8B8 },
+    { 1280, 1024, 60, D3DFMT_X8R8G8B8 },
+    { 1600,  900, 60, D3DFMT_X8R8G8B8 },
+    { 1600, 1200, 60, D3DFMT_X8R8G8B8 },
+    { 1920, 1080, 60, D3DFMT_X8R8G8B8 },
+    { 1920, 1200, 60, D3DFMT_X8R8G8B8 },
+};
+
+static std::vector<D3DDISPLAYMODE> build_adapter_modes(IDirect3D9 *d3d, uint32_t adapter, D3DFORMAT fmt) {
+    std::vector<D3DDISPLAYMODE> modes;
+    if (d3d) {
+        uint32_t n = d3d->GetAdapterModeCount(adapter, fmt);
+        modes.reserve(n + 16);
+        for (uint32_t i = 0; i < n; ++i) {
+            D3DDISPLAYMODE dm{};
+            if (SUCCEEDED(d3d->EnumAdapterModes(adapter, fmt, i, &dm))) {
+                modes.push_back(dm);
+            }
+        }
+    }
+    if (fmt == D3DFMT_X8R8G8B8 || fmt == D3DFMT_A8R8G8B8) {
+        for (const auto &stdm : kStdDw8Modes) {
+            bool found = false;
+            for (const auto &m : modes) {
+                if (m.Width == stdm.Width && m.Height == stdm.Height) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                D3DDISPLAYMODE add = stdm;
+                add.Format = fmt;
+                modes.push_back(add);
+            }
+        }
+    }
+    return modes;
+}
 
 static inline uint64_t make_lock_key(uint32_t guest_obj, uint16_t subres) {
     return (static_cast<uint64_t>(guest_obj) << 16) | static_cast<uint64_t>(subres);
@@ -513,8 +562,17 @@ int dw8_dxvk_is_active(void) {
 
 void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    g_dump_frame_num = frame_num;
-    g_dump_ppm_path = ppm_path ? ppm_path : "";
+    g_dump_frames.clear();
+    if (frame_num > 0 && ppm_path && ppm_path[0]) {
+        g_dump_frames.push_back({ frame_num, ppm_path });
+    }
+}
+
+void dw8_dxvk_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (frame_num > 0 && ppm_path && ppm_path[0] && g_dump_frames.size() < 32) {
+        g_dump_frames.push_back({ frame_num, ppm_path });
+    }
 }
 
 uint32_t dw8_dxvk_addref(uint32_t guest_obj) {
@@ -604,16 +662,17 @@ uint32_t dw8_dxvk_d3d9_get_adapter_identifier(uint32_t d3d_va, uint32_t adapter,
 
 uint32_t dw8_dxvk_d3d9_get_adapter_mode_count(uint32_t d3d_va, uint32_t adapter, uint32_t fmt) {
     IDirect3D9 *d3d = lookup_as<IDirect3D9>(d3d_va);
-    return d3d ? d3d->GetAdapterModeCount(adapter, static_cast<D3DFORMAT>(fmt)) : 0u;
+    if (!d3d) return 0u;
+    return static_cast<uint32_t>(build_adapter_modes(d3d, adapter, static_cast<D3DFORMAT>(fmt)).size());
 }
 
 uint32_t dw8_dxvk_d3d9_enum_adapter_modes(uint32_t d3d_va, uint32_t adapter, uint32_t fmt, uint32_t mode, uint32_t pmode_va) {
     IDirect3D9 *d3d = lookup_as<IDirect3D9>(d3d_va);
     if (!d3d || !pmode_va) return hr_u32(D3DERR_INVALIDCALL);
-    D3DDISPLAYMODE dm{};
-    HRESULT hr = d3d->EnumAdapterModes(adapter, static_cast<D3DFORMAT>(fmt), mode, &dm);
-    if (SUCCEEDED(hr)) std::memcpy(DW8_PTR(pmode_va), &dm, sizeof(dm));
-    return hr_u32(hr);
+    auto modes = build_adapter_modes(d3d, adapter, static_cast<D3DFORMAT>(fmt));
+    if (mode >= modes.size()) return hr_u32(D3DERR_INVALIDCALL);
+    std::memcpy(DW8_PTR(pmode_va), &modes[mode], sizeof(D3DDISPLAYMODE));
+    return hr_u32(D3D_OK);
 }
 
 uint32_t dw8_dxvk_d3d9_get_adapter_display_mode(uint32_t d3d_va, uint32_t adapter, uint32_t pmode_va) {
@@ -810,15 +869,17 @@ uint32_t dw8_dxvk_dev_present(uint32_t dev_va, uint32_t src_rect_va, uint32_t ds
     if (!dev) return hr_u32(D3D_OK);
 
     /* Capture backbuffer BEFORE Present() so D3DSWAPEFFECT_DISCARD preserves the rendered frame */
-    std::string dump_path;
+    std::vector<std::string> dump_paths;
     {
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        if (g_dump_frame_num > 0 && frame_num == g_dump_frame_num && !g_dump_ppm_path.empty()) {
-            dump_path = g_dump_ppm_path;
+        for (const auto &entry : g_dump_frames) {
+            if (entry.frame_num == frame_num && !entry.ppm_path.empty()) {
+                dump_paths.push_back(entry.ppm_path);
+            }
         }
     }
-    if (!dump_path.empty()) {
-        dump_backbuffer_to_ppm(dev, frame_num, dump_path);
+    for (const auto &p : dump_paths) {
+        dump_backbuffer_to_ppm(dev, frame_num, p);
     }
 
     const RECT *src_rect = src_rect_va ? static_cast<const RECT *>(DW8_PTR(src_rect_va)) : nullptr;

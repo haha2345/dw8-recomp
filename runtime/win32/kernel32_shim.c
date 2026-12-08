@@ -258,6 +258,9 @@ typedef struct {
             pthread_cond_t  cv;
             int             manual_reset;
             int             signaled;
+            uint32_t        pulse_gen;
+            uint32_t        pulse_credits;
+            uint32_t        waiters;
         } event;
         struct {
             pthread_mutex_t mtx;
@@ -291,11 +294,12 @@ typedef struct {
     } u;
 } kobj_t;
 
-#define DW8_MAX_HANDLES 2048
+#define DW8_MAX_HANDLES 8192
 #define DW8_HANDLE_BASE 0x00010000u
 
 static pthread_mutex_t g_htbl_lock = PTHREAD_MUTEX_INITIALIZER;
 static kobj_t g_htbl[DW8_MAX_HANDLES];
+static _Thread_local kobj_t *g_tls_thread_obj = NULL;
 
 static uint32_t htbl_alloc(hobj_kind_t kind, kobj_t **out_obj) {
     pthread_mutex_lock(&g_htbl_lock);
@@ -324,7 +328,7 @@ static kobj_t *htbl_get(uint32_t h) {
 /* ============================================================================
  * CriticalSection registry (maps guest CRITICAL_SECTION VA -> host recursive mutex)
  * ============================================================================ */
-#define DW8_MAX_CS 512
+#define DW8_MAX_CS 4096
 typedef struct {
     uint32_t        guest_va;
     int             in_use;
@@ -412,6 +416,7 @@ static void *guest_thread_trampoline(void *arg) {
     pthread_mutex_unlock(&obj->u.thread.mtx);
 
     g_tls_tid = obj->u.thread.tid;
+    g_tls_thread_obj = obj;
 
     uint32_t stack_bottom = 0;
     uint32_t stack_top = dw8_stack_alloc(stack_size ? stack_size : (2u * 1024u * 1024u), &stack_bottom);
@@ -454,28 +459,45 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
 
     if (obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
-        if (!obj->u.event.signaled) {
-            if (timeout_ms == 0) {
-                pthread_mutex_unlock(&obj->u.event.mtx);
-                return DW8_WAIT_TIMEOUT;
+        if (obj->u.event.signaled) {
+            if (!obj->u.event.manual_reset) {
+                obj->u.event.signaled = 0;
             }
-            if (timeout_ms == 0xFFFFFFFFu) {
-                while (!obj->u.event.signaled) {
-                    pthread_cond_wait(&obj->u.event.cv, &obj->u.event.mtx);
-                }
-            } else {
-                struct timespec ts;
-                make_abs_timeout(&ts, timeout_ms);
-                while (!obj->u.event.signaled) {
-                    if (pthread_cond_timedwait(&obj->u.event.cv, &obj->u.event.mtx, &ts) == ETIMEDOUT) {
-                        pthread_mutex_unlock(&obj->u.event.mtx);
-                        return DW8_WAIT_TIMEOUT;
-                    }
+            pthread_mutex_unlock(&obj->u.event.mtx);
+            return DW8_WAIT_OBJECT_0;
+        }
+        if (timeout_ms == 0) {
+            pthread_mutex_unlock(&obj->u.event.mtx);
+            return DW8_WAIT_TIMEOUT;
+        }
+        uint32_t gen = obj->u.event.pulse_gen;
+        obj->u.event.waiters++;
+        if (timeout_ms == 0xFFFFFFFFu) {
+            while (!obj->u.event.signaled &&
+                   obj->u.event.pulse_gen == gen &&
+                   obj->u.event.pulse_credits == 0) {
+                pthread_cond_wait(&obj->u.event.cv, &obj->u.event.mtx);
+            }
+        } else {
+            struct timespec ts;
+            make_abs_timeout(&ts, timeout_ms);
+            while (!obj->u.event.signaled &&
+                   obj->u.event.pulse_gen == gen &&
+                   obj->u.event.pulse_credits == 0) {
+                if (pthread_cond_timedwait(&obj->u.event.cv, &obj->u.event.mtx, &ts) == ETIMEDOUT) {
+                    obj->u.event.waiters--;
+                    pthread_mutex_unlock(&obj->u.event.mtx);
+                    return DW8_WAIT_TIMEOUT;
                 }
             }
         }
-        if (!obj->u.event.manual_reset) {
-            obj->u.event.signaled = 0;
+        obj->u.event.waiters--;
+        if (obj->u.event.signaled) {
+            if (!obj->u.event.manual_reset) {
+                obj->u.event.signaled = 0;
+            }
+        } else if (obj->u.event.pulse_credits > 0) {
+            obj->u.event.pulse_credits--;
         }
         pthread_mutex_unlock(&obj->u.event.mtx);
         return DW8_WAIT_OBJECT_0;
@@ -567,18 +589,72 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
     }
 
     uint64_t start = dw8_monotonic_ms();
+    uint32_t saved_gen[64];
+    kobj_t  *ev_objs[64];
+    uint32_t cap = count < 64u ? count : 64u;
+    for (uint32_t i = 0; i < cap; ++i) {
+        kobj_t *o = htbl_get(handles[i]);
+        if (o && o->kind == HOBJ_EVENT) {
+            ev_objs[i] = o;
+            pthread_mutex_lock(&o->u.event.mtx);
+            saved_gen[i] = o->u.event.pulse_gen;
+            o->u.event.waiters++;
+            pthread_mutex_unlock(&o->u.event.mtx);
+        } else {
+            ev_objs[i] = NULL;
+            saved_gen[i] = 0;
+        }
+    }
+
+    uint32_t result = DW8_WAIT_TIMEOUT;
     for (;;) {
+        int found = 0;
         for (uint32_t i = 0; i < count; ++i) {
-            if (dw8_wait_handle(handles[i], 0) == DW8_WAIT_OBJECT_0) {
-                return DW8_WAIT_OBJECT_0 + i;
+            if (i < cap && ev_objs[i]) {
+                kobj_t *o = ev_objs[i];
+                pthread_mutex_lock(&o->u.event.mtx);
+                if (o->u.event.signaled) {
+                    if (!o->u.event.manual_reset) o->u.event.signaled = 0;
+                    pthread_mutex_unlock(&o->u.event.mtx);
+                    result = DW8_WAIT_OBJECT_0 + i;
+                    found = 1;
+                    break;
+                } else if (o->u.event.pulse_gen != saved_gen[i]) {
+                    pthread_mutex_unlock(&o->u.event.mtx);
+                    result = DW8_WAIT_OBJECT_0 + i;
+                    found = 1;
+                    break;
+                } else if (o->u.event.pulse_credits > 0) {
+                    o->u.event.pulse_credits--;
+                    pthread_mutex_unlock(&o->u.event.mtx);
+                    result = DW8_WAIT_OBJECT_0 + i;
+                    found = 1;
+                    break;
+                }
+                pthread_mutex_unlock(&o->u.event.mtx);
+            } else if (dw8_wait_handle(handles[i], 0) == DW8_WAIT_OBJECT_0) {
+                result = DW8_WAIT_OBJECT_0 + i;
+                found = 1;
+                break;
             }
         }
-        if (timeout_ms == 0) return DW8_WAIT_TIMEOUT;
+        if (found) break;
+        if (timeout_ms == 0) { result = DW8_WAIT_TIMEOUT; break; }
         if (timeout_ms != 0xFFFFFFFFu && (dw8_monotonic_ms() - start) >= timeout_ms) {
-            return DW8_WAIT_TIMEOUT;
+            result = DW8_WAIT_TIMEOUT;
+            break;
         }
-        usleep(500);
+        usleep(100);
     }
+
+    for (uint32_t i = 0; i < cap; ++i) {
+        if (ev_objs[i]) {
+            pthread_mutex_lock(&ev_objs[i]->u.event.mtx);
+            if (ev_objs[i]->u.event.waiters > 0) ev_objs[i]->u.event.waiters--;
+            pthread_mutex_unlock(&ev_objs[i]->u.event.mtx);
+        }
+    }
+    return result;
 }
 
 /* ============================================================================
@@ -654,6 +730,23 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
         case 4: /* OPEN_ALWAYS */       flags |= O_CREAT; break;
         case 5: /* TRUNCATE_EXISTING */ flags |= O_TRUNC; break;
         default: break;
+    }
+
+    if (flags & O_CREAT) {
+        char parent[1024];
+        snprintf(parent, sizeof(parent), "%s", host_path);
+        char *slash = strrchr(parent, '/');
+        if (slash && slash != parent) {
+            *slash = '\0';
+            for (char *p = parent + 1; *p; ++p) {
+                if (*p == '/') {
+                    *p = '\0';
+                    mkdir(parent, 0755);
+                    *p = '/';
+                }
+            }
+            mkdir(parent, 0755);
+        }
     }
 
     int fd = open(host_path, flags, 0644);
@@ -1165,6 +1258,7 @@ static void k32_SetEvent(CPU *c) {
     if (obj && obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
         obj->u.event.signaled = 1;
+        obj->u.event.pulse_credits = 0;
         pthread_cond_broadcast(&obj->u.event.cv);
         pthread_mutex_unlock(&obj->u.event.mtx);
         DW8_RET_STDCALL(c, 1, 1);
@@ -1178,6 +1272,7 @@ static void k32_ResetEvent(CPU *c) {
     if (obj && obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
         obj->u.event.signaled = 0;
+        obj->u.event.pulse_credits = 0;
         pthread_mutex_unlock(&obj->u.event.mtx);
         DW8_RET_STDCALL(c, 1, 1);
         return;
@@ -1186,12 +1281,24 @@ static void k32_ResetEvent(CPU *c) {
 }
 
 static void k32_PulseEvent(CPU *c) {
-    kobj_t *obj = htbl_get(DW8_ARG(c, 0));
+    static uint32_t s_pulse_count = 0;
+    uint32_t h = DW8_ARG(c, 0);
+    kobj_t *obj = htbl_get(h);
     if (obj && obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
-        obj->u.event.signaled = 1;
-        pthread_cond_broadcast(&obj->u.event.cv);
+        uint32_t n = ++s_pulse_count;
+        if (n <= 5u) {
+            fprintf(stderr, "[kernel32] PulseEvent #%u h=0x%X manual=%d waiters=%u\n",
+                    n, h, obj->u.event.manual_reset, obj->u.event.waiters);
+        }
         obj->u.event.signaled = 0;
+        if (obj->u.event.manual_reset) {
+            obj->u.event.pulse_gen++;
+            pthread_cond_broadcast(&obj->u.event.cv);
+        } else if (obj->u.event.waiters > 0) {
+            obj->u.event.pulse_credits++;
+            pthread_cond_signal(&obj->u.event.cv);
+        }
         pthread_mutex_unlock(&obj->u.event.mtx);
         DW8_RET_STDCALL(c, 1, 1);
         return;
@@ -1331,7 +1438,13 @@ static void k32_SuspendThread(CPU *c) {
 
 static void k32_ExitThread(CPU *c) {
     uint32_t code = DW8_ARG(c, 0);
-    (void)code;
+    if (g_tls_thread_obj && g_tls_thread_obj->kind == HOBJ_THREAD) {
+        pthread_mutex_lock(&g_tls_thread_obj->u.thread.mtx);
+        g_tls_thread_obj->u.thread.exit_code = code;
+        g_tls_thread_obj->u.thread.exited = 1;
+        pthread_cond_broadcast(&g_tls_thread_obj->u.thread.cv);
+        pthread_mutex_unlock(&g_tls_thread_obj->u.thread.mtx);
+    }
     pthread_exit(NULL);
 }
 

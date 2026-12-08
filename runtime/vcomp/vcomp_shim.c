@@ -21,7 +21,49 @@ typedef struct {
 static _Thread_local vcomp_dyn_loop_t g_dyn_loop;
 static int32_t g_num_threads = 1;
 
+/* Instrumentation counters for VCOMP100 OpenMP microtasks */
+#define DW8_VCOMP_MAX_TRACKED_TASKS 16
+static uint64_t g_stat_vcomp_fork_total = 0;
+static uint64_t g_stat_vcomp_static_init = 0;
+static uint64_t g_stat_vcomp_dyn_init = 0;
+static uint64_t g_stat_vcomp_dyn_next = 0;
+static uint64_t g_stat_vcomp_get_num_procs = 0;
+static uint32_t g_vcomp_task_vas[DW8_VCOMP_MAX_TRACKED_TASKS];
+static uint64_t g_vcomp_task_counts[DW8_VCOMP_MAX_TRACKED_TASKS];
+static uint32_t g_vcomp_task_num = 0;
+
+static void vcomp_record_task(uint32_t microtask) {
+    __atomic_fetch_add(&g_stat_vcomp_fork_total, 1u, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < g_vcomp_task_num; ++i) {
+        if (g_vcomp_task_vas[i] == microtask) {
+            __atomic_fetch_add(&g_vcomp_task_counts[i], 1u, __ATOMIC_RELAXED);
+            return;
+        }
+    }
+    if (g_vcomp_task_num < DW8_VCOMP_MAX_TRACKED_TASKS) {
+        uint32_t idx = g_vcomp_task_num++;
+        g_vcomp_task_vas[idx] = microtask;
+        g_vcomp_task_counts[idx] = 1u;
+        fprintf(stderr, "[vcomp] First _vcomp_fork invocation of microtask 0x%08X\n", microtask);
+    }
+}
+
+void dw8_vcomp_print_stats(void) {
+    fprintf(stderr, "[vcomp] Stats: _vcomp_fork=%llu omp_get_num_procs=%llu static_init=%llu dyn_init=%llu dyn_next=%llu unique_tasks=%u",
+            (unsigned long long)g_stat_vcomp_fork_total,
+            (unsigned long long)g_stat_vcomp_get_num_procs,
+            (unsigned long long)g_stat_vcomp_static_init,
+            (unsigned long long)g_stat_vcomp_dyn_init,
+            (unsigned long long)g_stat_vcomp_dyn_next,
+            g_vcomp_task_num);
+    for (uint32_t i = 0; i < g_vcomp_task_num; ++i) {
+        fprintf(stderr, " [0x%08X:%llu]", g_vcomp_task_vas[i], (unsigned long long)g_vcomp_task_counts[i]);
+    }
+    fprintf(stderr, "\n");
+}
+
 static void vc_omp_get_num_procs(CPU *c) {
+    __atomic_fetch_add(&g_stat_vcomp_get_num_procs, 1u, __ATOMIC_RELAXED);
     DW8_RET_CDECL(c, 1u);
 }
 
@@ -59,6 +101,7 @@ static void vc_fork(CPU *c) {
     }
 
     if (microtask != 0) {
+        vcomp_record_task(microtask);
         for (uint32_t i = nargs; i > 0; --i) {
             push32(c, args[i - 1]);
         }
@@ -73,34 +116,35 @@ static void vc_fork(CPU *c) {
 /*
  * void __cdecl _vcomp_for_static_init(
  *     int first, int last, int step, int chunk,
- *     unsigned *out_n_iters, int *out_stride,
- *     int *out_first, int *out_last, int *out_is_last)
+ *     unsigned *p_loops, int *p_begin,
+ *     int *p_start, int *p_stride, int *p_last_chunk)
  */
 static void vc_for_static_init(CPU *c) {
+    __atomic_fetch_add(&g_stat_vcomp_static_init, 1u, __ATOMIC_RELAXED);
     int32_t  first        = (int32_t)DW8_ARG(c, 0);
     int32_t  last         = (int32_t)DW8_ARG(c, 1);
     int32_t  step         = (int32_t)DW8_ARG(c, 2);
     /* int32_t chunk      = (int32_t)DW8_ARG(c, 3); */
-    uint32_t out_n_iters  = DW8_ARG(c, 4);
-    uint32_t out_stride   = DW8_ARG(c, 5);
-    uint32_t out_first    = DW8_ARG(c, 6);
-    uint32_t out_last     = DW8_ARG(c, 7);
-    uint32_t out_is_last  = DW8_ARG(c, 8);
+    uint32_t p_loops      = DW8_ARG(c, 4);
+    uint32_t p_begin      = DW8_ARG(c, 5);
+    uint32_t p_start      = DW8_ARG(c, 6);
+    uint32_t p_stride     = DW8_ARG(c, 7);
+    uint32_t p_last_chunk = DW8_ARG(c, 8);
 
     int has_work = (step > 0 && first <= last) || (step < 0 && first >= last);
     if (!has_work || step == 0) {
-        if (out_n_iters) wr32(out_n_iters, 0u);
-        if (out_stride)  wr32(out_stride, 0u);
-        if (out_first)   wr32(out_first, (uint32_t)first);
-        if (out_last)    wr32(out_last, (uint32_t)last);
-        if (out_is_last) wr32(out_is_last, 1u);
+        if (p_loops)      wr32(p_loops, 0u);
+        if (p_begin)      wr32(p_begin, (uint32_t)first);
+        if (p_start)      wr32(p_start, (uint32_t)first);
+        if (p_stride)     wr32(p_stride, (uint32_t)step);
+        if (p_last_chunk) wr32(p_last_chunk, (uint32_t)last);
     } else {
-        /* Single thread executes the entire range in 1 chunk */
-        if (out_n_iters) wr32(out_n_iters, 1u);
-        if (out_stride)  wr32(out_stride, (uint32_t)((last - first) + step));
-        if (out_first)   wr32(out_first, (uint32_t)first);
-        if (out_last)    wr32(out_last, (uint32_t)last);
-        if (out_is_last) wr32(out_is_last, 1u);
+        uint32_t total = (uint32_t)(((int64_t)last - (int64_t)first) / (int64_t)step) + 1u;
+        if (p_loops)      wr32(p_loops, total);
+        if (p_begin)      wr32(p_begin, (uint32_t)first);
+        if (p_start)      wr32(p_start, (uint32_t)first);
+        if (p_stride)     wr32(p_stride, (uint32_t)step);
+        if (p_last_chunk) wr32(p_last_chunk, (uint32_t)last);
     }
     DW8_RET_CDECL_VOID(c);
 }
@@ -113,6 +157,7 @@ static void vc_for_static_end(CPU *c) {
  * void __cdecl _vcomp_for_dynamic_init(unsigned flags, int first, int last, int step, int chunk)
  */
 static void vc_for_dynamic_init(CPU *c) {
+    __atomic_fetch_add(&g_stat_vcomp_dyn_init, 1u, __ATOMIC_RELAXED);
     /* uint32_t flags = DW8_ARG(c, 0); */
     int32_t first = (int32_t)DW8_ARG(c, 1);
     int32_t last  = (int32_t)DW8_ARG(c, 2);
@@ -132,6 +177,7 @@ static void vc_for_dynamic_init(CPU *c) {
  * int __cdecl _vcomp_for_dynamic_next(int *out_start, int *out_end)
  */
 static void vc_for_dynamic_next(CPU *c) {
+    __atomic_fetch_add(&g_stat_vcomp_dyn_next, 1u, __ATOMIC_RELAXED);
     uint32_t out_start = DW8_ARG(c, 0);
     uint32_t out_end   = DW8_ARG(c, 1);
 

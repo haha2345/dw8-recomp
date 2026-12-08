@@ -149,8 +149,14 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
     pthread_mutex_lock(&g_mem_lock);
     if (g_stack_cursor < DW8_STACK_BASE + total) {
         pthread_mutex_unlock(&g_mem_lock);
-        fprintf(stderr, "[mem] FATAL: Stack region exhausted\n");
-        return 0;
+        uint32_t hbuf = dw8_heap_alloc(size + 0x2000u, 0);
+        if (!hbuf) {
+            fprintf(stderr, "[mem] FATAL: Stack region and heap fallback exhausted\n");
+            return 0;
+        }
+        uint32_t bottom_h = align_up_u32(hbuf, 0x1000u);
+        if (out_bottom) *out_bottom = bottom_h;
+        return bottom_h + size - 0x1000u;
     }
     uint32_t top_limit = g_stack_cursor;
     g_stack_cursor -= total;

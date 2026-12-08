@@ -476,6 +476,7 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
             void *get_proc = dlsym(vk_handle, "vkGetInstanceProcAddr");
             if (get_proc) {
                 state.vulkan_handle = vk_handle;
+                state.vk_get_instance_proc_addr = get_proc;
                 state.using_turnip = true;
                 if (state.meta.name.empty()) {
                     state.meta.name = "Custom Turnip (" + driver_so + ")";
@@ -517,10 +518,12 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
             return false;
         }
         state.vulkan_handle = sys_vk;
+        state.vk_get_instance_proc_addr = dlsym(sys_vk, "vkGetInstanceProcAddr");
         state.using_turnip = false;
         state.meta.name = "System Adreno Vulkan";
         state.meta.library_name = "libvulkan.so";
-        DW8_DRV_LOGI("Loaded fallback system libvulkan.so handle=%p", sys_vk);
+        DW8_DRV_LOGI("Loaded fallback system libvulkan.so handle=%p (vkGetInstanceProcAddr=%p)",
+                     sys_vk, state.vk_get_instance_proc_addr);
     }
 
     g_active_state = state;
@@ -542,6 +545,7 @@ void UnloadAdrenoVulkanDriver(AdrenoDriverState *state) {
         dlclose(g_active_state.vulkan_handle);
         g_active_state.vulkan_handle = nullptr;
     }
+    g_active_state.vk_get_instance_proc_addr = nullptr;
     g_active_state.using_turnip = false;
     if (state) {
         *state = g_active_state;
@@ -553,8 +557,32 @@ void *GetActiveVulkanHandle() {
     return g_active_state.vulkan_handle;
 }
 
+void *GetActiveVkGetInstanceProcAddr() {
+    std::lock_guard<std::mutex> lock(g_driver_mutex);
+    return g_active_state.vk_get_instance_proc_addr;
+}
+
 const AdrenoDriverState &GetActiveDriverState() {
     return g_active_state;
 }
 
 }  // namespace dw8::android
+
+extern "C" {
+
+__attribute__((visibility("default")))
+void *dw8_android_get_vk_instance_proc_addr(void) {
+    return dw8::android::GetActiveVkGetInstanceProcAddr();
+}
+
+__attribute__((visibility("default")))
+void *dw8_android_get_vulkan_handle(void) {
+    return dw8::android::GetActiveVulkanHandle();
+}
+
+__attribute__((visibility("default")))
+int dw8_android_is_using_turnip(void) {
+    return dw8::android::GetActiveDriverState().using_turnip ? 1 : 0;
+}
+
+}  // extern "C"

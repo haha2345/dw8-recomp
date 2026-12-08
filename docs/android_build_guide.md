@@ -9,16 +9,20 @@ Target handheld: **Retroid Pocket 6**
 
 ---
 
-## 1. Prerequisites & Android NDK r27c Installation (WSL2)
+## 1. Prerequisites & Android NDK r27c / SDK 34 Installation (WSL2)
 
 ### Fast Download Tip (Windows Host + WSL2 NAT)
-Because WSL2 NAT does not inherit Windows localhost proxy settings, large downloads inside WSL2 can be slow (~180 KB/s), whereas Windows PowerShell `curl.exe` downloads at 3–12 MB/s. Download archives via Windows PowerShell into `third_party/` (gitignored), then run the WSL2 scripts:
+Because WSL2 NAT does not inherit Windows localhost proxy settings, large downloads inside WSL2 can be slow (~180 KB/s), whereas Windows PowerShell `curl.exe` / `git` downloads at 6–15 MB/s. Download archives via Windows PowerShell into `third_party/` (gitignored), then run the WSL2 scripts:
 
 ```powershell
-# PowerShell (Windows host)
-curl.exe -L -C - --retry 3 `
-  -o d:\BaiduNetdiskDownload\wushuang7\dw8-recomp\third_party\android-ndk-r27c-linux.zip `
-  "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
+# PowerShell (Windows host) — NDK r27c, SDK 34 tools, SDL2 2.30.11
+$tp = "d:\BaiduNetdiskDownload\wushuang7\dw8-recomp\third_party"
+curl.exe -fL -C - --retry 3 -o "$tp\android-ndk-r27c-linux.zip" "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
+curl.exe -fL -C - --retry 3 -o "$tp\commandlinetools-linux-11076708_latest.zip" "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+curl.exe -fL -C - --retry 3 -o "$tp\platform-34-ext7_r03.zip" "https://dl.google.com/android/repository/platform-34-ext7_r03.zip"
+curl.exe -fL -C - --retry 3 -o "$tp\build-tools_r34-linux.zip" "https://dl.google.com/android/repository/build-tools_r34-linux.zip"
+curl.exe -fL -C - --retry 3 -o "$tp\gradle-8.7-bin.zip" "https://services.gradle.org/distributions/gradle-8.7-bin.zip"
+git clone --depth 1 --branch release-2.30.11 https://github.com/libsdl-org/SDL.git "$tp\SDL2"
 ```
 
 ### Install NDK r27c into WSL2 `/opt/android-ndk/current`
@@ -28,11 +32,11 @@ curl.exe -L -C - --retry 3 `
 sudo tools/android/setup_android_ndk.sh
 ```
 
-Verified installation on this workstation:
-- **NDK Release**: `r27c` (`Pkg.Revision = 27.2.12479018`)
-- **Install Path**: `/opt/android-ndk/android-ndk-r27c` (symlinked at `/opt/android-ndk/current`)
-- **Profile Hook**: `/etc/profile.d/android-ndk.sh` (`ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, toolchain `PATH`)
+Verified workstation toolchain:
+- **NDK Release**: `r27c` (`Pkg.Revision = 27.2.12479018`) at `/opt/android-ndk/android-ndk-r27c` (`/opt/android-ndk/current`)
 - **Compiler**: `aarch64-linux-android29-clang` — Android LLVM/Clang `18.0.3` (`Target: aarch64-unknown-linux-android29`)
+- **Android SDK**: `$HOME/android-sdk` (`platforms/android-34`, `build-tools/34.0.0`, `cmdline-tools/latest`, `ndk/27.2.12479018`)
+- **JDK / Kotlin**: OpenJDK 21 (`/usr/lib/jvm/java-21-openjdk-amd64`), Kotlin `1.9.22` (`$HOME/gradle-8.7/lib/kotlin-compiler-embeddable-1.9.22.jar`)
 
 ---
 
@@ -53,93 +57,86 @@ Reproducible fetch & SHA-256 verification script: [fetch_turnip_drivers.sh](file
 | **Stable v25.x Baseline** | `v25.3.0-rc.11` | `Turnip_v25.3.0_R11.zip` | `3,365,701` | Vulkan 1.4.328 | `vulkan.ad07xx.so` | `0452bdd5e966ca94b58ba7c489db3648df6715d862e38cfa939ec62625293b40` |
 | **Latest v26.x (Adreno 740)** | `v26.0.0-rc08` | `Turnip_v26.0.0_R8.zip` | `3,478,359` | Vulkan 1.4.335 | `vulkan.ad07xx.so` | `e634db0f929e2205e95511c769071817d0390180ec72c8e690bc76375e813715` |
 
-> [!NOTE]
-> Both K11MCH1 Adreno 740 packages name their Vulkan ICD `vulkan.ad07xx.so` inside `meta.json` (`"libraryName": "vulkan.ad07xx.so"`). `adreno_driver.cpp` parses `meta.json` automatically via NDK `zlib` and falls back to `libvulkan_freedreno.so` / `vulkan.ad07xx.so` / any `*.so` entry if a custom `.zip` omits `meta.json`.
+### How `libadrenotools` Turnip Connects to `dxvk-native` on Android
+1. `MainActivity.kt` invokes `nativeInitDriver(...)` -> `LoadAdrenoVulkanDriver(...)` in [adreno_driver.cpp](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android/app/src/main/cpp/adreno_driver.cpp), which extracts the chosen Turnip `.zip` into app-private `<filesDir>/turnip_driver/` and opens it inside an isolated Android linker namespace via `adrenotools_open_libvulkan(...)` (with automatic fallback to system `libvulkan.so`).
+2. `adreno_driver.cpp` caches `dlsym(vk_handle, "vkGetInstanceProcAddr")` and exports C symbols from `libdw8recomp.so`:
+   - `dw8_android_get_vk_instance_proc_addr()`
+   - `dw8_android_get_vulkan_handle()`
+   - `dw8_android_is_using_turnip()`
+3. [jni_bridge.cpp](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android/app/src/main/cpp/jni_bridge.cpp) exports `dw8_android_get_native_window()` returning the active `ANativeWindow*` attached from `MainActivity`'s `SurfaceView`.
+4. [apply_dxvk_android_patch.py](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/apply_dxvk_android_patch.py) applies minimal `#if defined(__ANDROID__)`-only hooks to `third_party/dxvk` so `libdxvk_d3d9.so`:
+   - Resolves `dw8_android_get_vk_instance_proc_addr` via `dlsym(RTLD_DEFAULT, ...)` before falling back to `libvulkan.so` (avoiding premature `dlclose` of the Turnip handle).
+   - Loads `libSDL2.so` (Android SONAME) instead of `libSDL2-2.0.so.0`.
+   - Returns `{ "VK_KHR_surface", "VK_KHR_android_surface" }` directly without calling `SDL_Vulkan_LoadLibrary(nullptr)` (which would open system `libvulkan.so`).
+   - Creates `VkSurfaceKHR` via Turnip's `vkCreateAndroidSurfaceKHR` on `dw8_android_get_native_window()`.
 
 ---
 
-## 3. ARM64 Cross-Compilation & Verification Benchmarks
+## 3. Phase 5 Full-Stack ARM64 Cross-Compilation Pipeline
 
-### Step A: Cross-Compile All 31,709 Lifted Functions (`libdw8_lifted_arm64.a`)
-Requires `generated/chunks/` (produced locally from your legally owned `Launch.exe` via `tools/lift/build_lifted.sh`):
+Run the reproducible scripts in order inside WSL2 (all target `aarch64-linux-android29`, `-O2 -march=armv8.2-a+crypto+fp16`):
 
 ```bash
-# Inside WSL2 (16 parallel jobs, -O2 -march=armv8.2-a+crypto+fp16)
+# 1. Cross-compile SDL2 2.30.11 (Vulkan, AAudio, OpenSLES, Joystick, HIDAPI) -> build/android_arm64/sdl2/
+tools/android/build_sdl2_arm64.sh
+
+# 2. Cross-compile FAudio static PIC library (NEON SIMD) -> build/android_arm64/faudio/libFAudio.a
+tools/android/build_faudio_arm64.sh
+
+# 3. Cross-compile dxvk-native D3D9-only -> build/android_arm64/dxvk/lib/libdxvk_d3d9.so
+tools/android/build_dxvk_arm64.sh
+
+# 4. Cross-compile all 31,709 lifted DW8 functions -> build/android_arm64/libdw8_lifted_arm64.a
 tools/android/build_android_arm64.sh
+
+# 5. Build full-backend libdw8recomp.so + package & sign debug APK -> build/android_arm64/dw8-recomp-rp6-debug.apk
+tools/android/build_apk.sh
 ```
 
-**Measured Workstation Benchmark (16 threads, WSL2 x86_64 host -> `aarch64-linux-android29`)**:
+### Verified Phase 5 ARM64 Build Artifacts
 
-| Metric | Measured Result |
-| :--- | :--- |
-| Source files compiled | **75 / 75** (`dw8_chunk_000.c`..`dw8_chunk_073.c` + `dw8_lifted_table.c`, covering all **31,709** lifted functions) |
-| Compiler flags | `-O2 -std=c11 -march=armv8.2-a+crypto+fp16 -Iruntime/core -Wno-unused-label -Wno-unused-variable -Wno-parentheses-equality` |
-| Compile wall time (16 jobs) | **91.43 s** (`91,427 ms`) |
-| Total time (compile + `llvm-ar` + `llvm-readelf`) | **92.73 s** (`92,732 ms`) |
-| Errors / Warnings | **0 errors, 0 warnings** |
-| Output archive | `build/android_arm64/libdw8_lifted_arm64.a` — **61,270,534 bytes (58.43 MiB)** |
-| `llvm-readelf -h` verification | **75 / 75** verified `ELF64` / `Machine: AArch64` |
-
-### Step B: Cross-Compile Full Android Native JNI Library & `libadrenotools` Hooks
-You can verify the complete Android CMake native build directly from WSL2 without Android Studio:
-
-```bash
-REPO=/mnt/d/BaiduNetdiskDownload/wushuang7/dw8-recomp
-NDK=/opt/android-ndk/current
-BDIR=$REPO/build/android_arm64/cmake_arm64
-
-cmake -G Ninja \
-  -S "$REPO/android/app/src/main/cpp" \
-  -B "$BDIR" \
-  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a \
-  -DANDROID_PLATFORM=android-29 \
-  -DANDROID_STL=c++_shared \
-  -DDW8_LINK_RUNTIME=ON \
-  -DDW8_LINK_LIFTED_ARCHIVE=ON
-
-cmake --build "$BDIR" -j 16
-```
-
-**Verified Native ARM64 Build Artifacts (`build/android_arm64/cmake_arm64/`)**:
-- `libdw8recomp.so`: **55,144,240 bytes (52.59 MiB)** — `ELF64`, `DYN`, `Machine: AArch64`, **0 errors, 0 warnings**
-  - Links `libdw8_lifted_arm64.a` (`g_dw8_lifted_funcs`, `g_dw8_lifted_count`), `libdw8_runtime.a` (1.1 MiB, all 14 runtime C/C++ shims), `libadrenotools.a` (301 KiB), `adreno_driver.cpp`, and `jni_bridge.cpp`.
-  - Exports all 7 JNI methods (`nativeInitDriver`, `nativeVerifyAssets`, `nativeApplyConfig`, `nativeSetSurface`, `nativeStartGame`, `nativeStopGame`, `nativeGetRuntimeStatus`).
-  - `NEEDED` libraries: strictly standard NDK API 29 libraries (`libandroid.so`, `liblog.so`, `libvulkan.so`, `libz.so`, `libdl.so`, `libm.so`, `libc++_shared.so`, `libc.so`).
-- `libadrenotools` hook shared libraries (automatically packaged into `nativeLibraryDir` by Gradle):
-  - `libhook_impl.so` (196 KiB)
-  - `libmain_hook.so` (8.1 KiB)
-  - `libgsl_alloc_hook.so` (7.8 KiB)
-  - `libfile_redirect_hook.so` (6.7 KiB)
+| Artifact | Path (`build/android_arm64/...`) | Format / Arch | Verified Size | Key Verification |
+| :--- | :--- | :--- | ---: | :--- |
+| **SDL2 (Shared)** | `sdl2/lib/libSDL2.so` | `ELF64 DYN AArch64` | `5,868,208` B (5.60 MiB) | `SONAME: libSDL2.so`, OpenSLES + AAudio + Vulkan + GameController |
+| **SDL2 (Static)** | `sdl2/lib/libSDL2.a` | `ar` (185 AArch64 objs) | `11,636,804` B (11.10 MiB) | `sdl2.pc` verified (`2.30.11`) |
+| **FAudio (Static)** | `faudio/libFAudio.a` | `ar` (22 AArch64 objs) | `1,421,030` B (1.36 MiB) | **7 NEON SIMD symbols** (`HAVE_NEON_INTRINSICS=1`) |
+| **dxvk-native D3D9** | `dxvk/lib/libdxvk_d3d9.so` | `ELF64 DYN AArch64` | `6,550,384` B (6.25 MiB) | Exports `Direct3DCreate9` & `Direct3DCreate9Ex`; Turnip + Android WSI hooks |
+| **Lifted DW8 Archive** | `libdw8_lifted_arm64.a` | `ar` (75 AArch64 objs) | `61,270,534` B (58.43 MiB) | All 31,709 lifted functions (`0` errors, `0` warnings) |
+| **Runtime Archive** | `cmake_arm64/libdw8_runtime.a` | `ar` (AArch64) | `3,298,312` B (3.15 MiB) | Includes `dxvk_backend.cpp`, `faudio_backend.c`, `sdl_input_backend.c` |
+| **Main JNI Library** | `cmake_arm64/libdw8recomp.so` | `ELF64 DYN AArch64` | `56,654,256` B (54.03 MiB) | Links lifted + runtime + FAudio + `libadrenotools` + `DT_NEEDED: libdxvk_d3d9.so, libSDL2.so` |
+| **Turnip Hook Libs** | `cmake_arm64/libadrenotools/src/hook/*.so` | `ELF64 DYN AArch64` | 4 libs (~223 KiB total) | `libhook_impl.so`, `libmain_hook.so`, `libgsl_alloc_hook.so`, `libfile_redirect_hook.so` |
+| **Debug APK** | `dw8-recomp-rp6-debug.apk` | Signed APK (v3) | `24,617,973` B (23.48 MiB) | Verified via `unzip -l`, `aapt2 dump badging`, and `apksigner verify --verbose` |
 
 ---
 
-## 4. Android Studio / Gradle APK Build
+## 4. APK Packaging & Android Studio / Gradle Compatibility
 
-1. Ensure `build/android_arm64/libdw8_lifted_arm64.a` has been generated via `tools/android/build_android_arm64.sh` and `third_party/libadrenotools` is cloned.
-2. Open `android/` in Android Studio (AGP `8.5.2`, Kotlin `1.9.25`, CMake `3.22.1`, NDK `r27c` / `27.2.12479018`), or build from CLI once Android SDK + Gradle wrapper are configured:
-   ```bash
-   cd android
-   ./gradlew assembleDebug    # or assembleRelease
-   ```
-3. Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
+### Standalone Offline SDK APK Build (`tools/android/build_apk.sh`)
+`MainActivity.kt` uses pure Android framework APIs (`android.app.Activity` + `android:Theme.Material.NoActionBar.Fullscreen`) with zero external AndroidX runtime dependencies. `tools/android/build_apk.sh` runs offline in ~30 seconds using Android SDK 34 (`aapt2`, `d8 --min-api 29`, `zipalign -p 4`, `apksigner`) + Kotlin JVM compiler, packaging:
+- `AndroidManifest.xml` (`package="com.dw8recomp"`, `minSdkVersion=29`, `targetSdkVersion=34`, `android:extractNativeLibs="true"`)
+- `resources.arsc` (stored uncompressed for Android 11+ compatibility)
+- `classes.dex` (`MainActivity` + `kotlin-stdlib`)
+- All 8 `lib/arm64-v8a/*.so` libraries:
+  `libdw8recomp.so`, `libdxvk_d3d9.so`, `libSDL2.so`, `libc++_shared.so`, `libhook_impl.so`, `libmain_hook.so`, `libgsl_alloc_hook.so`, `libfile_redirect_hook.so`
+
+### Android Studio / Gradle Build
+You can also open `android/` directly in Android Studio (AGP `8.5.2`, Kotlin `1.9.25`, NDK `r27c` / `27.2.12479018`). [CMakeLists.txt](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android/app/src/main/cpp/CMakeLists.txt) auto-detects `build/android_arm64/{sdl2,faudio,dxvk}` and stages `libSDL2.so` + `libdxvk_d3d9.so` into the CMake output directory alongside `libdw8recomp.so`.
 
 ### Critical `libadrenotools` Packaging & Runtime Invariants
 - **`packaging.jniLibs.useLegacyPackaging = true`** in `android/app/build.gradle.kts` and **`android:extractNativeLibs="true"`** in `AndroidManifest.xml` are **mandatory**: `libadrenotools` loads `libhook_impl.so` and `libmain_hook.so` from `applicationInfo.nativeLibraryDir` using an isolated Android linker namespace.
 - **Internal Storage Only for Extracted Driver `.so`**: `adreno_driver.cpp` extracts the selected Turnip `.zip` into `<filesDir>/turnip_driver/` (e.g. `/data/user/0/com.dw8recomp/files/turnip_driver/`), never `/sdcard`, because Android SELinux blocks `dlopen` from external storage.
 - **Trailing Slash Normalization**: `libadrenotools` concatenates `customDriverDir + customDriverName` directly; `adreno_driver.cpp` guarantees trailing `/` on both `hookLibDir` and `customDriverDir`.
-- **Phase 4 Graphics & Audio Switches**: `android/app/src/main/cpp/CMakeLists.txt` exposes `-DDW8_ENABLE_DXVK_NATIVE=ON` and `-DDW8_ENABLE_FAUDIO=ON` ready for Phase 4 DXVK-Native D3D9-over-Vulkan and FAudio XAudio2 integration.
 
 ---
 
 ## 5. Deploying & Testing on Retroid Pocket 6 (`adb`)
 
-When your Retroid Pocket 6 arrives, enable **Developer Options → USB Debugging** and connect via USB-C:
+When your Retroid Pocket 6 arrives, enable **Developer Options -> USB Debugging** and connect via USB-C:
 
-### 1. Install the APK
+### 1. Install the Verified Debug APK
 ```bash
 adb devices
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r build/android_arm64/dw8-recomp-rp6-debug.apk
 ```
 
 ### 2. Push BYOG DW8XLCE Game Assets & Turnip Drivers
@@ -176,7 +173,7 @@ adb logcat -s DW8Adreno:V DW8JNI:V AndroidRuntime:E libc:F
 - **KGSL Turbo Clocks**: Enabled (RP6 active fan handles sustained Adreno 740 clocks cleanly)
 - **Resolution**: `9: 1920x1080 (16:9 RP6 Native)` (or `3: 1280x720` for lower power draw)
 - **Vsync**: `1: 60 FPS`
-- **Preset (`Setting`)**: `2: High` (or `1: Medium` for dense musou crowds during early Phase 4 DXVK bring-up)
+- **Preset (`Setting`)**: `2: High` (or `1: Medium` for dense musou crowds during early DXVK bring-up)
 - **Troubleshooting Env Vars** (selectable directly in `MainActivity.kt`):
   - If tile/binning artifacts occur in D3D9 render targets: set `TU_DEBUG=sysmem` (or `TU_DEBUG=gmem`)
   - If Vulkan semaphore hangs occur under DXVK-Native: enable `DXVK_DISABLE_TIMELINE_SEMAPHORES=1`

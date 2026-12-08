@@ -42,7 +42,7 @@
 #define DW8_D3DXPT_INT            2u
 #define DW8_D3DXPT_FLOAT          3u
 
-#define DW8_CTAB_MAX_TABLES       2048
+#define DW8_CTAB_MAX_TABLES       8192
 #define DW8_CTAB_MAX_NODES        512
 #define DW8_CTAB_MAX_SCAN_DWORDS  65536u
 

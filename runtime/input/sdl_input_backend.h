@@ -58,6 +58,7 @@ void dw8_input_clear_injected(void);
 
 /* Window management (called by user32_gdi32_shim.c) */
 void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const char *title);
+void  dw8_sdl_resize_window(uint32_t guest_hwnd, int width, int height);
 void  dw8_sdl_destroy_window(uint32_t guest_hwnd);
 void *dw8_sdl_get_window(uint32_t guest_hwnd);
 void  dw8_sdl_pump_events(void);

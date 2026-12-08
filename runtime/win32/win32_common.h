@@ -88,6 +88,14 @@ void     dw8_d3d9_set_max_frames(uint32_t max_frames);
 uint32_t dw8_d3d9_get_frame_count(void);
 void     dw8_d3d9_print_stats(void);
 
+/* VCOMP & Audio stats */
+void     dw8_vcomp_print_stats(void);
+void     dw8_xaudio2_print_stats(void);
+
+/* Scripted input control (frame:key:dur,...) */
+int      dw8_input_script_parse(const char *spec);
+void     dw8_input_script_tick(uint32_t frame);
+
 #ifdef __cplusplus
 }
 #endif

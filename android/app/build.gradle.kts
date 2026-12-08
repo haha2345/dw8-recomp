@@ -6,31 +6,37 @@ plugins {
 android {
     namespace = "com.dw8recomp"
     compileSdk = 34
+    ndkVersion = "27.2.12479018"
+
+    val prebuiltJniLibsDir = providers.gradleProperty("dw8PrebuiltJniLibs").orNull
 
     defaultConfig {
         applicationId = "com.dw8recomp"
         minSdk = 29
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0-rp6"
+        versionName = "0.2.0-rp6"
 
         // Retroid Pocket 6 (Snapdragon 8 Gen 2 / Adreno 740) is strictly arm64-v8a.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
 
-        externalNativeBuild {
-            cmake {
-                abiFilters("arm64-v8a")
-                arguments(
-                    "-DANDROID_STL=c++_shared",
-                    "-DANDROID_PLATFORM=android-29",
-                    "-DDW8_ENABLE_DXVK_NATIVE=OFF",
-                    "-DDW8_ENABLE_FAUDIO=OFF",
-                    "-DDW8_LINK_LIFTED_ARCHIVE=ON"
-                )
-                cFlags("-O2", "-march=armv8.2-a+crypto+fp16")
-                cppFlags("-O2", "-std=c++20", "-march=armv8.2-a+crypto+fp16")
+        if (prebuiltJniLibsDir == null) {
+            externalNativeBuild {
+                cmake {
+                    abiFilters("arm64-v8a")
+                    arguments(
+                        "-DANDROID_STL=c++_shared",
+                        "-DANDROID_PLATFORM=android-29",
+                        "-DDW8_ENABLE_DXVK_NATIVE=ON",
+                        "-DDW8_ENABLE_FAUDIO=ON",
+                        "-DDW8_ENABLE_SDL2=ON",
+                        "-DDW8_LINK_LIFTED_ARCHIVE=ON"
+                    )
+                    cFlags("-O2", "-march=armv8.2-a+crypto+fp16")
+                    cppFlags("-O2", "-std=c++20", "-march=armv8.2-a+crypto+fp16")
+                }
             }
         }
     }
@@ -60,10 +66,18 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (prebuiltJniLibsDir != null) {
+        sourceSets {
+            getByName("main") {
+                jniLibs.srcDirs(file(prebuiltJniLibsDir))
+            }
+        }
+    } else {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 
@@ -78,7 +92,6 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.documentfile:documentfile:1.0.1")
+    // Pure Android framework UI (android.app.Activity + Theme.Material.NoActionBar.Fullscreen);
+    // zero external AndroidX runtime dependencies required.
 }

@@ -82,6 +82,13 @@ static pthread_mutex_t      g_faudio_lock = PTHREAD_MUTEX_INITIALIZER;
 static faudio_engine_slot_t g_engines[DW8_MAX_FAUDIO_ENGINES];
 static faudio_voice_slot_t  g_voices[DW8_MAX_FAUDIO_VOICES];
 
+static uint64_t g_stat_master_voices = 0;
+static uint64_t g_stat_submix_voices = 0;
+static uint64_t g_stat_source_voices = 0;
+static uint64_t g_stat_buffers_submitted = 0;
+static uint64_t g_stat_bytes_submitted = 0;
+static uint64_t g_stat_callbacks_dispatched = 0;
+
 /* Dedicated callback dispatcher thread state */
 static pthread_mutex_t g_cb_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cb_cond = PTHREAD_COND_INITIALIZER;
@@ -146,6 +153,7 @@ static void *faudio_cb_worker(void *arg) {
         push32(&cpu, 0x0EFFFFFEu);
 
         dispatch(&cpu, fn_va);
+        __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
     }
     return NULL;
 }
@@ -483,6 +491,7 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
 
     FAudioVoiceDetails vd;
     FAudioVoice_GetVoiceDetails(mv, &vd);
+    __atomic_fetch_add(&g_stat_master_voices, 1u, __ATOMIC_RELAXED);
     fprintf(stderr, "[faudio] CreateMasteringVoice -> guest 0x%08X (%p, %uch @ %uHz)\n",
             guest_voice_obj, (void *)mv, vd.InputChannels, vd.InputSampleRate);
     return DW8_S_OK;
@@ -521,6 +530,7 @@ uint32_t dw8_faudio_engine_create_submix_voice(uint32_t guest_engine, uint32_t g
         FAudioVoice_DestroyVoice(sv);
         return DW8_E_FAIL;
     }
+    __atomic_fetch_add(&g_stat_submix_voices, 1u, __ATOMIC_RELAXED);
     return DW8_S_OK;
 }
 
@@ -625,6 +635,7 @@ uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t g
     g_voices[slot].cb_bridge = bridge;
     pthread_mutex_unlock(&g_faudio_lock);
 
+    __atomic_fetch_add(&g_stat_source_voices, 1u, __ATOMIC_RELAXED);
     return DW8_S_OK;
 }
 
@@ -906,7 +917,12 @@ uint32_t dw8_faudio_source_submit_buffer(uint32_t guest_voice, uint32_t buf_va, 
         pwma = &wma;
     }
 
-    return FAudioSourceVoice_SubmitSourceBuffer(v, &fb, pwma);
+    uint32_t hr = FAudioSourceVoice_SubmitSourceBuffer(v, &fb, pwma);
+    if (hr == FAUDIO_OK) {
+        __atomic_fetch_add(&g_stat_buffers_submitted, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_stat_bytes_submitted, (uint64_t)fb.AudioBytes, __ATOMIC_RELAXED);
+    }
+    return hr;
 }
 
 uint32_t dw8_faudio_source_flush_buffers(uint32_t guest_voice) {
@@ -985,6 +1001,24 @@ void dw8_faudio_shutdown(void) {
         g_cb_head = g_cb_tail = g_cb_count = 0;
         pthread_mutex_unlock(&g_cb_lock);
     }
+}
+
+void dw8_faudio_print_stats(void) {
+    uint32_t active_voices = 0;
+    pthread_mutex_lock(&g_faudio_lock);
+    for (int i = 0; i < DW8_MAX_FAUDIO_VOICES; ++i) {
+        if (g_voices[i].used) active_voices++;
+    }
+    pthread_mutex_unlock(&g_faudio_lock);
+    fprintf(stderr,
+            "[faudio] Stats: master=%llu submix=%llu source=%llu active=%u buffers_submitted=%llu bytes_submitted=%llu callbacks=%llu\n",
+            (unsigned long long)g_stat_master_voices,
+            (unsigned long long)g_stat_submix_voices,
+            (unsigned long long)g_stat_source_voices,
+            active_voices,
+            (unsigned long long)g_stat_buffers_submitted,
+            (unsigned long long)g_stat_bytes_submitted,
+            (unsigned long long)g_stat_callbacks_dispatched);
 }
 
 #endif /* DW8_ENABLE_FAUDIO */

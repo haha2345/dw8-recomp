@@ -313,6 +313,20 @@ void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const ch
     return (void *)win;
 }
 
+void dw8_sdl_resize_window(uint32_t guest_hwnd, int width, int height) {
+    if (width <= 0 || height <= 0 || width > 4096 || height > 2160) return;
+    pthread_mutex_lock(&g_sdl_lock);
+    for (int i = 0; i < DW8_MAX_SDL_WINDOWS; ++i) {
+        if (g_windows[i].used && g_windows[i].guest_hwnd == guest_hwnd && g_windows[i].win) {
+            SDL_SetWindowSize(g_windows[i].win, width, height);
+            fprintf(stderr, "[sdl2] Resized SDL_Window %p to %dx%d for HWND 0x%08X\n",
+                    (void *)g_windows[i].win, width, height, guest_hwnd);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sdl_lock);
+}
+
 void dw8_sdl_destroy_window(uint32_t guest_hwnd) {
     pthread_mutex_lock(&g_sdl_lock);
     for (int i = 0; i < DW8_MAX_SDL_WINDOWS; ++i) {

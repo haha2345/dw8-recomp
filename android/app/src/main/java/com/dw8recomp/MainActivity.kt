@@ -1,5 +1,6 @@
 package com.dw8recomp
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -28,8 +29,6 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
 
@@ -42,15 +41,20 @@ import java.io.FileOutputStream
  * - Complete 17-key Graphic Setting & Sound Setting schema matching docs/config_registry_spec.md
  * - Launch Game button driving libdw8recomp.so via JNI
  */
-class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
+class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         init {
+            System.loadLibrary("c++_shared")
+            System.loadLibrary("SDL2")
+            System.loadLibrary("dxvk_d3d9")
             System.loadLibrary("dw8recomp")
         }
 
         private const val PREFS_NAME = "dw8_recomp_rp6_prefs"
         private const val DEFAULT_GAME_DIR = "/storage/emulated/0/DW8"
+        private const val REQ_PICK_GAME_DIR = 1001
+        private const val REQ_PICK_DRIVER_ZIP = 1002
 
         // Matches Launch.exe Resolution table (0x00a03b20 / docs/config_registry_spec.md §2.3)
         private val RESOLUTION_LABELS = arrayOf(
@@ -166,9 +170,31 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var customDriverZipPath: String = ""
     private var syncingPreset = false
 
-    private val folderPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) {
+    @Suppress("DEPRECATION")
+    private fun launchFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_PICK_GAME_DIR)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchDriverZipPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream"))
+        }
+        startActivityForResult(intent, REQ_PICK_DRIVER_ZIP)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        val uri = data.data ?: return
+        when (requestCode) {
+            REQ_PICK_GAME_DIR -> {
                 val resolved = resolveTreeUriToPath(uri)
                 if (resolved != null) {
                     gameDirInput.setText(resolved)
@@ -178,11 +204,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     statusText.text = "Selected URI: $uri (enter POSIX path manually if external)"
                 }
             }
-        }
-
-    private val driverZipPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
+            REQ_PICK_DRIVER_ZIP -> {
                 val imported = importDriverZipToInternalStorage(uri)
                 if (imported != null) {
                     customDriverZipPath = imported
@@ -195,6 +217,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             }
         }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -272,7 +295,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             setPadding(0, dp(6), 0, dp(10))
         }
         dirBtnRow.addView(makeButton("Browse Folder") {
-            folderPickerLauncher.launch(null)
+            launchFolderPicker()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
@@ -300,7 +323,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             setPadding(0, dp(2), 0, dp(6))
         }
         drvBtnRow.addView(makeButton("Pick Custom .zip") {
-            driverZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            launchDriverZipPicker()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
