@@ -168,14 +168,15 @@ cp -f "$CMAKE_DIR/libadrenotools/src/hook/libmain_hook.so"          "$ABI_DIR/"
 cp -f "$CMAKE_DIR/libadrenotools/src/hook/libgsl_alloc_hook.so"     "$ABI_DIR/"
 cp -f "$CMAKE_DIR/libadrenotools/src/hook/libfile_redirect_hook.so" "$ABI_DIR/"
 
-python3 - "$APK_WORK/base.apk" "$APK_WORK/dex" "$ABI_DIR" "$APK_WORK/unaligned.apk" <<'PY'
+python3 - "$APK_WORK/base.apk" "$APK_WORK/dex" "$ABI_DIR" "$REPO_ROOT/android/drivers" "$APK_WORK/unaligned.apk" <<'PY'
 import sys, zipfile
 from pathlib import Path
 
-base_apk = Path(sys.argv[1])
-dex_dir  = Path(sys.argv[2])
-abi_dir  = Path(sys.argv[3])
-out_apk  = Path(sys.argv[4])
+base_apk    = Path(sys.argv[1])
+dex_dir     = Path(sys.argv[2])
+abi_dir     = Path(sys.argv[3])
+drivers_dir = Path(sys.argv[4])
+out_apk     = Path(sys.argv[5])
 
 with zipfile.ZipFile(base_apk, "r") as zin, \
      zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
@@ -196,6 +197,12 @@ with zipfile.ZipFile(base_apk, "r") as zin, \
     # so compressed arm64-v8a .so libs are cleanly extracted at install time.
     for so in sorted(abi_dir.glob("*.so")):
         zout.write(so, f"lib/arm64-v8a/{so.name}", compress_type=zipfile.ZIP_DEFLATED)
+
+    # Bundle pre-verified Adreno 740 Mesa Turnip driver zips into assets/drivers/
+    # (stored uncompressed since they are already zip archives).
+    if drivers_dir.is_dir():
+        for drv_zip in sorted(drivers_dir.glob("*.zip")):
+            zout.write(drv_zip, f"assets/drivers/{drv_zip.name}", compress_type=zipfile.ZIP_STORED)
 PY
 
 "$ZIPALIGN" -f -p 4 "$APK_WORK/unaligned.apk" "$APK_WORK/aligned.apk"
@@ -239,6 +246,8 @@ REQUIRED_ENTRIES=(
     "lib/arm64-v8a/libmain_hook.so"
     "lib/arm64-v8a/libgsl_alloc_hook.so"
     "lib/arm64-v8a/libfile_redirect_hook.so"
+    "assets/drivers/Turnip_v25.3.0_R11.zip"
+    "assets/drivers/Turnip_v26.0.0_R8.zip"
 )
 
 APK_LIST="$(unzip -l "$OUT_APK")"
@@ -250,7 +259,7 @@ for entry in "${REQUIRED_ENTRIES[@]}"; do
 done
 
 echo "--- Verified APK core & native entries ---"
-printf '%s\n' "$APK_LIST" | grep -E "AndroidManifest\.xml|resources\.arsc|classes[0-9]*\.dex|lib/arm64-v8a/"
+printf '%s\n' "$APK_LIST" | grep -E "AndroidManifest\.xml|resources\.arsc|classes[0-9]*\.dex|lib/arm64-v8a/|assets/drivers/"
 
 echo ""
 echo "--- aapt2 dump badging ---"

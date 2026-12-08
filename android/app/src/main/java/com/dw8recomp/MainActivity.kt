@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -255,10 +256,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ensureBundledDriversExtracted()
         requestExternalStorageAccessIfNeeded()
         buildGamepadUi()
         loadPrefs()
         launchButton.requestFocus()
+    }
+
+    private fun ensureBundledDriversExtracted() {
+        val outDir = File(filesDir, "driver_zips").apply { mkdirs() }
+        val bundled = try {
+            assets.list("drivers") ?: emptyArray()
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        for (name in bundled) {
+            if (!name.endsWith(".zip", ignoreCase = true)) continue
+            val dst = File(outDir, name)
+            if (dst.exists() && dst.length() > 0L) continue
+            try {
+                assets.open("drivers/$name").use { input ->
+                    FileOutputStream(dst).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            } catch (_: Exception) {
+                dst.delete()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -918,7 +944,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun runAssetVerification(): String {
-        val res = nativeVerifyAssets(gameDirInput.text.toString().trim())
+        val gameDir = gameDirInput.text.toString().trim()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager() &&
+            (gameDir.startsWith("/storage/emulated/0") || gameDir.startsWith("/sdcard"))) {
+            requestExternalStorageAccessIfNeeded()
+            val msg = "PERMISSION: Grant 'All Files Access' for $gameDir, then retry"
+            statusText.text = msg
+            return msg
+        }
+        val res = nativeVerifyAssets(gameDir)
         statusText.text = res
         return res
     }
@@ -954,6 +989,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         persistPrefs()
         val gameDir = gameDirInput.text.toString().trim()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager() &&
+            (gameDir.startsWith("/storage/emulated/0") || gameDir.startsWith("/sdcard"))) {
+            requestExternalStorageAccessIfNeeded()
+            statusText.text = "PERMISSION: Please grant All Files Access for $gameDir, then press Launch again"
+            return
+        }
         val assetCheck = nativeVerifyAssets(gameDir)
         if (!assetCheck.startsWith("OK:")) {
             statusText.text = assetCheck
@@ -967,16 +1009,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             statusText.text = "ERROR: Failed to write dw8_config.ini"
             return
         }
-        val started = nativeStartGame(gameDir, 0)
-        if (started) {
-            gameRunning = true
-            launcherOverlayVisible = false
-            releaseHeldControls()
-            nativeSetInputGamepadConnected(true)
-            statusText.text = "Launched ($drvResult) — ${nativeGetRuntimeStatus()}"
-            setGameFullscreenMode(true)
-        } else {
-            statusText.text = "Game is already running"
+        // Expand SurfaceView to fullscreen FIRST so ANativeWindow has final dimensions
+        // before dxvk-native creates VkSurfaceKHR / VkSwapchainKHR.
+        launcherOverlayVisible = false
+        releaseHeldControls()
+        setGameFullscreenMode(true)
+        surfaceView.post {
+            val started = nativeStartGame(gameDir, 0)
+            if (started) {
+                gameRunning = true
+                nativeSetInputGamepadConnected(true)
+                statusText.text = "Launched ($drvResult) — ${nativeGetRuntimeStatus()}"
+            } else {
+                launcherOverlayVisible = true
+                setGameFullscreenMode(false)
+                statusText.text = "Game is already running"
+            }
         }
     }
 
@@ -1070,19 +1118,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         tuDebugSpinner.setSelection(p.getInt("tuDebug", 0))
         dxvkHudSpinner.setSelection(p.getInt("dxvkHud", 0))
 
-        // Retroid Pocket 6 recommended defaults: 1920x1080 (index 9), Vsync 60 FPS (1), High (2)
-        resSpinner.setSelection(p.getInt("Resolution", 9))
+        // Retroid Pocket 6 Day-1 safe defaults: 1280x720 (index 3), Vsync 60 FPS (1), Medium (1)
+        // (1920x1080 / High selectable in dropdown after Day-1 verification)
+        resSpinner.setSelection(p.getInt("Resolution", 3))
         windowModeCheck.isChecked = p.getBoolean("WindowMode", false)
         vsyncSpinner.setSelection(p.getInt("Vsync", 1))
         filterSpinner.setSelection(p.getInt("Filter", 1))
-        presetSpinner.setSelection(p.getInt("Setting", 2))
-        charSpinner.setSelection(p.getInt("Character", 2))
-        fogSpinner.setSelection(p.getInt("Fog", 2))
-        lodSpinner.setSelection(p.getInt("LOD", 2))
-        texSpinner.setSelection(p.getInt("Texture", 2))
-        shadowSpinner.setSelection(p.getInt("Shadow", 1))
-        shaderSpinner.setSelection(p.getInt("Shader", 2))
-        postEffectSpinner.setSelection(p.getInt("PostEffect", 2))
+        presetSpinner.setSelection(p.getInt("Setting", 1))
+        charSpinner.setSelection(p.getInt("Character", 1))
+        fogSpinner.setSelection(p.getInt("Fog", 1))
+        lodSpinner.setSelection(p.getInt("LOD", 1))
+        texSpinner.setSelection(p.getInt("Texture", 1))
+        shadowSpinner.setSelection(p.getInt("Shadow", 0))
+        shaderSpinner.setSelection(p.getInt("Shader", 1))
+        postEffectSpinner.setSelection(p.getInt("PostEffect", 1))
         movieSpinner.setSelection(p.getInt("MovieMode", 0))
         langSpinner.setSelection(p.getInt("Language", 1))
 
