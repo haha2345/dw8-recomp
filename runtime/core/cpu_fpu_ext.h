@@ -24,7 +24,7 @@ extern "C" {
  * Used by MSVC CRT _trandisp1 (0x005BEEF0) and _trandisp2 (0x005BEF57)
  * together with fnstsw + xlatb (table at 0x009E431C).
  */
-static inline void op_fxam(CPU *c) {
+static inline void op_fxam(CPU * __restrict c) {
     double v = *fst(c, 0);
     uint32_t sw = c->fpu_sw & ~0x4700u;
     if (signbit(v)) {
@@ -45,7 +45,7 @@ static inline void op_fxam(CPU *c) {
  * Appears once at 0x005B1ED4 (unreachable embedded jump-table dword 0x005B1F37
  * inside MSVC CRT memcpy), implemented faithfully for architectural completeness.
  */
-static inline void op_aaa(CPU *c) {
+static inline void op_aaa(CPU * __restrict c) {
     uint8_t al = R8L(c->eax);
     if ((al & 0x0Fu) > 9u || c->af) {
         SET16(c->eax, (uint16_t)(R16(c->eax) + 0x0106u));

@@ -22,6 +22,14 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef DW8_ENABLE_DXVK_NATIVE
+/* TU-local write-once mirror of dw8_dxvk_is_active() to avoid a cross-TU call + acquire fence per draw/state call */
+static int g_dxvk_active = 0;
+static inline int dw8_dxvk_active_fast(void) {
+    return __builtin_expect(__atomic_load_n(&g_dxvk_active, __ATOMIC_RELAXED), 1);
+}
+#endif
+
 /* ============================================================================
  * Device shader constant register files (SM 3.0: VS 256c/16i/16b, PS 224c/16i/16b)
  * ============================================================================ */
@@ -153,9 +161,10 @@ void dw8_d3d9_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
 }
 
 void dw8_d3d9_print_stats(void) {
+    uint32_t total_draws = g_stat_draws + __atomic_load_n(&g_draws_this_frame, __ATOMIC_RELAXED);
     fprintf(stderr,
             "[d3d9] Stats: frames=%u draws=%u (last_frame=%u peak=%u@f%u) textures=%u VBs=%u IBs=%u RTs=%u VS=%u PS=%u VDecls=%u\n",
-            g_d3d9_frames, g_stat_draws, g_last_frame_draws, g_peak_frame_draws, g_peak_frame_num,
+            g_d3d9_frames, total_draws, g_last_frame_draws, g_peak_frame_draws, g_peak_frame_num,
             g_stat_tex, g_stat_vb, g_stat_ib, g_stat_rt, g_stat_vs, g_stat_ps, g_stat_vdecl);
     dw8_d3d9_ctab_print_stats();
     dw8_xaudio2_print_stats();
@@ -182,7 +191,7 @@ static void d3d_unknown_qi(CPU *c) {
     uint32_t ppv  = DW8_ARG(c, 2);
     if (ppv) wr32(ppv, self);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) dw8_dxvk_addref(self);
+    if (dw8_dxvk_active_fast()) dw8_dxvk_addref(self);
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
@@ -190,7 +199,7 @@ static void d3d_unknown_qi(CPU *c) {
 static void d3d_unknown_addref(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_addref(self));
         return;
     }
@@ -202,7 +211,7 @@ static void d3d_unknown_addref(CPU *c) {
 static void d3d_unknown_release(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_release(self));
         return;
     }
@@ -215,7 +224,7 @@ static void d3d_res_GetDevice(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
     uint32_t out  = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t dev_va = 0;
         uint32_t hr = dw8_dxvk_res_get_device(self, &dev_va);
         if (out) wr32(out, dev_va);
@@ -230,7 +239,7 @@ static void d3d_res_GetDevice(CPU *c) {
 static void d3d_res_GetType(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_get_resource_type(self));
         return;
     }
@@ -332,7 +341,7 @@ static void surf_GetDesc(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
     uint32_t desc = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_surf_get_desc(self, desc));
         return;
     }
@@ -353,7 +362,7 @@ static void surf_LockRect(CPU *c) {
     uint32_t rect  = DW8_ARG(c, 2);
     uint32_t flags = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_surf_lock_rect(self, lr, rect, flags));
         return;
     }
@@ -379,7 +388,7 @@ static void surf_LockRect(CPU *c) {
 static void surf_UnlockRect(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_surf_unlock_rect(self));
         return;
     }
@@ -419,7 +428,7 @@ static uint32_t get_surface_vtbl(void) {
 static void tex_SetLOD(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), lod = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_tex_set_lod(self, lod)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_tex_set_lod(self, lod)); return; }
 #endif
     (void)self; (void)lod;
     DW8_RET_STDCALL(c, 2, 0u);
@@ -427,7 +436,7 @@ static void tex_SetLOD(CPU *c) {
 static void tex_GetLOD(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_tex_get_lod(self)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_tex_get_lod(self)); return; }
 #endif
     (void)self;
     DW8_RET_STDCALL(c, 1, 0u);
@@ -435,7 +444,7 @@ static void tex_GetLOD(CPU *c) {
 static void tex_GetLevelCount(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_tex_get_level_count(self)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_tex_get_level_count(self)); return; }
 #endif
     (void)self;
     DW8_RET_STDCALL(c, 1, 1u);
@@ -443,7 +452,7 @@ static void tex_GetLevelCount(CPU *c) {
 static void tex_GenerateMipSubLevels(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { dw8_dxvk_tex_generate_mip_sublevels(self); DW8_RET_STDCALL_VOID(c, 1); return; }
+    if (dw8_dxvk_active_fast()) { dw8_dxvk_tex_generate_mip_sublevels(self); DW8_RET_STDCALL_VOID(c, 1); return; }
 #endif
     (void)self;
     DW8_RET_STDCALL_VOID(c, 1);
@@ -454,7 +463,7 @@ static void tex_GetLevelDesc(CPU *c) {
     uint32_t level = DW8_ARG(c, 1);
     uint32_t desc  = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_tex_get_level_desc(self, level, desc));
         return;
     }
@@ -475,7 +484,7 @@ static void tex_GetSurfaceLevel(CPU *c) {
     uint32_t level = DW8_ARG(c, 1);
     uint32_t out   = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_tex_get_surface_level(self, level, &surf_va);
         if (out) wr32(out, surf_va);
@@ -499,7 +508,7 @@ static void tex_LockRect(CPU *c) {
     uint32_t rect  = DW8_ARG(c, 3);
     uint32_t flags = DW8_ARG(c, 4);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_tex_lock_rect(self, level, lr, rect, flags));
         return;
     }
@@ -526,7 +535,7 @@ static void tex_UnlockRect(CPU *c) {
     uint32_t self  = DW8_ARG(c, 0);
     uint32_t level = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_tex_unlock_rect(self, level));
         return;
     }
@@ -539,7 +548,7 @@ static void tex_AddDirtyRect(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
     uint32_t rect = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_tex_add_dirty_rect(self, rect));
         return;
     }
@@ -584,7 +593,7 @@ static uint32_t get_texture_vtbl(void) {
 static void cube_GetLevelDesc(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), level = DW8_ARG(c, 1), desc = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_get_level_desc(self, level, desc)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_get_level_desc(self, level, desc)); return; }
 #endif
     (void)level;
     if (desc) {
@@ -599,7 +608,7 @@ static void cube_GetLevelDesc(CPU *c) {
 static void cube_GetCubeMapSurface(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), face = DW8_ARG(c, 1), level = DW8_ARG(c, 2), out = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_cube_get_cubemap_surface(self, face, level, &surf_va);
         if (out) wr32(out, surf_va);
@@ -615,7 +624,7 @@ static void cube_LockRect(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), face = DW8_ARG(c, 1), level = DW8_ARG(c, 2);
     uint32_t lr = DW8_ARG(c, 3), rect = DW8_ARG(c, 4), flags = DW8_ARG(c, 5);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 6, dw8_dxvk_cube_lock_rect(self, face, level, lr, rect, flags)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 6, dw8_dxvk_cube_lock_rect(self, face, level, lr, rect, flags)); return; }
 #endif
     (void)face; (void)level; (void)rect; (void)flags;
     uint32_t w = rd32(self + 0x0C), buf = rd32(self + 0x04);
@@ -631,7 +640,7 @@ static void cube_LockRect(CPU *c) {
 static void cube_UnlockRect(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), face = DW8_ARG(c, 1), level = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_unlock_rect(self, face, level)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_unlock_rect(self, face, level)); return; }
 #endif
     (void)self; (void)face; (void)level;
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
@@ -639,7 +648,7 @@ static void cube_UnlockRect(CPU *c) {
 static void cube_AddDirtyRect(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), face = DW8_ARG(c, 1), rect = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_add_dirty_rect(self, face, rect)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_cube_add_dirty_rect(self, face, rect)); return; }
 #endif
     (void)self; (void)face; (void)rect;
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
@@ -685,7 +694,7 @@ static void buf_Lock(CPU *c) {
     uint32_t ppdata = DW8_ARG(c, 3);
     uint32_t flags  = DW8_ARG(c, 4);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_buf_lock(self, offset, size, ppdata, flags));
         return;
     }
@@ -708,7 +717,7 @@ static void buf_Lock(CPU *c) {
 static void buf_Unlock(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_buf_unlock(self));
         return;
     }
@@ -720,7 +729,7 @@ static void buf_Unlock(CPU *c) {
 static void buf_GetDesc(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), desc = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_buf_get_desc(self, desc));
         return;
     }
@@ -757,7 +766,7 @@ static uint32_t get_buffer_vtbl(void) {
 static void sb_Capture(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_sb_capture(self)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_sb_capture(self)); return; }
 #endif
     (void)self;
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
@@ -765,7 +774,7 @@ static void sb_Capture(CPU *c) {
 static void sb_Apply(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_sb_apply(self)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_sb_apply(self)); return; }
 #endif
     (void)self;
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
@@ -784,7 +793,7 @@ static uint32_t get_stateblock_vtbl(void) {
 static void query_Issue(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), flags = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_query_issue(self, flags)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_query_issue(self, flags)); return; }
 #endif
     (void)self; (void)flags;
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
@@ -792,7 +801,7 @@ static void query_Issue(CPU *c) {
 static void query_GetData(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), data = DW8_ARG(c, 1), sz = DW8_ARG(c, 2), flags = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_query_get_data(self, data, sz, flags)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_query_get_data(self, data, sz, flags)); return; }
 #endif
     (void)self; (void)flags;
     if (data && sz) memset(DW8_PTR(data), 0, sz);
@@ -890,26 +899,26 @@ static void dev_GetDeviceCaps(CPU *c);
 
 static void dev_TestCooperativeLevel(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_test_cooperative_level(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_test_cooperative_level(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 static void dev_GetAvailableTextureMem(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_get_available_texture_mem(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_get_available_texture_mem(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, 512u * 1024u * 1024u);
 }
 static void dev_EvictManagedResources(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_evict_managed_resources(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_evict_managed_resources(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 static void dev_GetDirect3D(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t d3d_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_direct3d(self, &d3d_va);
         if (out) wr32(out, d3d_va);
@@ -923,7 +932,7 @@ static void dev_GetDirect3D(CPU *c) {
 static void dev_GetDisplayMode(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), sc = DW8_ARG(c, 1), pmode = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_display_mode(self, sc, pmode)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_display_mode(self, sc, pmode)); return; }
 #endif
     (void)self; (void)sc;
     if (pmode) { wr32(pmode + 0, 1280u); wr32(pmode + 4, 720u); wr32(pmode + 8, 60u); wr32(pmode + 12, 22u); }
@@ -932,7 +941,7 @@ static void dev_GetDisplayMode(CPU *c) {
 static void dev_GetCreationParameters(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), params = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_creation_parameters(self, params)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_creation_parameters(self, params)); return; }
 #endif
     (void)self; (void)params;
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
@@ -940,7 +949,7 @@ static void dev_GetCreationParameters(CPU *c) {
 static void dev_Reset(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), pp = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_reset(self, pp)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_reset(self, pp)); return; }
 #endif
     (void)self; (void)pp;
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
@@ -952,7 +961,7 @@ static void dev_CreateTexture(CPU *c) {
     uint32_t out = DW8_ARG(c, 7);
     __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t tex_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_texture(self, w, h, levels, usage, fmt, pool, &tex_va);
         if (out) wr32(out, tex_va);
@@ -970,7 +979,7 @@ static void dev_CreateVolumeTexture(CPU *c) {
     uint32_t out = DW8_ARG(c, 8);
     __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t tex_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_volume_texture(self, w, h, depth, levels, usage, fmt, pool, &tex_va);
         if (out) wr32(out, tex_va);
@@ -987,7 +996,7 @@ static void dev_CreateCubeTexture(CPU *c) {
     uint32_t usage = DW8_ARG(c, 3), fmt = DW8_ARG(c, 4), pool = DW8_ARG(c, 5), out = DW8_ARG(c, 6);
     __atomic_fetch_add(&g_stat_tex, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t tex_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_cube_texture(self, edge, levels, usage, fmt, pool, &tex_va);
         if (out) wr32(out, tex_va);
@@ -1004,7 +1013,7 @@ static void dev_CreateVertexBuffer(CPU *c) {
     uint32_t fvf = DW8_ARG(c, 3), pool = DW8_ARG(c, 4), out = DW8_ARG(c, 5);
     __atomic_fetch_add(&g_stat_vb, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t vb_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_vertex_buffer(self, len, usage, fvf, pool, &vb_va);
         if (out) wr32(out, vb_va);
@@ -1021,7 +1030,7 @@ static void dev_CreateIndexBuffer(CPU *c) {
     uint32_t fmt = DW8_ARG(c, 3), pool = DW8_ARG(c, 4), out = DW8_ARG(c, 5);
     __atomic_fetch_add(&g_stat_ib, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t ib_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_index_buffer(self, len, usage, fmt, pool, &ib_va);
         if (out) wr32(out, ib_va);
@@ -1038,7 +1047,7 @@ static void dev_CreateRenderTarget(CPU *c) {
     uint32_t ms = DW8_ARG(c, 4), msq = DW8_ARG(c, 5), lockable = DW8_ARG(c, 6), out = DW8_ARG(c, 7);
     __atomic_fetch_add(&g_stat_rt, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_render_target(self, w, h, fmt, ms, msq, lockable, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1055,7 +1064,7 @@ static void dev_CreateDepthStencilSurface(CPU *c) {
     uint32_t ms = DW8_ARG(c, 4), msq = DW8_ARG(c, 5), discard = DW8_ARG(c, 6), out = DW8_ARG(c, 7);
     __atomic_fetch_add(&g_stat_rt, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_depth_stencil_surface(self, w, h, fmt, ms, msq, discard, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1071,7 +1080,7 @@ static void dev_CreateOffscreenPlainSurface(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), w = DW8_ARG(c, 1), h = DW8_ARG(c, 2);
     uint32_t fmt = DW8_ARG(c, 3), pool = DW8_ARG(c, 4), out = DW8_ARG(c, 5);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_offscreen_plain_surface(self, w, h, fmt, pool, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1085,7 +1094,7 @@ static void dev_CreateOffscreenPlainSurface(CPU *c) {
 }
 static void dev_UpdateSurface(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_update_surface(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
         return;
     }
@@ -1094,7 +1103,7 @@ static void dev_UpdateSurface(CPU *c) {
 }
 static void dev_UpdateTexture(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_update_texture(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
@@ -1103,7 +1112,7 @@ static void dev_UpdateTexture(CPU *c) {
 }
 static void dev_GetRenderTargetData(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_target_data(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
@@ -1112,7 +1121,7 @@ static void dev_GetRenderTargetData(CPU *c) {
 }
 static void dev_StretchRect(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 6, dw8_dxvk_dev_stretch_rect(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5)));
         return;
     }
@@ -1121,7 +1130,7 @@ static void dev_StretchRect(CPU *c) {
 }
 static void dev_ColorFill(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_color_fill(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3)));
         return;
     }
@@ -1131,7 +1140,7 @@ static void dev_ColorFill(CPU *c) {
 static void dev_GetBackBuffer(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), sc = DW8_ARG(c, 1), bb = DW8_ARG(c, 2), type = DW8_ARG(c, 3), out = DW8_ARG(c, 4);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_back_buffer(self, sc, bb, type, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1145,7 +1154,7 @@ static void dev_GetBackBuffer(CPU *c) {
 }
 static void dev_SetRenderTarget(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_render_target(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
@@ -1155,7 +1164,7 @@ static void dev_SetRenderTarget(CPU *c) {
 static void dev_GetRenderTarget(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), idx = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_render_target(self, idx, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1169,7 +1178,7 @@ static void dev_GetRenderTarget(CPU *c) {
 }
 static void dev_SetDepthStencilSurface(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_depth_stencil_surface(DW8_ARG(c, 0), DW8_ARG(c, 1)));
         return;
     }
@@ -1179,7 +1188,7 @@ static void dev_SetDepthStencilSurface(CPU *c) {
 static void dev_GetDepthStencilSurface(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t surf_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_depth_stencil_surface(self, &surf_va);
         if (out) wr32(out, surf_va);
@@ -1193,19 +1202,19 @@ static void dev_GetDepthStencilSurface(CPU *c) {
 }
 static void dev_BeginScene(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_begin_scene(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_begin_scene(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 static void dev_EndScene(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_end_scene(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_end_scene(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 static void dev_Clear(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t z_bits = DW8_ARG(c, 5);
         float z = 1.0f;
         memcpy(&z, &z_bits, 4);
@@ -1218,26 +1227,26 @@ static void dev_Clear(CPU *c) {
 }
 static void dev_SetTransform(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_transform(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_transform(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_GetTransform(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_transform(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_transform(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetViewport(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_viewport(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_viewport(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetViewport(CPU *c) {
     uint32_t vp = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_viewport(DW8_ARG(c, 0), vp)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_viewport(DW8_ARG(c, 0), vp)); return; }
 #endif
     if (vp) {
         wr32(vp + 0, 0); wr32(vp + 4, 0); wr32(vp + 8, 1280); wr32(vp + 12, 720);
@@ -1247,20 +1256,20 @@ static void dev_GetViewport(CPU *c) {
 }
 static void dev_SetRenderState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_GetRenderState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_CreateStateBlock(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), type = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t sb_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_state_block(self, type, &sb_va);
         if (out) wr32(out, sb_va);
@@ -1274,14 +1283,14 @@ static void dev_CreateStateBlock(CPU *c) {
 }
 static void dev_BeginStateBlock(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_begin_state_block(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_dev_begin_state_block(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 static void dev_EndStateBlock(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t sb_va = 0;
         uint32_t hr = dw8_dxvk_dev_end_state_block(self, &sb_va);
         if (out) wr32(out, sb_va);
@@ -1296,7 +1305,7 @@ static void dev_EndStateBlock(CPU *c) {
 static void dev_GetTexture(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), stage = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t tex_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_texture(self, stage, &tex_va);
         if (out) wr32(out, tex_va);
@@ -1310,38 +1319,38 @@ static void dev_GetTexture(CPU *c) {
 }
 static void dev_SetTexture(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_texture(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_texture(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2))); return; }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_GetTextureStageState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
 #endif
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_SetTextureStageState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_texture_stage_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
 #endif
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_GetSamplerState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_get_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
 #endif
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_SetSamplerState(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_set_sampler_state(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3))); return; }
 #endif
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_ValidateDevice(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_validate_device(self, out)); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_validate_device(self, out)); return; }
 #endif
     (void)self;
     if (out) wr32(out, 1u);
@@ -1349,13 +1358,13 @@ static void dev_ValidateDevice(CPU *c) {
 }
 static void dev_SetScissorRect(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_scissor_rect(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_scissor_rect(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetScissorRect(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_scissor_rect(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_scissor_rect(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
@@ -1364,7 +1373,7 @@ static void dev_CreateVertexDeclaration(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), elems = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
     __atomic_fetch_add(&g_stat_vdecl, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t decl_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_vertex_declaration(self, elems, &decl_va);
         if (out) wr32(out, decl_va);
@@ -1378,14 +1387,14 @@ static void dev_CreateVertexDeclaration(CPU *c) {
 }
 static void dev_SetVertexDeclaration(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_declaration(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_declaration(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetVertexDeclaration(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t decl_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_vertex_declaration(self, &decl_va);
         if (out) wr32(out, decl_va);
@@ -1399,13 +1408,13 @@ static void dev_GetVertexDeclaration(CPU *c) {
 }
 static void dev_SetFVF(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetFVF(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_fvf(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
@@ -1417,7 +1426,7 @@ static void dev_CreateVertexShader(CPU *c) {
         fprintf(stderr, "[d3d9] CreateVertexShader #%u (func=0x%08X)\n", n, func);
     }
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t vs_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_vertex_shader(self, func, &vs_va);
         if (out) wr32(out, vs_va);
@@ -1431,14 +1440,14 @@ static void dev_CreateVertexShader(CPU *c) {
 }
 static void dev_SetVertexShader(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_vertex_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetVertexShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t vs_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_vertex_shader(self, &vs_va);
         if (out) wr32(out, vs_va);
@@ -1458,7 +1467,7 @@ static void dev_CreatePixelShader(CPU *c) {
         fprintf(stderr, "[d3d9] CreatePixelShader #%u (func=0x%08X)\n", n, func);
     }
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t ps_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_pixel_shader(self, func, &ps_va);
         if (out) wr32(out, ps_va);
@@ -1472,14 +1481,14 @@ static void dev_CreatePixelShader(CPU *c) {
 }
 static void dev_SetPixelShader(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_pixel_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_pixel_shader(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetPixelShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t ps_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_pixel_shader(self, &ps_va);
         if (out) wr32(out, ps_va);
@@ -1494,7 +1503,7 @@ static void dev_GetPixelShader(CPU *c) {
 
 static void dev_SetStreamSource(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_set_stream_source(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
         return;
     }
@@ -1504,7 +1513,7 @@ static void dev_SetStreamSource(CPU *c) {
 static void dev_GetStreamSource(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), st = DW8_ARG(c, 1), out_vb = DW8_ARG(c, 2), out_off = DW8_ARG(c, 3), out_str = DW8_ARG(c, 4);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t vb_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_stream_source(self, st, &vb_va, out_off, out_str);
         if (out_vb) wr32(out_vb, vb_va);
@@ -1517,7 +1526,7 @@ static void dev_GetStreamSource(CPU *c) {
 }
 static void dev_SetStreamSourceFreq(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_set_stream_source_freq(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
@@ -1526,14 +1535,14 @@ static void dev_SetStreamSourceFreq(CPU *c) {
 }
 static void dev_SetIndices(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_indices(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_set_indices(DW8_ARG(c, 0), DW8_ARG(c, 1))); return; }
 #endif
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 static void dev_GetIndices(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), out = DW8_ARG(c, 1);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t ib_va = 0;
         uint32_t hr = dw8_dxvk_dev_get_indices(self, &ib_va);
         if (out) wr32(out, ib_va);
@@ -1549,7 +1558,7 @@ static void dev_GetIndices(CPU *c) {
 static void dev_CreateQuery(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), type = DW8_ARG(c, 1), out = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t q_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_query(self, type, out ? &q_va : NULL);
         if (out) wr32(out, q_va);
@@ -1563,10 +1572,9 @@ static void dev_CreateQuery(CPU *c) {
 }
 
 static void dev_DrawPrimitive(CPU *c) {
-    __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_draw_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3)));
         return;
     }
@@ -1574,10 +1582,9 @@ static void dev_DrawPrimitive(CPU *c) {
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 static void dev_DrawIndexedPrimitive(CPU *c) {
-    __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 7, dw8_dxvk_dev_draw_indexed_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), (int32_t)DW8_ARG(c, 2),
                                                                   DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5), DW8_ARG(c, 6)));
         return;
@@ -1586,10 +1593,9 @@ static void dev_DrawIndexedPrimitive(CPU *c) {
     DW8_RET_STDCALL(c, 7, DW8_S_OK);
 }
 static void dev_DrawPrimitiveUP(CPU *c) {
-    __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_dev_draw_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4)));
         return;
     }
@@ -1597,10 +1603,9 @@ static void dev_DrawPrimitiveUP(CPU *c) {
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 static void dev_DrawIndexedPrimitiveUP(CPU *c) {
-    __atomic_fetch_add(&g_stat_draws, 1u, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 9, dw8_dxvk_dev_draw_indexed_primitive_up(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3),
                                                                      DW8_ARG(c, 4), DW8_ARG(c, 5), DW8_ARG(c, 6), DW8_ARG(c, 7), DW8_ARG(c, 8)));
         return;
@@ -1612,6 +1617,7 @@ static void dev_DrawIndexedPrimitiveUP(CPU *c) {
 static void dev_Present(CPU *c) {
     uint32_t frame = __atomic_add_fetch(&g_d3d9_frames, 1u, __ATOMIC_RELAXED);
     uint32_t fdraws = __atomic_exchange_n(&g_draws_this_frame, 0u, __ATOMIC_RELAXED);
+    g_stat_draws += fdraws;
     g_last_frame_draws = fdraws;
     if (fdraws > g_peak_frame_draws) {
         g_peak_frame_draws = fdraws;
@@ -1638,7 +1644,7 @@ static void dev_Present(CPU *c) {
     dw8_input_script_tick(frame);
     uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         hr = dw8_dxvk_dev_present(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4), frame);
     }
 #endif
@@ -1858,7 +1864,7 @@ static void fill_d3dcaps9(uint32_t caps_va) {
 
 static void dev_GetDeviceCaps(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 2, dw8_dxvk_dev_get_device_caps(DW8_ARG(c, 0), DW8_ARG(c, 1)));
         return;
     }
@@ -1872,7 +1878,7 @@ static void dev_GetDeviceCaps(CPU *c) {
  * ============================================================================ */
 static void d3d9_GetAdapterCount(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_d3d9_get_adapter_count(DW8_ARG(c, 0))); return; }
+    if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 1, dw8_dxvk_d3d9_get_adapter_count(DW8_ARG(c, 0))); return; }
 #endif
     DW8_RET_STDCALL(c, 1, 1u);
 }
@@ -1880,7 +1886,7 @@ static void d3d9_GetAdapterCount(CPU *c) {
 static void d3d9_GetAdapterIdentifier(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), adapter = DW8_ARG(c, 1), flags = DW8_ARG(c, 2), id_va = DW8_ARG(c, 3);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_d3d9_get_adapter_identifier(self, adapter, flags, id_va));
         return;
     }
@@ -1898,7 +1904,7 @@ static void d3d9_GetAdapterIdentifier(CPU *c) {
 
 static void d3d9_GetAdapterModeCount(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_d3d9_get_adapter_mode_count(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
@@ -1909,7 +1915,7 @@ static void d3d9_GetAdapterModeCount(CPU *c) {
 static void d3d9_EnumAdapterModes(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), adapter = DW8_ARG(c, 1), fmt = DW8_ARG(c, 2), mode = DW8_ARG(c, 3), pmode = DW8_ARG(c, 4);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_d3d9_enum_adapter_modes(self, adapter, fmt, mode, pmode));
         return;
     }
@@ -1927,7 +1933,7 @@ static void d3d9_EnumAdapterModes(CPU *c) {
 static void d3d9_GetAdapterDisplayMode(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), adapter = DW8_ARG(c, 1), pmode = DW8_ARG(c, 2);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_d3d9_get_adapter_display_mode(self, adapter, pmode));
         return;
     }
@@ -1944,7 +1950,7 @@ static void d3d9_GetAdapterDisplayMode(CPU *c) {
 
 static void d3d9_CheckDeviceType(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 6, dw8_dxvk_d3d9_check_device_type(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2),
                                                               DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5)));
         return;
@@ -1955,7 +1961,7 @@ static void d3d9_CheckDeviceType(CPU *c) {
 
 static void d3d9_CheckDeviceFormat(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 7, dw8_dxvk_d3d9_check_device_format(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2),
                                                                 DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5), DW8_ARG(c, 6)));
         return;
@@ -1967,7 +1973,7 @@ static void d3d9_CheckDeviceFormat(CPU *c) {
 static void d3d9_CheckDeviceMultiSampleType(CPU *c) {
     uint32_t pq = DW8_ARG(c, 6);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 7, dw8_dxvk_d3d9_check_device_multisample_type(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2),
                                                                           DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5), pq));
         return;
@@ -1979,7 +1985,7 @@ static void d3d9_CheckDeviceMultiSampleType(CPU *c) {
 
 static void d3d9_CheckDepthStencilMatch(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 6, dw8_dxvk_d3d9_check_depth_stencil_match(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2),
                                                                       DW8_ARG(c, 3), DW8_ARG(c, 4), DW8_ARG(c, 5)));
         return;
@@ -1990,7 +1996,7 @@ static void d3d9_CheckDepthStencilMatch(CPU *c) {
 
 static void d3d9_CheckDeviceFormatConversion(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 5, dw8_dxvk_d3d9_check_device_format_conversion(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2),
                                                                            DW8_ARG(c, 3), DW8_ARG(c, 4)));
         return;
@@ -2001,7 +2007,7 @@ static void d3d9_CheckDeviceFormatConversion(CPU *c) {
 
 static void d3d9_GetDeviceCaps(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_d3d9_get_device_caps(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3)));
         return;
     }
@@ -2023,7 +2029,7 @@ static void d3d9_CreateDevice(CPU *c) {
     uint32_t pp       = DW8_ARG(c, 5);
     uint32_t out      = DW8_ARG(c, 6);
 #ifdef DW8_ENABLE_DXVK_NATIVE
-    if (dw8_dxvk_is_active()) {
+    if (dw8_dxvk_active_fast()) {
         uint32_t dev_va = 0;
         uint32_t hr = dw8_dxvk_d3d9_create_device(self, adapter, dev_type, hwnd, flags, pp, &dev_va);
         if (out) wr32(out, dev_va);
@@ -2087,6 +2093,7 @@ static void shim_Direct3DCreate9(CPU *c) {
         DW8_RET_STDCALL(c, 1, 0u);
         return;
     }
+    __atomic_store_n(&g_dxvk_active, 1, __ATOMIC_RELEASE);
 #else
     fprintf(stderr, "[d3d9] Direct3DCreate9(sdk=0x%X) -> IDirect3D9 0x%08X (stub)\n", sdk_ver, obj);
 #endif

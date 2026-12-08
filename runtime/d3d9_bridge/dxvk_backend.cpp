@@ -20,6 +20,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -47,6 +48,7 @@ struct ObjEntry {
     uint32_t            height = 0;
     uint32_t            usage = 0;
     uint32_t            guest_focus_hwnd = 0;
+    bool                has_shadow = false;
 };
 
 struct alignas(64) FastCacheSlot {
@@ -80,9 +82,10 @@ struct LockShadow {
 };
 
 std::recursive_mutex g_mtx;
-std::unordered_map<uint32_t, ObjEntry>   g_guest_to_obj;
-std::unordered_map<IUnknown *, uint32_t> g_real_to_guest;
-std::unordered_map<uint64_t, LockShadow> g_shadows;
+std::unordered_map<uint32_t, ObjEntry>              g_guest_to_obj;
+std::unordered_map<IUnknown *, uint32_t>            g_real_to_guest;
+std::unordered_map<uint64_t, LockShadow>            g_shadows;
+std::unordered_map<uint32_t, std::vector<uint64_t>> g_obj_shadow_keys;
 
 std::atomic<IDirect3DDevice9 *> g_active_device{nullptr};
 std::atomic<uint32_t>           g_active_device_va{0};
@@ -150,7 +153,8 @@ static inline uint32_t hr_u32(HRESULT hr) {
 }
 
 static inline uint32_t fast_cache_index(uint32_t guest_va) {
-    return ((guest_va >> 4) ^ (guest_va >> 20)) & kFastCacheMask;
+    /* Guest D3D9 COM objects are allocated in 32-byte slots; shift by 5 to use all 65,536 slots densely. */
+    return ((guest_va >> 5) ^ (guest_va >> 21)) & kFastCacheMask;
 }
 
 /* Always called while holding g_mtx (single-writer seqlock protocol). */
@@ -271,11 +275,20 @@ static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
 template <typename T>
 static inline T *lookup_as(uint32_t guest_va) {
     if (__builtin_expect(!guest_va, 0)) return nullptr;
-    /* O(1) zero-lock active device fast path */
-    if (__builtin_expect(guest_va == g_active_device_va.load(std::memory_order_acquire), 1)) {
-        IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
-        if (__builtin_expect(dev != nullptr, 1)) {
-            return static_cast<T *>(static_cast<IUnknown *>(dev));
+    /* O(1) zero-lock active device fast path (only relevant for Device / IUnknown queries) */
+    if constexpr (std::is_same_v<T, IDirect3DDevice9>) {
+        if (__builtin_expect(guest_va == g_active_device_va.load(std::memory_order_acquire), 1)) {
+            IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
+            if (__builtin_expect(dev != nullptr, 1)) {
+                return dev;
+            }
+        }
+    } else if constexpr (std::is_same_v<T, IUnknown>) {
+        if (guest_va == g_active_device_va.load(std::memory_order_acquire)) {
+            IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
+            if (dev != nullptr) {
+                return static_cast<IUnknown *>(dev);
+            }
         }
     }
     /* O(1) zero-lock direct-mapped seqlock cache for textures/buffers/shaders/surfaces */
@@ -319,18 +332,34 @@ static uint32_t ensure_shadow_buf(LockShadow &ls, uint32_t needed_bytes) {
     return ls.shadow_va;
 }
 
-static void free_shadows_for_object(uint32_t guest_obj) {
-    std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    for (auto it = g_shadows.begin(); it != g_shadows.end(); ) {
-        if ((it->first >> 16) == static_cast<uint64_t>(guest_obj)) {
+/* Always called while holding g_mtx. Registers lock_key for O(1) cleanup on release. */
+static LockShadow &get_or_create_shadow_locked(uint32_t guest_obj, uint16_t subres_key) {
+    uint64_t key = make_lock_key(guest_obj, subres_key);
+    auto [it, inserted] = g_shadows.try_emplace(key);
+    if (inserted) {
+        g_obj_shadow_keys[guest_obj].push_back(key);
+        auto oit = g_guest_to_obj.find(guest_obj);
+        if (oit != g_guest_to_obj.end()) {
+            oit->second.has_shadow = true;
+        }
+    }
+    return it->second;
+}
+
+/* Always called while holding g_mtx. Strictly O(k) in shadows owned by guest_obj (never scans g_shadows). */
+static void free_shadows_for_object_locked(uint32_t guest_obj) {
+    auto sit = g_obj_shadow_keys.find(guest_obj);
+    if (sit == g_obj_shadow_keys.end()) return;
+    for (uint64_t key : sit->second) {
+        auto it = g_shadows.find(key);
+        if (it != g_shadows.end()) {
             if (it->second.shadow_va) {
                 dw8_heap_free(it->second.shadow_va);
             }
-            it = g_shadows.erase(it);
-        } else {
-            ++it;
+            g_shadows.erase(it);
         }
     }
+    g_obj_shadow_keys.erase(sit);
 }
 
 /* Compute memory rows & byte width of a locked 2D rect for both block-compressed and linear D3DFORMATs. */
@@ -510,21 +539,24 @@ static uint32_t bridge_lock_2d(uint32_t guest_obj, uint16_t subres_key,
     if (total_sz64 > 256ULL * 1024ULL * 1024ULL) total_sz64 = 256ULL * 1024ULL * 1024ULL;
     uint32_t total_sz = static_cast<uint32_t>(total_sz64);
 
-    std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    LockShadow &ls = g_shadows[make_lock_key(guest_obj, subres_key)];
-    uint32_t sva = ensure_shadow_buf(ls, total_sz);
-    if (!sva) {
-        return hr_u32(E_OUTOFMEMORY);
-    }
+    uint32_t sva = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        LockShadow &ls = get_or_create_shadow_locked(guest_obj, subres_key);
+        sva = ensure_shadow_buf(ls, total_sz);
+        if (!sva) {
+            return hr_u32(E_OUTOFMEMORY);
+        }
 
-    ls.real_ptr = real_lr.pBits;
-    ls.pitch = pitch;
-    ls.rows = rows;
-    ls.copy_row_bytes = copy_row;
-    ls.linear_size = 0;
-    ls.flags = flags;
-    ls.has_subrect = has_subrect;
-    ls.locked = true;
+        ls.real_ptr = real_lr.pBits;
+        ls.pitch = pitch;
+        ls.rows = rows;
+        ls.copy_row_bytes = copy_row;
+        ls.linear_size = 0;
+        ls.flags = flags;
+        ls.has_subrect = has_subrect;
+        ls.locked = true;
+    }
 
     if (real_lr.pBits && !(flags & D3DLOCK_DISCARD)) {
         uint8_t *dst = static_cast<uint8_t *>(DW8_PTR(sva));
@@ -548,26 +580,44 @@ static uint32_t bridge_lock_2d(uint32_t guest_obj, uint16_t subres_key,
 }
 
 static void bridge_unlock_2d_commit(uint32_t guest_obj, uint16_t subres_key) {
-    std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto it = g_shadows.find(make_lock_key(guest_obj, subres_key));
-    if (it == g_shadows.end()) return;
-    LockShadow &ls = it->second;
-    if (ls.locked) {
-        if (!(ls.flags & D3DLOCK_READONLY) && ls.real_ptr && ls.shadow_va && ls.rows > 0) {
-            uint8_t *dst = static_cast<uint8_t *>(ls.real_ptr);
-            const uint8_t *src = static_cast<const uint8_t *>(DW8_PTR(ls.shadow_va));
-            if (!ls.has_subrect) {
-                std::memcpy(dst, src, static_cast<size_t>(ls.pitch) * ls.rows);
-            } else {
-                for (uint32_t r = 0; r < ls.rows; ++r) {
-                    std::memcpy(dst + static_cast<size_t>(r) * ls.pitch,
-                                src + static_cast<size_t>(r) * ls.pitch,
-                                ls.copy_row_bytes);
-                }
+    void    *real_ptr = nullptr;
+    uint32_t shadow_va = 0;
+    uint32_t pitch = 0;
+    uint32_t rows = 0;
+    uint32_t copy_row_bytes = 0;
+    bool     has_subrect = false;
+    bool     do_copy = false;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        auto it = g_shadows.find(make_lock_key(guest_obj, subres_key));
+        if (it == g_shadows.end()) return;
+        LockShadow &ls = it->second;
+        if (ls.locked) {
+            if (!(ls.flags & D3DLOCK_READONLY) && ls.real_ptr && ls.shadow_va && ls.rows > 0) {
+                real_ptr       = ls.real_ptr;
+                shadow_va      = ls.shadow_va;
+                pitch          = ls.pitch;
+                rows           = ls.rows;
+                copy_row_bytes = ls.copy_row_bytes;
+                has_subrect    = ls.has_subrect;
+                do_copy        = true;
+            }
+            ls.locked = false;
+            ls.real_ptr = nullptr;
+        }
+    }
+    if (do_copy) {
+        uint8_t *dst = static_cast<uint8_t *>(real_ptr);
+        const uint8_t *src = static_cast<const uint8_t *>(DW8_PTR(shadow_va));
+        if (!has_subrect) {
+            std::memcpy(dst, src, static_cast<size_t>(pitch) * rows);
+        } else {
+            for (uint32_t r = 0; r < rows; ++r) {
+                std::memcpy(dst + static_cast<size_t>(r) * pitch,
+                            src + static_cast<size_t>(r) * pitch,
+                            copy_row_bytes);
             }
         }
-        ls.locked = false;
-        ls.real_ptr = nullptr;
     }
 }
 
@@ -700,28 +750,35 @@ uint32_t dw8_dxvk_addref(uint32_t guest_obj) {
 }
 
 uint32_t dw8_dxvk_release(uint32_t guest_obj) {
-    IUnknown *u = nullptr;
-    {
-        std::lock_guard<std::recursive_mutex> lk(g_mtx);
-        auto it = g_guest_to_obj.find(guest_obj);
-        if (it == g_guest_to_obj.end()) return 1u;
-        u = it->second.ptr;
-    }
-    if (!u) return 0u;
+    IUnknown *u = lookup_as<IUnknown>(guest_obj);
+    if (__builtin_expect(!u, 0)) return 1u;
     ULONG rc = u->Release();
-    if (rc == 0) {
-        free_shadows_for_object(guest_obj);
+    if (__builtin_expect(rc == 0, 0)) {
+        bool recycled = false;
         {
             std::lock_guard<std::recursive_mutex> lk(g_mtx);
-            fast_cache_invalidate_locked(guest_obj);
-            if (u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
-                g_active_device_va.store(0u, std::memory_order_release);
-                g_active_device.store(nullptr, std::memory_order_release);
+            auto it = g_guest_to_obj.find(guest_obj);
+            if (it != g_guest_to_obj.end() && it->second.ptr == u) {
+                bool had_shadow = it->second.has_shadow;
+                fast_cache_invalidate_locked(guest_obj);
+                if (u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
+                    g_active_device_va.store(0u, std::memory_order_release);
+                    g_active_device.store(nullptr, std::memory_order_release);
+                }
+                auto rit = g_real_to_guest.find(u);
+                if (rit != g_real_to_guest.end() && rit->second == guest_obj) {
+                    g_real_to_guest.erase(rit);
+                }
+                g_guest_to_obj.erase(it);
+                if (had_shadow) {
+                    free_shadows_for_object_locked(guest_obj);
+                }
+                recycled = true;
             }
-            g_real_to_guest.erase(u);
-            g_guest_to_obj.erase(guest_obj);
         }
-        dw8_d3d9_recycle_guest_obj(guest_obj);
+        if (recycled) {
+            dw8_d3d9_recycle_guest_obj(guest_obj);
+        }
     }
     return static_cast<uint32_t>(rc);
 }
@@ -1869,19 +1926,22 @@ uint32_t dw8_dxvk_buf_lock(uint32_t buf_va, uint32_t offset, uint32_t size,
     }
     if (lock_bytes == 0) lock_bytes = 64u;
 
-    std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    LockShadow &ls = g_shadows[make_lock_key(buf_va, 0)];
-    uint32_t sva = ensure_shadow_buf(ls, lock_bytes);
-    if (!sva) {
-        if (e.kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(e.ptr)->Unlock();
-        else static_cast<IDirect3DIndexBuffer9 *>(e.ptr)->Unlock();
-        return hr_u32(E_OUTOFMEMORY);
-    }
+    uint32_t sva = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        LockShadow &ls = get_or_create_shadow_locked(buf_va, 0);
+        sva = ensure_shadow_buf(ls, lock_bytes);
+        if (!sva) {
+            if (e.kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(e.ptr)->Unlock();
+            else static_cast<IDirect3DIndexBuffer9 *>(e.ptr)->Unlock();
+            return hr_u32(E_OUTOFMEMORY);
+        }
 
-    ls.real_ptr = real_ptr;
-    ls.linear_size = lock_bytes;
-    ls.flags = flags;
-    ls.locked = true;
+        ls.real_ptr = real_ptr;
+        ls.linear_size = lock_bytes;
+        ls.flags = flags;
+        ls.locked = true;
+    }
 
     /* Skip expensive GPU-to-guest VRAM readback for D3DLOCK_DISCARD or D3DUSAGE_WRITEONLY buffers */
     if (real_ptr && !(flags & D3DLOCK_DISCARD) && !(e.usage & D3DUSAGE_WRITEONLY)) {
@@ -1896,17 +1956,26 @@ uint32_t dw8_dxvk_buf_unlock(uint32_t buf_va) {
     ObjEntry e;
     if (!lookup_entry(buf_va, &e) || !e.ptr) return hr_u32(D3D_OK);
 
+    void    *real_ptr = nullptr;
+    uint32_t shadow_va = 0;
+    uint32_t linear_size = 0;
     {
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
         auto it = g_shadows.find(make_lock_key(buf_va, 0));
         if (it != g_shadows.end() && it->second.locked) {
             LockShadow &ls = it->second;
             if (!(ls.flags & D3DLOCK_READONLY) && ls.real_ptr && ls.shadow_va && ls.linear_size > 0) {
-                std::memcpy(ls.real_ptr, DW8_PTR(ls.shadow_va), ls.linear_size);
+                real_ptr    = ls.real_ptr;
+                shadow_va   = ls.shadow_va;
+                linear_size = ls.linear_size;
             }
             ls.locked = false;
             ls.real_ptr = nullptr;
         }
+    }
+
+    if (linear_size > 0) {
+        std::memcpy(real_ptr, DW8_PTR(shadow_va), linear_size);
     }
 
     if (e.kind == DW8_D3D9_KIND_VBUFFER) {
