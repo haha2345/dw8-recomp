@@ -62,7 +62,7 @@ if [[ -f "${LIFTED_LIB}" ]]; then
     ${CC} ${CFLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime.a" \
-        -o "${BUILD_DIR}/dw8_host" -lstdc++ -lpthread -lm
+        -o "${BUILD_DIR}/dw8_host" -lstdc++ -lpthread -lm -ldl
     echo "[build_host] Built: ${BUILD_DIR}/dw8_host"
 else
     echo "[build_host] Note: ${LIFTED_LIB} not present yet (skipping dw8_host link; smoke_test ready)"

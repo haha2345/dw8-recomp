@@ -104,6 +104,18 @@ static void faudio_wav_write_hdr(FILE *fp, uint32_t rate, uint32_t ch, uint32_t 
     fseek(fp, 0, SEEK_SET); (void)fwrite(h, 1, 44, fp);
 }
 
+static void faudio_wav_finalize(void) {
+    pthread_mutex_lock(&g_wav_lock);
+    if (g_wav_fp) {
+        if (g_wav_eng) { FAudio_SetEngineProcedureEXT(g_wav_eng, NULL, NULL); g_wav_eng = NULL; }
+        faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, g_wav_bytes);
+        fflush(g_wav_fp);
+        fclose(g_wav_fp);
+        g_wav_fp = NULL;
+    }
+    pthread_mutex_unlock(&g_wav_lock);
+}
+
 static void FAUDIOCALL faudio_wav_tee(FAudioEngineCallEXT def_proc, FAudio *audio, float *out, void *u) {
     (void)u; def_proc(audio, out);
     pthread_mutex_lock(&g_wav_lock);
@@ -533,6 +545,7 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
             uint32_t q = (init_flags & FAUDIO_1024_QUANTUM) ? (uint32_t)(vd.InputSampleRate / (1000.0 / (64.0 / 3.0))) : (vd.InputSampleRate / 100u);
             g_wav_eng = eng; g_wav_rate = vd.InputSampleRate; g_wav_ch = vd.InputChannels; g_wav_floats = q * vd.InputChannels; g_wav_bytes = 0;
             faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, 0u);
+            atexit(faudio_wav_finalize);
             FAudio_SetEngineProcedureEXT(eng, faudio_wav_tee, NULL);
             fprintf(stderr, "[faudio] Capturing mixed IEEE-float WAV -> %s (%uch @ %uHz)\n", wav_path, g_wav_ch, g_wav_rate);
         }
@@ -1035,13 +1048,7 @@ uint32_t dw8_faudio_source_set_sample_rate(uint32_t guest_voice, uint32_t new_ra
 }
 
 void dw8_faudio_shutdown(void) {
-    pthread_mutex_lock(&g_wav_lock);
-    if (g_wav_fp) {
-        if (g_wav_eng) { FAudio_SetEngineProcedureEXT(g_wav_eng, NULL, NULL); g_wav_eng = NULL; }
-        faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, g_wav_bytes);
-        fclose(g_wav_fp); g_wav_fp = NULL;
-    }
-    pthread_mutex_unlock(&g_wav_lock);
+    faudio_wav_finalize();
     pthread_mutex_lock(&g_cb_lock);
     int was_started = g_cb_thread_started;
     g_cb_shutdown = 1;

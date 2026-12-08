@@ -9,6 +9,7 @@
  * Without DW8_ENABLE_DXVK_NATIVE, runs in lightweight headless stub mode so
  * smoke_test and offline bring-up continue to work with zero Vulkan dependency.
  */
+#define _POSIX_C_SOURCE 200809L
 #include "d3d9_ctab.h"
 #include "dxvk_backend.h"
 #include "../core/dispatch.h"
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ============================================================================
  * Device shader constant register files (SM 3.0: VS 256c/16i/16b, PS 224c/16i/16b)
@@ -103,6 +105,26 @@ static uint32_t g_draws_this_frame = 0;
 static uint32_t g_last_frame_draws = 0;
 static uint32_t g_peak_frame_draws = 0;
 static uint32_t g_peak_frame_num   = 0;
+
+/* Optional per-frame CPU/wall telemetry when DW8_FRAME_STATS_CSV=<path> is set (zero overhead when unset) */
+static FILE    *g_frame_csv = NULL;
+static int      g_frame_csv_inited = 0;
+static uint64_t g_prev_wall_ns = 0;
+static uint64_t g_prev_cpu_ns  = 0;
+
+static uint64_t dw8_now_ns(clockid_t clk) {
+    struct timespec ts;
+    clock_gettime(clk, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void dw8_frame_csv_close(void) {
+    if (g_frame_csv) {
+        fflush(g_frame_csv);
+        fclose(g_frame_csv);
+        g_frame_csv = NULL;
+    }
+}
 
 void dw8_d3d9_set_max_frames(uint32_t max_frames) {
     g_d3d9_max_frames = max_frames;
@@ -1595,6 +1617,24 @@ static void dev_Present(CPU *c) {
         g_peak_frame_draws = fdraws;
         g_peak_frame_num   = frame;
     }
+    if (!g_frame_csv_inited) {
+        g_frame_csv_inited = 1;
+        const char *csv_path = getenv("DW8_FRAME_STATS_CSV");
+        if (csv_path && csv_path[0]) {
+            g_frame_csv = fopen(csv_path, "w");
+            if (g_frame_csv) {
+                fprintf(g_frame_csv, "frame,fdraws,wall_us,cpu_us,present_us\n");
+                atexit(dw8_frame_csv_close);
+                g_prev_wall_ns = dw8_now_ns(CLOCK_MONOTONIC);
+                g_prev_cpu_ns  = dw8_now_ns(CLOCK_THREAD_CPUTIME_ID);
+            }
+        }
+    }
+    uint64_t t_pre_wall = 0, t_pre_cpu = 0;
+    if (g_frame_csv) {
+        t_pre_wall = dw8_now_ns(CLOCK_MONOTONIC);
+        t_pre_cpu  = dw8_now_ns(CLOCK_THREAD_CPUTIME_ID);
+    }
     dw8_input_script_tick(frame);
     uint32_t hr = DW8_S_OK;
 #ifdef DW8_ENABLE_DXVK_NATIVE
@@ -1602,11 +1642,27 @@ static void dev_Present(CPU *c) {
         hr = dw8_dxvk_dev_present(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3), DW8_ARG(c, 4), frame);
     }
 #endif
+    if (g_frame_csv) {
+        uint64_t t_post_wall = dw8_now_ns(CLOCK_MONOTONIC);
+        uint64_t t_post_cpu  = dw8_now_ns(CLOCK_THREAD_CPUTIME_ID);
+        uint64_t wall_us    = (t_post_wall - g_prev_wall_ns) / 1000ull;
+        uint64_t cpu_us     = (t_post_cpu  - g_prev_cpu_ns)  / 1000ull;
+        uint64_t present_us = (t_post_wall - t_pre_wall)     / 1000ull;
+        (void)t_pre_cpu;
+        fprintf(g_frame_csv, "%u,%u,%llu,%llu,%llu\n",
+                frame, fdraws,
+                (unsigned long long)wall_us,
+                (unsigned long long)cpu_us,
+                (unsigned long long)present_us);
+        g_prev_wall_ns = t_post_wall;
+        g_prev_cpu_ns  = t_post_cpu;
+    }
     if (frame <= 10 || (frame % 60) == 0 || (g_d3d9_max_frames && frame >= g_d3d9_max_frames)) {
         fprintf(stderr, "[d3d9] IDirect3DDevice9::Present() frame #%u (fdraws=%u total_draws=%u tex=%u vb=%u ib=%u vs=%u ps=%u)\n",
                 frame, fdraws, g_stat_draws, g_stat_tex, g_stat_vb, g_stat_ib, g_stat_vs, g_stat_ps);
     }
     if (g_d3d9_max_frames > 0 && frame >= g_d3d9_max_frames) {
+        dw8_frame_csv_close();
         dw8_d3d9_print_stats();
         fprintf(stderr, "[host] Reached --max-frames %u cleanly; exiting with code 0.\n", g_d3d9_max_frames);
         fflush(stderr);

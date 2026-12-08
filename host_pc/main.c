@@ -12,13 +12,75 @@
 #include "../runtime/d3d9_bridge/dxvk_backend.h"
 #include "../runtime/win32/win32_common.h"
 
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <ucontext.h>
 #include <unistd.h>
+
+/* Optional 1 kHz SIGPROF PC sampler when DW8_PROFILE_OUT=<path> is set (zero overhead when unset) */
+#if defined(__x86_64__)
+#define DW8_PROF_MAX_SAMPLES 1048576u
+static void    *g_prof_pcs[DW8_PROF_MAX_SAMPLES];
+static uint32_t g_prof_count = 0;
+static char     g_prof_out_path[512] = "";
+
+static void dw8_prof_handler(int sig, siginfo_t *info, void *uctx) {
+    (void)sig; (void)info;
+    ucontext_t *uc = (ucontext_t *)uctx;
+    uint32_t idx = __atomic_fetch_add(&g_prof_count, 1u, __ATOMIC_RELAXED);
+    if (idx < DW8_PROF_MAX_SAMPLES && uc) {
+        g_prof_pcs[idx] = (void *)(uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    }
+}
+
+static void dw8_prof_dump(void) {
+    struct itimerval z;
+    memset(&z, 0, sizeof(z));
+    setitimer(ITIMER_PROF, &z, NULL);
+    if (!g_prof_out_path[0]) return;
+    uint32_t n = __atomic_load_n(&g_prof_count, __ATOMIC_RELAXED);
+    if (n > DW8_PROF_MAX_SAMPLES) n = DW8_PROF_MAX_SAMPLES;
+    FILE *fp = fopen(g_prof_out_path, "w");
+    if (!fp) return;
+    fprintf(fp, "# total_samples=%u\n", n);
+    for (uint32_t i = 0; i < n; ++i) {
+        Dl_info dli;
+        if (dladdr(g_prof_pcs[i], &dli) && dli.dli_sname) {
+            fprintf(fp, "%s\n", dli.dli_sname);
+        } else {
+            fprintf(fp, "0x%llx\n", (unsigned long long)(uintptr_t)g_prof_pcs[i]);
+        }
+    }
+    fclose(fp);
+}
+
+static void dw8_install_profiler_if_enabled(void) {
+    const char *out = getenv("DW8_PROFILE_OUT");
+    if (!out || !out[0]) return;
+    snprintf(g_prof_out_path, sizeof(g_prof_out_path), "%s", out);
+    atexit(dw8_prof_dump);
+    struct sigaction sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.sa_sigaction = dw8_prof_handler;
+    sp.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sp.sa_mask);
+    sigaction(SIGPROF, &sp, NULL);
+    struct itimerval it;
+    it.it_interval.tv_sec = 0;
+    it.it_interval.tv_usec = 1000; /* 1 kHz */
+    it.it_value = it.it_interval;
+    setitimer(ITIMER_PROF, &it, NULL);
+    fprintf(stderr, "[prof] Enabled 1 kHz SIGPROF PC profiler -> %s\n", g_prof_out_path);
+}
+#else
+static void dw8_install_profiler_if_enabled(void) {}
+#endif
 
 static void dw8_crash_handler(int sig, siginfo_t *info, void *ucontext) {
     (void)ucontext;
@@ -121,6 +183,7 @@ int main(int argc, char **argv) {
     }
 
     dw8_install_crash_handler();
+    dw8_install_profiler_if_enabled();
 
     if (dw8_mem_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize 4 GiB guest memory window\n");
