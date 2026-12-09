@@ -43,6 +43,80 @@ echo "SDL2:   $SDL2_PREFIX"
 echo "Build:  $BUILD_DIR"
 echo ""
 
+# Idempotently patch upstream FAudio concurrency hazard caught by Android 13 Scudo:
+# 1) FAudio_INTERNAL_DecodeBuffers cached `dst = voice->audio->decoded_audio + ...` BEFORE
+#    start_buffer(), which unlocks audio->sourceLock during OnBufferStart — allowing a concurrent
+#    CreateSourceVoice() -> resize_decoded_audio_buffer() -> realloc() to move decoded_audio
+#    and turn `dst` into a dangling pointer (use-after-realloc -> Scudo chunk header corruption).
+# 2) Pre-allocate decoded_audio to 32768 floats (128 KiB) instead of 1 float in FAudio_Initialize
+#    so mid-gameplay source voice creation never needs to realloc decoded_audio.
+python3 - "$FAUDIO_SRC/src/FAudio_internal.c" "$FAUDIO_SRC/src/FAudio.c" <<'PY'
+import sys
+from pathlib import Path
+
+internal_c = Path(sys.argv[1])
+faudio_c = Path(sys.argv[2])
+
+def patch(path: Path, marker: str, old: str, new: str) -> None:
+    raw = path.read_bytes()
+    nl = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    if marker in text:
+        print(f"[INFO] Already patched ({marker}): {path.name}")
+        return
+    if old not in text:
+        raise RuntimeError(f"Pattern not found for {marker} in {path}")
+    text = text.replace(old, new, 1)
+    path.write_bytes(text.replace("\n", nl).encode("utf-8"))
+    print(f"[OK] Patched ({marker}): {path.name}")
+
+patch(
+    internal_c,
+    "DW8_FAUDIO_RELOAD_DST_AFTER_START_BUFFER",
+    """\twhile (decoded < *toDecode && voice->src.queued_buffer_count)
+\t{
+\t\tfloat *dst = voice->audio->decoded_audio + (decoded * voice->src.format->nChannels);
+\t\tstruct queued_buffer *buffer = &voice->src.queued_buffers[0];
+\t\tuint32_t decode_count;
+
+\t\ttry_collect_unaligned_data(voice);
+
+\t\t/* Start-of-buffer behavior */
+\t\tstart_buffer(voice, buffer);""",
+    """\twhile (decoded < *toDecode && voice->src.queued_buffer_count)
+\t{
+\t\tfloat *dst;
+\t\tstruct queued_buffer *buffer = &voice->src.queued_buffers[0];
+\t\tuint32_t decode_count;
+
+\t\ttry_collect_unaligned_data(voice);
+
+\t\t/* Start-of-buffer behavior (may temporarily unlock sourceLock/bufferLock!) */
+\t\tstart_buffer(voice, buffer);
+
+\t\t/* DW8_FAUDIO_RELOAD_DST_AFTER_START_BUFFER: reload after lock re-acquire */
+\t\tif (!voice->src.queued_buffer_count)
+\t\t\tbreak;
+\t\tbuffer = &voice->src.queued_buffers[0];
+\t\tdst = voice->audio->decoded_audio + (decoded * voice->src.format->nChannels);""",
+)
+
+patch(
+    faudio_c,
+    "DW8_FAUDIO_PREALLOC_DECODE_BUF",
+    """\t/* FIXME: This is lazy... */
+\taudio->decoded_audio = (float*) audio->pMalloc(sizeof(float));
+\taudio->resampled_audio = (float*) audio->pMalloc(sizeof(float));
+\taudio->decodeSamples = 1;
+\taudio->resampleSamples = 1;""",
+    """\t/* DW8_FAUDIO_PREALLOC_DECODE_BUF: pre-size scratch buffers to avoid mid-stream realloc */
+\taudio->decodeSamples = 32768;
+\taudio->resampleSamples = 32768;
+\taudio->decoded_audio = (float*) audio->pMalloc(sizeof(float) * audio->decodeSamples);
+\taudio->resampled_audio = (float*) audio->pMalloc(sizeof(float) * audio->resampleSamples);""",
+)
+PY
+
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 

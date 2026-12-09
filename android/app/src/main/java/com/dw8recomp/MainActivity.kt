@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
@@ -79,8 +80,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
 
         private val DRIVER_PROFILES = arrayOf(
-            "Turnip v26.0.0-R8 (Latest Adreno 740)",
-            "Turnip v25.3.0-R11 (Stable Baseline)",
+            "Turnip v25.3.0-R11 (Recommended / Stable)",
+            "Turnip v26.0.0-R8 (Experimental)",
             "Custom Turnip .zip...",
             "System Adreno Vulkan (Stock)"
         )
@@ -433,7 +434,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeOnGamepadAxis(2, scaleAxisWithDeadzone(rx))
         nativeOnGamepadAxis(5, scaleAxisWithDeadzone(ry))
 
-        // Analog triggers -> L2 (btn 6) / R2 (btn 7) with 0.25 threshold (only push transitions)
+        // Analog triggers -> L2 (btn 10) / R2 (btn 11) matching DW8 Xbox 360 Profile 10
         val lTrig = maxOf(
             event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_BRAKE)
@@ -446,11 +447,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val r2Now = rTrig > 0.25f
         if (l2Now != analogL2Down) {
             analogL2Down = l2Now
-            nativeOnGamepadButton(6, l2Now)
+            nativeOnGamepadButton(10, l2Now)
         }
         if (r2Now != analogR2Down) {
             analogR2Down = r2Now
-            nativeOnGamepadButton(7, r2Now)
+            nativeOnGamepadButton(11, r2Now)
         }
 
         // Hat switch D-Pad (AXIS_HAT_X / AXIS_HAT_Y) -> POV
@@ -465,6 +466,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return true
     }
 
+    // Matches DW8 Launch.exe built-in "Controller (XBOX 360 For Windows)" Profile 10 (0x00A60298)
     private fun mapGamepadButton(keyCode: Int): Int = when (keyCode) {
         KeyEvent.KEYCODE_BUTTON_A -> 0
         KeyEvent.KEYCODE_BUTTON_B -> 1
@@ -472,12 +474,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         KeyEvent.KEYCODE_BUTTON_Y -> 3
         KeyEvent.KEYCODE_BUTTON_L1 -> 4
         KeyEvent.KEYCODE_BUTTON_R1 -> 5
-        KeyEvent.KEYCODE_BUTTON_L2 -> 6
-        KeyEvent.KEYCODE_BUTTON_R2 -> 7
-        KeyEvent.KEYCODE_BUTTON_SELECT -> 8
-        KeyEvent.KEYCODE_BUTTON_START -> 9
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> 10
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> 11
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 6
+        KeyEvent.KEYCODE_BUTTON_START -> 7
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 8
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 9
+        KeyEvent.KEYCODE_BUTTON_L2 -> 10
+        KeyEvent.KEYCODE_BUTTON_R2 -> 11
         else -> -1
     }
 
@@ -609,6 +611,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             launchButton.visibility = View.GONE
             saveOnlyButton.visibility = View.GONE
             stopButton.visibility = View.GONE
+            rootLayout.fitsSystemWindows = false
             rootLayout.setPadding(0, 0, 0, 0)
             rightPane.setPadding(0, 0, 0, 0)
             (surfaceView.layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
@@ -636,6 +639,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             saveOnlyButton.visibility = View.VISIBLE
             stopButton.visibility = if (gameRunning) View.VISIBLE else View.GONE
             launchButton.text = if (gameRunning) "RESUME GAME  [BACK]" else "LAUNCH GAME  [START]"
+            rootLayout.fitsSystemWindows = true
             rootLayout.setPadding(dp(16), dp(12), dp(16), dp(12))
             rightPane.setPadding(dp(12), 0, 0, 0)
             (surfaceView.layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12)
@@ -665,6 +669,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun buildGamepadUi() {
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            fitsSystemWindows = true
             setBackgroundColor(Color.parseColor("#10141B"))
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
@@ -835,6 +840,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ).apply {
                 bottomMargin = dp(12)
             }
+            holder.setFormat(PixelFormat.RGBX_8888)
+            val (fixedW, fixedH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = windowManager.currentWindowMetrics.bounds
+                maxOf(b.width(), b.height()).coerceAtLeast(1280) to
+                    minOf(b.width(), b.height()).coerceAtLeast(720)
+            } else {
+                val dm = resources.displayMetrics
+                maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280) to
+                    minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(720)
+            }
+            holder.setFixedSize(fixedW, fixedH)
             holder.addCallback(this@MainActivity)
         }
         rightPane.addView(surfaceView)
@@ -903,14 +919,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val extDriversRoot = File(getExternalFilesDir(null), "drivers")
         return when (driverSpinner.selectedItemPosition) {
             0 -> true to findFirstExisting(
-                File(driversRoot, "Turnip_v26.0.0_R8.zip"),
-                File(extDriversRoot, "Turnip_v26.0.0_R8.zip"),
-                File("/storage/emulated/0/DW8/drivers/Turnip_v26.0.0_R8.zip")
-            )
-            1 -> true to findFirstExisting(
                 File(driversRoot, "Turnip_v25.3.0_R11.zip"),
                 File(extDriversRoot, "Turnip_v25.3.0_R11.zip"),
                 File("/storage/emulated/0/DW8/drivers/Turnip_v25.3.0_R11.zip")
+            )
+            1 -> true to findFirstExisting(
+                File(driversRoot, "Turnip_v26.0.0_R8.zip"),
+                File(extDriversRoot, "Turnip_v26.0.0_R8.zip"),
+                File("/storage/emulated/0/DW8/drivers/Turnip_v26.0.0_R8.zip")
             )
             2 -> true to customDriverZipPath
             else -> false to ""

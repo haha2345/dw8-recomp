@@ -530,6 +530,7 @@ void ApplyAdreno740Environment(const AdrenoDriverConfig &cfg) {
         MakeDirsRecursive(dxvk_cache);
         MakeDirsRecursive(mesa_cache);
         setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
+        setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
         setenv("MESA_SHADER_CACHE_DIR", mesa_cache.c_str(), 1);
     }
 

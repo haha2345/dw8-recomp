@@ -54,9 +54,11 @@ int  dw8_mem_init(void);
 void dw8_mem_shutdown(void);
 int  dw8_mem_commit(uint32_t va, uint32_t size, int prot);
 
-/* Per-thread TIB & guest stack allocation */
+/* Per-thread TIB & guest stack allocation (recycled on thread exit) */
 uint32_t dw8_tib_alloc(uint32_t tid, uint32_t stack_top, uint32_t stack_bottom);
+void     dw8_tib_free(uint32_t tib_va);
 uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom);
+void     dw8_stack_free(uint32_t stack_bottom, uint32_t size);
 
 /* Guest COM arena allocator (0x0E180000..0x0E1FFFFF) */
 uint32_t dw8_com_alloc(uint32_t size);

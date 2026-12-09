@@ -68,31 +68,20 @@ foreach ($f in $CoreFiles) {
 
 $ResDir = Join-Path $GameDir "RES"
 if ($Mode -eq "Minimal") {
-    Write-Host "  Streaming RES/B*.bin + RES/J*.bin (BGM & audio, ~550 MB)..."
-    $TarExe = (Get-Command tar.exe -ErrorAction SilentlyContinue)
-    if ($TarExe) {
-        Push-Location $ResDir
-        try {
-            $audioFiles = Get-ChildItem -File | Where-Object { $_.Name -match '^[BJ].*\.bin$' } | ForEach-Object { $_.Name }
-            if ($audioFiles.Count -gt 0) {
-                & tar.exe -cf - -- $audioFiles | & adb shell "tar -xf - -C '$DeviceDir/RES'"
-            }
-        } finally {
-            Pop-Location
-        }
-    } else {
-        Get-ChildItem -Path $ResDir -File | Where-Object { $_.Name -match '^[BJ].*\.bin$' } | ForEach-Object {
-            & adb push $_.FullName "$DeviceDir/RES/$($_.Name)" | Out-Null
-        }
+    Write-Host "  Pushing RES/B*.bin + RES/3*.bin (BGM & tables, ~464 MB)..."
+    $audioFiles = Get-ChildItem -Path $ResDir -File | Where-Object { $_.Name -match '^[B3].*\.bin$' }
+    foreach ($af in $audioFiles) {
+        & adb push $af.FullName "$DeviceDir/RES/$($af.Name)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "adb push failed for $($af.Name)" }
     }
-    Write-Host "`n[OK] Minimal Day-1 package ready on RP6 (~7.2 GB)!" -ForegroundColor Green
+    Write-Host "`n[OK] Minimal Day-1 package ready on RP6 (~7.1 GiB)!" -ForegroundColor Green
     Write-Host "     Open 'DW8 Recomp (RP6)' on your handheld -> Launch Game."
 } else {
-    Write-Host "  Streaming full RES/ (10,909 files, ~17.4 GB) via tar pipe over ADB (much faster than MTP)..."
-    & tar.exe -C "$GameDir" -cf - RES | & adb shell "tar -xf - -C '$DeviceDir'"
-    if ($LASTEXITCODE -ne 0) { throw "tar stream push failed for RES/" }
+    Write-Host "  Pushing full RES/ (10,909 files, ~17.4 GB) via adb push..."
+    & adb push "$ResDir\." "$DeviceDir/RES/"
+    if ($LASTEXITCODE -ne 0) { throw "adb push failed for RES/" }
     Write-Host "`n[OK] Full DW8 package ready on RP6 (~24.1 GB)!" -ForegroundColor Green
 }
 
 Write-Host "`nTip: To watch live logs on PC while testing:" -ForegroundColor Yellow
-Write-Host "  adb logcat -s DW8JNI DW8Adreno AdrenoTools SDL" -ForegroundColor Gray
+Write-Host "  adb logcat -s DW8Native DW8JNI DW8Adreno AdrenoTools SDL" -ForegroundColor Gray

@@ -760,7 +760,10 @@ int dw8_sdl_get_gamepad_count(void) {
 const char *dw8_sdl_get_gamepad_name(int pad_idx) {
     static char s_name[128];
     if (pad_idx == 0) {
-        snprintf(s_name, sizeof(s_name), "Retroid Pocket 6 Controller");
+        /* Exact match for Launch.exe built-in Xbox 360 DirectInput profile (0x00A02CF4 -> Profile 10):
+         * A(0)=Cancel/Jump, B(1)=Confirm/Musou, X(2)=Normal Atk, Y(3)=Charge Atk,
+         * L1(4)=Guard, R1(5)=Switch, Select(6)=Map, Start(7)=Pause, L3(8), R3(9), L2(10), R2(11). */
+        snprintf(s_name, sizeof(s_name), "Controller (XBOX 360 For Windows)");
     } else {
         snprintf(s_name, sizeof(s_name), "DW8 Android Gamepad %d", pad_idx + 1);
     }

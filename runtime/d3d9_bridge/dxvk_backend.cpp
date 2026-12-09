@@ -56,6 +56,7 @@ struct ObjEntry {
     uint32_t            usage = 0;
     uint32_t            guest_focus_hwnd = 0;
     uint32_t            slot_idx = 0;
+    uint32_t            parent_va = 0;
     bool                has_shadow = false;
 };
 
@@ -115,6 +116,10 @@ std::unordered_map<uint32_t, ObjEntry>              g_guest_to_obj;
 std::unordered_map<IUnknown *, uint32_t>            g_real_to_guest;
 std::unordered_map<uint64_t, LockShadow>            g_shadows;
 std::unordered_map<uint32_t, std::vector<uint64_t>> g_obj_shadow_keys;
+std::unordered_map<uint32_t, std::vector<uint32_t>> g_parent_children;
+uint32_t                                            g_stale_evict_logs = 0;
+
+static void free_shadows_for_object_locked(uint32_t guest_obj);
 
 std::atomic<IDirect3DDevice9 *> g_active_device{nullptr};
 std::atomic<uint32_t>           g_active_device_va{0};
@@ -268,6 +273,67 @@ static uint32_t slot_bind_locked(uint32_t guest_va, const ObjEntry &e) {
     return idx;
 }
 
+/* Always called while holding g_mtx. Removes guest_va from all lookup tables,
+ * tears down any owned child surfaces (e.g. GetSurfaceLevel/GetCubeMapSurface),
+ * and optionally cascades up to the parent container when a sub-object's Release() hits 0. */
+static void evict_guest_obj_locked(uint32_t guest_va, bool cascade_parent,
+                                   std::vector<uint32_t> &to_recycle) {
+    auto it = g_guest_to_obj.find(guest_va);
+    if (it == g_guest_to_obj.end()) return;
+
+    IUnknown *u        = it->second.ptr;
+    bool had_shadow    = it->second.has_shadow;
+    uint32_t slot_idx  = it->second.slot_idx;
+    uint32_t parent_va = it->second.parent_va;
+
+    slot_release_locked(guest_va, slot_idx);
+    if (u && u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
+        g_active_device_va.store(0u, std::memory_order_release);
+        g_active_device.store(nullptr, std::memory_order_release);
+    }
+    if (u) {
+        auto rit = g_real_to_guest.find(u);
+        if (rit != g_real_to_guest.end() && rit->second == guest_va) {
+            g_real_to_guest.erase(rit);
+        }
+    }
+    g_guest_to_obj.erase(it);
+    if (had_shadow) {
+        free_shadows_for_object_locked(guest_va);
+    }
+    to_recycle.push_back(guest_va);
+
+    if (parent_va != 0u) {
+        auto pit = g_parent_children.find(parent_va);
+        if (pit != g_parent_children.end()) {
+            auto &vec = pit->second;
+            vec.erase(std::remove(vec.begin(), vec.end(), guest_va), vec.end());
+            if (vec.empty()) g_parent_children.erase(pit);
+        }
+    }
+
+    auto cit = g_parent_children.find(guest_va);
+    if (cit != g_parent_children.end()) {
+        std::vector<uint32_t> children = std::move(cit->second);
+        g_parent_children.erase(cit);
+        for (uint32_t child_va : children) {
+            evict_guest_obj_locked(child_va, false, to_recycle);
+        }
+    }
+
+    if (cascade_parent && parent_va != 0u) {
+        evict_guest_obj_locked(parent_va, false, to_recycle);
+    }
+}
+
+static void register_child_locked(uint32_t parent_va, uint32_t child_va) {
+    if (!parent_va || !child_va || parent_va == child_va) return;
+    auto &vec = g_parent_children[parent_va];
+    if (std::find(vec.begin(), vec.end(), child_va) == vec.end()) {
+        vec.push_back(child_va);
+    }
+}
+
 static void bind_existing_guest(uint32_t guest_va, IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                                 uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
                                 uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
@@ -296,28 +362,72 @@ static void bind_existing_guest(uint32_t guest_va, IUnknown *ptr, dw8_d3d9_obj_k
 static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                               uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
                               uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
-                              uint32_t usage = 0) {
+                              uint32_t usage = 0, bool is_new = false,
+                              uint32_t parent_va = 0) {
     if (!ptr) return 0u;
-    std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto it = g_real_to_guest.find(ptr);
-    if (it != g_real_to_guest.end()) {
-        return it->second;
+    std::vector<uint32_t> evicted;
+    uint32_t va = 0u;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        auto it = g_real_to_guest.find(ptr);
+        if (it != g_real_to_guest.end()) {
+            uint32_t existing_va = it->second;
+            auto git = g_guest_to_obj.find(existing_va);
+            bool parent_ok = (parent_va == 0u ||
+                              (git != g_guest_to_obj.end() &&
+                               (git->second.parent_va == 0u || git->second.parent_va == parent_va)));
+            if (!is_new && git != g_guest_to_obj.end() &&
+                git->second.ptr == ptr && git->second.kind == kind && parent_ok) {
+                if (parent_va != 0u && git->second.parent_va == 0u) {
+                    git->second.parent_va = parent_va;
+                    register_child_locked(parent_va, existing_va);
+                }
+                return existing_va;
+            }
+            if (g_stale_evict_logs < 20u) {
+                ++g_stale_evict_logs;
+                std::fprintf(stderr,
+                             "[d3d9/dxvk] evicting stale host ptr %p (old_va=0x%08X old_kind=%d new_kind=%d is_new=%d)\n",
+                             static_cast<void *>(ptr), existing_va,
+                             (git != g_guest_to_obj.end()) ? static_cast<int>(git->second.kind) : -1,
+                             static_cast<int>(kind), is_new ? 1 : 0);
+            }
+            if (git != g_guest_to_obj.end()) {
+                evict_guest_obj_locked(existing_va, false, evicted);
+            }
+            g_real_to_guest.erase(ptr);
+        }
+        va = dw8_d3d9_alloc_guest_obj(kind, w, h, fmt);
+        if (va) {
+            ObjEntry e;
+            e.ptr = ptr;
+            e.kind = kind;
+            e.width = w;
+            e.height = h;
+            e.format = fmt;
+            e.length_bytes = len_bytes;
+            e.usage = usage;
+            e.guest_focus_hwnd = focus_hwnd;
+            e.parent_va = parent_va;
+            e.slot_idx = slot_bind_locked(va, e);
+            g_guest_to_obj[va] = e;
+            g_real_to_guest[ptr] = va;
+            if (parent_va != 0u) {
+                register_child_locked(parent_va, va);
+            }
+        }
     }
-    uint32_t va = dw8_d3d9_alloc_guest_obj(kind, w, h, fmt);
-    if (!va) return 0u;
-    ObjEntry e;
-    e.ptr = ptr;
-    e.kind = kind;
-    e.width = w;
-    e.height = h;
-    e.format = fmt;
-    e.length_bytes = len_bytes;
-    e.usage = usage;
-    e.guest_focus_hwnd = focus_hwnd;
-    e.slot_idx = slot_bind_locked(va, e);
-    g_guest_to_obj[va] = e;
-    g_real_to_guest[ptr] = va;
+    for (uint32_t eva : evicted) {
+        dw8_d3d9_recycle_guest_obj(eva);
+    }
     return va;
+}
+
+static inline uint32_t wrap_new_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
+                                    uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
+                                    uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
+                                    uint32_t usage = 0) {
+    return wrap_real_obj(ptr, kind, w, h, fmt, len_bytes, focus_hwnd, usage, true, 0u);
 }
 
 template <typename T>
@@ -813,36 +923,25 @@ uint32_t dw8_dxvk_addref(uint32_t guest_obj) {
 }
 
 uint32_t dw8_dxvk_release(uint32_t guest_obj) {
-    IUnknown *u = lookup_as<IUnknown>(guest_obj);
-    if (__builtin_expect(!u, 0)) return 1u;
-    ULONG rc = u->Release();
-    if (__builtin_expect(rc == 0, 0)) {
-        bool recycled = false;
-        {
-            std::lock_guard<std::recursive_mutex> lk(g_mtx);
-            auto it = g_guest_to_obj.find(guest_obj);
-            if (it != g_guest_to_obj.end() && it->second.ptr == u) {
-                bool had_shadow = it->second.has_shadow;
-                uint32_t slot_idx = it->second.slot_idx;
-                slot_release_locked(guest_obj, slot_idx);
-                if (u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
-                    g_active_device_va.store(0u, std::memory_order_release);
-                    g_active_device.store(nullptr, std::memory_order_release);
-                }
-                auto rit = g_real_to_guest.find(u);
-                if (rit != g_real_to_guest.end() && rit->second == guest_obj) {
-                    g_real_to_guest.erase(rit);
-                }
-                g_guest_to_obj.erase(it);
-                if (had_shadow) {
-                    free_shadows_for_object_locked(guest_obj);
-                }
-                recycled = true;
-            }
+    std::vector<uint32_t> to_recycle;
+    ULONG rc = 1u;
+    {
+        /* Hold g_mtx across Release() + map eviction so a freed host IUnknown*
+         * cannot be reallocated by another thread and collide with a stale
+         * g_real_to_guest entry (ABA race). */
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        auto it = g_guest_to_obj.find(guest_obj);
+        if (__builtin_expect(it == g_guest_to_obj.end() || !it->second.ptr, 0)) {
+            return 1u;
         }
-        if (recycled) {
-            dw8_d3d9_recycle_guest_obj(guest_obj);
+        IUnknown *u = it->second.ptr;
+        rc = u->Release();
+        if (__builtin_expect(rc == 0, 0)) {
+            evict_guest_obj_locked(guest_obj, true, to_recycle);
         }
+    }
+    for (uint32_t va : to_recycle) {
+        dw8_d3d9_recycle_guest_obj(va);
     }
     return static_cast<uint32_t>(rc);
 }
@@ -1009,10 +1108,10 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
     }
 
     write_guest_pp(pp_va, pp, guest_dev_hwnd);
-    uint32_t dev_va = wrap_real_obj(dev, DW8_D3D9_KIND_DEVICE,
-                                    pp.BackBufferWidth, pp.BackBufferHeight,
-                                    static_cast<uint32_t>(pp.BackBufferFormat),
-                                    0, guest_hwnd);
+    uint32_t dev_va = wrap_new_obj(dev, DW8_D3D9_KIND_DEVICE,
+                                   pp.BackBufferWidth, pp.BackBufferHeight,
+                                   static_cast<uint32_t>(pp.BackBufferFormat),
+                                   0, guest_hwnd);
     {
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
         g_active_device.store(dev, std::memory_order_release);
@@ -1170,7 +1269,7 @@ uint32_t dw8_dxvk_dev_create_texture(uint32_t dev_va, uint32_t w, uint32_t h, ui
     HRESULT hr = dev->CreateTexture(w, h, levels, usage, static_cast<D3DFORMAT>(fmt),
                                     static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_TEXTURE, w, h, fmt, 0, 0, usage);
+        *out_tex_va = wrap_new_obj(tex, DW8_D3D9_KIND_TEXTURE, w, h, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -1186,7 +1285,7 @@ uint32_t dw8_dxvk_dev_create_volume_texture(uint32_t dev_va, uint32_t w, uint32_
     HRESULT hr = dev->CreateVolumeTexture(w, h, depth, levels, usage, static_cast<D3DFORMAT>(fmt),
                                           static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt, 0, 0, usage);
+        *out_tex_va = wrap_new_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -1201,7 +1300,7 @@ uint32_t dw8_dxvk_dev_create_cube_texture(uint32_t dev_va, uint32_t edge, uint32
     HRESULT hr = dev->CreateCubeTexture(edge, levels, usage, static_cast<D3DFORMAT>(fmt),
                                         static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_real_obj(tex, DW8_D3D9_KIND_CUBETEXTURE, edge, edge, fmt, 0, 0, usage);
+        *out_tex_va = wrap_new_obj(tex, DW8_D3D9_KIND_CUBETEXTURE, edge, edge, fmt, 0, 0, usage);
     } else {
         *out_tex_va = 0;
     }
@@ -1215,7 +1314,7 @@ uint32_t dw8_dxvk_dev_create_vertex_buffer(uint32_t dev_va, uint32_t length, uin
     IDirect3DVertexBuffer9 *vb = nullptr;
     HRESULT hr = dev->CreateVertexBuffer(length, usage, fvf, static_cast<D3DPOOL>(pool), &vb, nullptr);
     if (SUCCEEDED(hr) && vb) {
-        *out_vb_va = wrap_real_obj(vb, DW8_D3D9_KIND_VBUFFER, length, 1, 0, length, 0, usage);
+        *out_vb_va = wrap_new_obj(vb, DW8_D3D9_KIND_VBUFFER, length, 1, 0, length, 0, usage);
     } else {
         *out_vb_va = 0;
     }
@@ -1230,7 +1329,7 @@ uint32_t dw8_dxvk_dev_create_index_buffer(uint32_t dev_va, uint32_t length, uint
     HRESULT hr = dev->CreateIndexBuffer(length, usage, static_cast<D3DFORMAT>(fmt),
                                         static_cast<D3DPOOL>(pool), &ib, nullptr);
     if (SUCCEEDED(hr) && ib) {
-        *out_ib_va = wrap_real_obj(ib, DW8_D3D9_KIND_IBUFFER, length, 1, fmt, length, 0, usage);
+        *out_ib_va = wrap_new_obj(ib, DW8_D3D9_KIND_IBUFFER, length, 1, fmt, length, 0, usage);
     } else {
         *out_ib_va = 0;
     }
@@ -1247,7 +1346,7 @@ uint32_t dw8_dxvk_dev_create_render_target(uint32_t dev_va, uint32_t w, uint32_t
                                          static_cast<D3DMULTISAMPLE_TYPE>(ms_type), ms_qual,
                                          static_cast<BOOL>(lockable), &surf, nullptr);
     if (SUCCEEDED(hr) && surf) {
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
+        *out_surf_va = wrap_new_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
     } else {
         *out_surf_va = 0;
     }
@@ -1264,7 +1363,7 @@ uint32_t dw8_dxvk_dev_create_depth_stencil_surface(uint32_t dev_va, uint32_t w, 
                                                 static_cast<D3DMULTISAMPLE_TYPE>(ms_type), ms_qual,
                                                 static_cast<BOOL>(discard), &surf, nullptr);
     if (SUCCEEDED(hr) && surf) {
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
+        *out_surf_va = wrap_new_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
     } else {
         *out_surf_va = 0;
     }
@@ -1279,7 +1378,7 @@ uint32_t dw8_dxvk_dev_create_offscreen_plain_surface(uint32_t dev_va, uint32_t w
     HRESULT hr = dev->CreateOffscreenPlainSurface(w, h, static_cast<D3DFORMAT>(fmt),
                                                   static_cast<D3DPOOL>(pool), &surf, nullptr);
     if (SUCCEEDED(hr) && surf) {
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
+        *out_surf_va = wrap_new_obj(surf, DW8_D3D9_KIND_SURFACE, w, h, fmt);
     } else {
         *out_surf_va = 0;
     }
@@ -1293,7 +1392,7 @@ uint32_t dw8_dxvk_dev_create_vertex_declaration(uint32_t dev_va, uint32_t elems_
     const D3DVERTEXELEMENT9 *elems = static_cast<const D3DVERTEXELEMENT9 *>(DW8_PTR(elems_va));
     HRESULT hr = dev->CreateVertexDeclaration(elems, &decl);
     if (SUCCEEDED(hr) && decl) {
-        *out_decl_va = wrap_real_obj(decl, DW8_D3D9_KIND_VDECL);
+        *out_decl_va = wrap_new_obj(decl, DW8_D3D9_KIND_VDECL);
     } else {
         *out_decl_va = 0;
     }
@@ -1307,7 +1406,7 @@ uint32_t dw8_dxvk_dev_create_vertex_shader(uint32_t dev_va, uint32_t func_va, ui
     const DWORD *tokens = static_cast<const DWORD *>(DW8_PTR(func_va));
     HRESULT hr = dev->CreateVertexShader(tokens, &vs);
     if (SUCCEEDED(hr) && vs) {
-        *out_vs_va = wrap_real_obj(vs, DW8_D3D9_KIND_VSHADER);
+        *out_vs_va = wrap_new_obj(vs, DW8_D3D9_KIND_VSHADER);
     } else {
         *out_vs_va = 0;
     }
@@ -1321,7 +1420,7 @@ uint32_t dw8_dxvk_dev_create_pixel_shader(uint32_t dev_va, uint32_t func_va, uin
     const DWORD *tokens = static_cast<const DWORD *>(DW8_PTR(func_va));
     HRESULT hr = dev->CreatePixelShader(tokens, &ps);
     if (SUCCEEDED(hr) && ps) {
-        *out_ps_va = wrap_real_obj(ps, DW8_D3D9_KIND_PSHADER);
+        *out_ps_va = wrap_new_obj(ps, DW8_D3D9_KIND_PSHADER);
     } else {
         *out_ps_va = 0;
     }
@@ -1334,7 +1433,7 @@ uint32_t dw8_dxvk_dev_create_state_block(uint32_t dev_va, uint32_t type, uint32_
     IDirect3DStateBlock9 *sb = nullptr;
     HRESULT hr = dev->CreateStateBlock(static_cast<D3DSTATEBLOCKTYPE>(type), &sb);
     if (SUCCEEDED(hr) && sb) {
-        *out_sb_va = wrap_real_obj(sb, DW8_D3D9_KIND_STATEBLOCK);
+        *out_sb_va = wrap_new_obj(sb, DW8_D3D9_KIND_STATEBLOCK);
     } else {
         *out_sb_va = 0;
     }
@@ -1347,7 +1446,7 @@ uint32_t dw8_dxvk_dev_create_query(uint32_t dev_va, uint32_t type, uint32_t *out
     IDirect3DQuery9 *q = nullptr;
     HRESULT hr = dev->CreateQuery(static_cast<D3DQUERYTYPE>(type), out_q_va ? &q : nullptr);
     if (out_q_va) {
-        *out_q_va = (SUCCEEDED(hr) && q) ? wrap_real_obj(q, DW8_D3D9_KIND_QUERY) : 0u;
+        *out_q_va = (SUCCEEDED(hr) && q) ? wrap_new_obj(q, DW8_D3D9_KIND_QUERY) : 0u;
     }
     return hr_u32(hr);
 }
@@ -1541,7 +1640,7 @@ uint32_t dw8_dxvk_dev_end_state_block(uint32_t dev_va, uint32_t *out_sb_va) {
     IDirect3DStateBlock9 *sb = nullptr;
     HRESULT hr = dev->EndStateBlock(&sb);
     if (SUCCEEDED(hr) && sb) {
-        *out_sb_va = wrap_real_obj(sb, DW8_D3D9_KIND_STATEBLOCK);
+        *out_sb_va = wrap_new_obj(sb, DW8_D3D9_KIND_STATEBLOCK);
     } else {
         *out_sb_va = 0;
     }
@@ -1856,7 +1955,9 @@ uint32_t dw8_dxvk_tex_get_surface_level(uint32_t tex_va, uint32_t level, uint32_
     if (SUCCEEDED(hr) && surf) {
         D3DSURFACE_DESC d{};
         surf->GetDesc(&d);
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height, static_cast<uint32_t>(d.Format));
+        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height,
+                                     static_cast<uint32_t>(d.Format), 0, 0, d.Usage,
+                                     false, tex_va);
     } else {
         *out_surf_va = 0;
     }
@@ -1919,7 +2020,9 @@ uint32_t dw8_dxvk_cube_get_cubemap_surface(uint32_t cube_va, uint32_t face, uint
     if (SUCCEEDED(hr) && surf) {
         D3DSURFACE_DESC d{};
         surf->GetDesc(&d);
-        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height, static_cast<uint32_t>(d.Format));
+        *out_surf_va = wrap_real_obj(surf, DW8_D3D9_KIND_SURFACE, d.Width, d.Height,
+                                     static_cast<uint32_t>(d.Format), 0, 0, d.Usage,
+                                     false, cube_va);
     } else {
         *out_surf_va = 0;
     }

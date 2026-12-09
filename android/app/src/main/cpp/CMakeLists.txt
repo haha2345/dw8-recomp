@@ -225,6 +225,7 @@ target_link_options(dw8recomp PRIVATE
     "-Wl,--export-dynamic-symbol=dw8_android_get_vulkan_handle"
     "-Wl,--export-dynamic-symbol=dw8_android_is_using_turnip"
     "-Wl,--export-dynamic-symbol=dw8_android_get_native_window"
+    "-Wl,--export-dynamic-symbol=dw8_android_get_window_size"
     "-Wl,--export-dynamic-symbol=dw8_android_begin_present"
     "-Wl,--export-dynamic-symbol=dw8_android_end_present"
 )

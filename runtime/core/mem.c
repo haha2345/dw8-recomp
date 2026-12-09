@@ -20,11 +20,24 @@ uint8_t *g_dw8_mem_base = NULL;
 uint32_t g_image_delta  = 0;
 
 /* Internal allocator state */
-static pthread_mutex_t g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t g_tib_cursor   = DW8_TIB_BASE;
-static uint32_t g_stack_cursor = DW8_STACK_END;
-static uint32_t g_com_cursor   = DW8_COM_ARENA_BASE;
-static uint32_t g_com_committed = DW8_COM_ARENA_BASE;
+#define DW8_TIB_FREELIST_CAP   256u
+#define DW8_STACK_FREELIST_CAP 128u
+
+typedef struct {
+    uint32_t bottom;
+    uint32_t size;
+    uint32_t top;
+} dw8_free_stack_t;
+
+static pthread_mutex_t  g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t         g_tib_cursor   = DW8_TIB_BASE;
+static uint32_t         g_tib_freelist[DW8_TIB_FREELIST_CAP];
+static uint32_t         g_tib_free_cnt = 0u;
+static uint32_t         g_stack_cursor = DW8_STACK_END;
+static dw8_free_stack_t g_stack_freelist[DW8_STACK_FREELIST_CAP];
+static uint32_t         g_stack_free_cnt = 0u;
+static uint32_t         g_com_cursor   = DW8_COM_ARENA_BASE;
+static uint32_t         g_com_committed = DW8_COM_ARENA_BASE;
 
 /*
  * Heap state: O(1) boundary-tag coalescing + doubly-linked segregated bins +
@@ -161,7 +174,9 @@ int dw8_mem_init(void) {
     g_dw8_mem_base         = (uint8_t *)base;
     g_image_delta          = 0;
     g_tib_cursor           = DW8_TIB_BASE;
+    g_tib_free_cnt         = 0u;
     g_stack_cursor         = DW8_STACK_END;
+    g_stack_free_cnt       = 0u;
     g_com_cursor           = DW8_COM_ARENA_BASE;
     g_com_committed        = DW8_COM_ARENA_BASE;
     g_heap_cursor          = DW8_HEAP_BASE;
@@ -200,17 +215,24 @@ int dw8_mem_commit(uint32_t va, uint32_t size, int prot) {
 }
 
 uint32_t dw8_tib_alloc(uint32_t tid, uint32_t stack_top, uint32_t stack_bottom) {
+    uint32_t va = 0u;
+    int reused = 0;
     pthread_mutex_lock(&g_mem_lock);
-    uint32_t va = g_tib_cursor;
-    if (va + DW8_TIB_STRIDE > DW8_TIB_END) {
-        pthread_mutex_unlock(&g_mem_lock);
-        fprintf(stderr, "[mem] FATAL: TIB region exhausted\n");
-        return 0;
+    if (g_tib_free_cnt > 0u) {
+        va = g_tib_freelist[--g_tib_free_cnt];
+        reused = 1;
+    } else {
+        va = g_tib_cursor;
+        if (va + DW8_TIB_STRIDE > DW8_TIB_END) {
+            pthread_mutex_unlock(&g_mem_lock);
+            fprintf(stderr, "[mem] FATAL: TIB region exhausted\n");
+            return 0;
+        }
+        g_tib_cursor += DW8_TIB_STRIDE;
     }
-    g_tib_cursor += DW8_TIB_STRIDE;
     pthread_mutex_unlock(&g_mem_lock);
 
-    if (dw8_mem_commit(va, DW8_TIB_STRIDE, DW8_PROT_RW) != 0) {
+    if (!reused && dw8_mem_commit(va, DW8_TIB_STRIDE, DW8_PROT_RW) != 0) {
         return 0;
     }
     memset(DW8_PTR(va), 0, DW8_TIB_STRIDE);
@@ -228,6 +250,16 @@ uint32_t dw8_tib_alloc(uint32_t tid, uint32_t stack_top, uint32_t stack_bottom) 
     return va;
 }
 
+void dw8_tib_free(uint32_t tib_va) {
+    if (tib_va < DW8_TIB_BASE || tib_va >= DW8_TIB_END) return;
+    if (((tib_va - DW8_TIB_BASE) % DW8_TIB_STRIDE) != 0u) return;
+    pthread_mutex_lock(&g_mem_lock);
+    if (g_tib_free_cnt < DW8_TIB_FREELIST_CAP) {
+        g_tib_freelist[g_tib_free_cnt++] = tib_va;
+    }
+    pthread_mutex_unlock(&g_mem_lock);
+}
+
 uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
     if (size < 0x10000u) size = 0x10000u;
     size = align_up_u32(size, 0x1000u);
@@ -235,6 +267,15 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
     uint32_t total = size + guard;
 
     pthread_mutex_lock(&g_mem_lock);
+    for (uint32_t i = 0; i < g_stack_free_cnt; ++i) {
+        if (g_stack_freelist[i].size == size) {
+            dw8_free_stack_t reused = g_stack_freelist[i];
+            g_stack_freelist[i] = g_stack_freelist[--g_stack_free_cnt];
+            pthread_mutex_unlock(&g_mem_lock);
+            if (out_bottom) *out_bottom = reused.bottom;
+            return reused.top;
+        }
+    }
     if (g_stack_cursor < DW8_STACK_BASE + total) {
         pthread_mutex_unlock(&g_mem_lock);
         uint32_t hbuf = dw8_heap_alloc(size + 0x2000u, 0);
@@ -257,6 +298,23 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
     if (out_bottom) *out_bottom = bottom;
     /* Leave 4 KiB headroom at top of stack so e.g. main stack starts at 0x0FFFF000 */
     return top_limit - 0x1000u;
+}
+
+void dw8_stack_free(uint32_t stack_bottom, uint32_t size) {
+    if (!stack_bottom) return;
+    if (size < 0x10000u) size = 0x10000u;
+    size = align_up_u32(size, 0x1000u);
+    if (size >= DW8_HEAP_DONTNEED_THRESHOLD && g_dw8_mem_base != NULL) {
+        (void)madvise(g_dw8_mem_base + stack_bottom, size, MADV_DONTNEED);
+    }
+    pthread_mutex_lock(&g_mem_lock);
+    if (g_stack_free_cnt < DW8_STACK_FREELIST_CAP) {
+        g_stack_freelist[g_stack_free_cnt].bottom = stack_bottom;
+        g_stack_freelist[g_stack_free_cnt].size   = size;
+        g_stack_freelist[g_stack_free_cnt].top    = stack_bottom + size - 0x1000u;
+        g_stack_free_cnt++;
+    }
+    pthread_mutex_unlock(&g_mem_lock);
 }
 
 uint32_t dw8_com_alloc(uint32_t size) {

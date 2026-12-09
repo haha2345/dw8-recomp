@@ -44,6 +44,9 @@ static uint32_t g_std_handles[3] = { 0xFFFFFF01u, 0xFFFFFF02u, 0xFFFFFF03u }; /*
 static _Thread_local uint32_t g_tls_last_error = 0;
 static _Thread_local uint32_t g_tls_tid = 0;
 static _Thread_local int      g_tls_thread_priority = 0;
+static _Thread_local uint32_t g_tls_tib_va = 0;
+static _Thread_local uint32_t g_tls_stack_bottom = 0;
+static _Thread_local uint32_t g_tls_stack_size = 0;
 static uint32_t g_next_tid = 1000u;
 
 /* ============================================================================
@@ -628,6 +631,18 @@ static void apply_win32_thread_priority(pid_t ktid, int prio) {
     (void)setpriority(PRIO_PROCESS, (id_t)ktid, nice_val);
 }
 
+static void guest_thread_release_resources(void) {
+    if (g_tls_tib_va) {
+        dw8_tib_free(g_tls_tib_va);
+        g_tls_tib_va = 0;
+    }
+    if (g_tls_stack_bottom) {
+        dw8_stack_free(g_tls_stack_bottom, g_tls_stack_size);
+        g_tls_stack_bottom = 0;
+        g_tls_stack_size = 0;
+    }
+}
+
 static void *guest_thread_trampoline(void *arg) {
     thread_boot_t *tb = (thread_boot_t *)arg;
     kobj_t *obj = tb->obj;
@@ -651,9 +666,13 @@ static void *guest_thread_trampoline(void *arg) {
         apply_win32_thread_priority(0, init_prio);
     }
 
+    uint32_t alloc_stack_size = stack_size ? stack_size : (2u * 1024u * 1024u);
     uint32_t stack_bottom = 0;
-    uint32_t stack_top = dw8_stack_alloc(stack_size ? stack_size : (2u * 1024u * 1024u), &stack_bottom);
+    uint32_t stack_top = dw8_stack_alloc(alloc_stack_size, &stack_bottom);
     uint32_t tib_va = dw8_tib_alloc(obj->u.thread.tid, stack_top, stack_bottom);
+    g_tls_tib_va       = tib_va;
+    g_tls_stack_bottom = stack_bottom;
+    g_tls_stack_size   = alloc_stack_size;
 
     CPU cpu;
     memset(&cpu, 0, sizeof(cpu));
@@ -664,6 +683,8 @@ static void *guest_thread_trampoline(void *arg) {
     push32(&cpu, obj->u.thread.param);
     push32(&cpu, 0x0EFFFFF0u); /* sentinel return address */
     dispatch(&cpu, obj->u.thread.start_va);
+
+    guest_thread_release_resources();
 
     pthread_mutex_lock(&obj->u.thread.mtx);
     obj->u.thread.exit_code = cpu.eax;
@@ -1696,6 +1717,7 @@ static void k32_SuspendThread(CPU *c) {
 
 static void k32_ExitThread(CPU *c) {
     uint32_t code = DW8_ARG(c, 0);
+    guest_thread_release_resources();
     if (g_tls_thread_obj && g_tls_thread_obj->kind == HOBJ_THREAD) {
         pthread_mutex_lock(&g_tls_thread_obj->u.thread.mtx);
         g_tls_thread_obj->u.thread.exit_code = code;

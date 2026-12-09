@@ -23,6 +23,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #ifdef DW8_LINK_RUNTIME
 #include "dispatch.h"
@@ -110,6 +111,49 @@ std::string JoinPath(const std::string &a, const std::string &b) {
     if (a.empty()) return b;
     if (a.back() == '/') return a + b;
     return a + "/" + b;
+}
+
+std::atomic<bool> g_logcat_pipe_started{false};
+
+void StartStderrLogcatForwarder() {
+    if (g_logcat_pipe_started.exchange(true)) {
+        return;
+    }
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        return;
+    }
+    setvbuf(stderr, nullptr, _IOLBF, 0);
+    dup2(pfd[1], STDERR_FILENO);
+    close(pfd[1]);
+    const int read_fd = pfd[0];
+    std::thread([read_fd]() {
+        (void)pthread_setname_np(pthread_self(), "DW8_LogPipe");
+        char buf[1024];
+        std::string line;
+        for (;;) {
+            const ssize_t n = read(read_fd, buf, sizeof(buf));
+            if (n <= 0) break;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (buf[i] == '\n') {
+                    if (!line.empty()) {
+                        __android_log_write(ANDROID_LOG_INFO, "DW8Native", line.c_str());
+                        line.clear();
+                    }
+                } else if (buf[i] != '\r') {
+                    line.push_back(buf[i]);
+                    if (line.size() >= 960) {
+                        __android_log_write(ANDROID_LOG_INFO, "DW8Native", line.c_str());
+                        line.clear();
+                    }
+                }
+            }
+        }
+        if (!line.empty()) {
+            __android_log_write(ANDROID_LOG_INFO, "DW8Native", line.c_str());
+        }
+        close(read_fd);
+    }).detach();
 }
 
 void SetStatus(const std::string &status) {
@@ -320,6 +364,25 @@ ANativeWindow *dw8_android_get_native_window(void) {
 }
 
 __attribute__((visibility("default")))
+void dw8_android_get_window_size(uint32_t *out_w, uint32_t *out_h) {
+    uint32_t w = 1920u;
+    uint32_t h = 1080u;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        if (g_native_window) {
+            const int32_t nw = ANativeWindow_getWidth(g_native_window);
+            const int32_t nh = ANativeWindow_getHeight(g_native_window);
+            if (nw > 0 && nh > 0) {
+                w = static_cast<uint32_t>(nw);
+                h = static_cast<uint32_t>(nh);
+            }
+        }
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+__attribute__((visibility("default")))
 int dw8_android_begin_present(void) {
     std::unique_lock<std::mutex> lk(g_surface_mutex);
     while (!g_surface_ready && !g_stop_requested &&
@@ -389,6 +452,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         DW8_JNI_LOGW("nativeStartGame ignored: game thread already running");
         return JNI_FALSE;
     }
+    StartStderrLogcatForwarder();
 
     const std::string game_dir = JStringToStd(env, jGameDir);
     if (g_game_thread.joinable()) {
