@@ -76,6 +76,7 @@ void dw8_dinput8_shutdown(void);
 /* Contract C: app pause lifecycle, virtual .dpk VFS queries, and CPU affinity pinning */
 void dw8_win32_set_app_paused(int paused);
 int  dw8_win32_is_app_paused(void);
+void dw8_reg_reload_config_ini(void);
 int  dw8_vfs_file_exists(const char *rel_path);
 int  dw8_vfs_get_dpk_stats(int *out_part_count, int *out_entry_count);
 void dw8_cpu_pin_main_thread(void);

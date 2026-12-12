@@ -120,10 +120,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             "3: 高级自定义 (展开详细参数...)"
         )
         private val VSYNC_LABELS = arrayOf("0: Off (Capped 60Hz)", "1: 60 FPS (VSync 1)", "2: 30 FPS (VSync 2)")
-        private val PRESET_LABELS = arrayOf("0: Low", "1: Medium", "2: High", "3: Custom")
-        private val LEVEL3_LABELS = arrayOf("0: Low", "1: Normal", "2: High")
-        private val FILTER_LABELS = arrayOf("0: Off", "1: Standard", "2: High", "3: Max")
-        private val SHADOW_LABELS = arrayOf("0: Low / Off", "1: High")
+        private val PRESET_LABELS = arrayOf("0: 高 (High)", "1: 中 (Medium)", "2: 低 (Low)", "3: 自定义 (Custom)")
+        private val CHAR_LABELS = arrayOf("0: 最多 (150人 / High)", "1: 多 (100人 / Medium)", "2: 普通 (50人 / Low)")
+        private val FOG_LABELS = arrayOf("0: 最远 (1.0x / High)", "1: 远 (0.5x / Medium)", "2: 普通 (0.25x / Low)")
+        private val LEVEL3_LABELS = arrayOf("0: 高 (High)", "1: 中 (Medium)", "2: 低 (Low)")
+        private val FILTER_LABELS = arrayOf(
+            "0: 各向异性 16x (Anisotropic)",
+            "1: 三线性 (Trilinear)",
+            "2: 双线性 (Bilinear)",
+            "3: 关 (Point)"
+        )
+        private val SHADOW_LABELS = arrayOf("0: 开 (Dynamic Shadows On)", "1: 关 (Off)")
+        private val POST_EFFECT_LABELS = arrayOf(
+            "0: 高 (光束+景深+泛光)",
+            "1: 标准锐利 (泛光·无景深模糊)",
+            "2: 关 (Off)"
+        )
         private val MOVIE_LABELS = arrayOf(
             "0: High (H*.bin -> M*.bin SD Fallback)",
             "1: Standard SD (M*.bin)",
@@ -1266,13 +1278,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         vsyncSpinner = makeSpinner(VSYNC_LABELS)
         filterSpinner = makeSpinner(FILTER_LABELS)
         presetSpinner = makeSpinner(PRESET_LABELS)
-        charSpinner = makeSpinner(LEVEL3_LABELS)
-        fogSpinner = makeSpinner(LEVEL3_LABELS)
+        charSpinner = makeSpinner(CHAR_LABELS)
+        fogSpinner = makeSpinner(FOG_LABELS)
         lodSpinner = makeSpinner(LEVEL3_LABELS)
         texSpinner = makeSpinner(LEVEL3_LABELS)
         shadowSpinner = makeSpinner(SHADOW_LABELS)
         shaderSpinner = makeSpinner(LEVEL3_LABELS)
-        postEffectSpinner = makeSpinner(LEVEL3_LABELS)
+        postEffectSpinner = makeSpinner(POST_EFFECT_LABELS)
         movieSpinner = makeSpinner(MOVIE_LABELS)
         langSpinner = makeSpinner(LANGUAGE_LABELS)
 
@@ -1455,7 +1467,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private fun applyMasterPresetToDetailSpinners(preset: Int) {
         syncingPreset = true
         when (preset) {
-            0 -> { // Low
+            0 -> { // High (0 = highest in Launch.exe 0x009BD860 / 0x009CA760)
                 charSpinner.setSelection(0); fogSpinner.setSelection(0); lodSpinner.setSelection(0)
                 texSpinner.setSelection(0); shadowSpinner.setSelection(0); shaderSpinner.setSelection(0)
                 postEffectSpinner.setSelection(0)
@@ -1465,7 +1477,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 texSpinner.setSelection(1); shadowSpinner.setSelection(0); shaderSpinner.setSelection(1)
                 postEffectSpinner.setSelection(1)
             }
-            2 -> { // High
+            2 -> { // Low
                 charSpinner.setSelection(2); fogSpinner.setSelection(2); lodSpinner.setSelection(2)
                 texSpinner.setSelection(2); shadowSpinner.setSelection(1); shaderSpinner.setSelection(2)
                 postEffectSpinner.setSelection(2)
@@ -1479,63 +1491,63 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         syncingPreset = true
         when (profile) {
             0 -> {
-                // RP6 Sweet-Spot candidate default (to be verified against 1080p in live combat)
+                // RP6 Sweet-Spot True High (verified live in Bo Wang Po outdoor DLC: 46.77-61.54 FPS, avg 57.06 FPS)
                 resSpinner.setSelection(7) // 1600x900
                 windowModeCheck.isChecked = false
                 vsyncSpinner.setSelection(1) // 60 FPS
-                filterSpinner.setSelection(2) // High
+                filterSpinner.setSelection(0) // Anisotropic 16x
                 presetSpinner.setSelection(3) // Custom explicit values
-                charSpinner.setSelection(2)
-                fogSpinner.setSelection(2)
-                lodSpinner.setSelection(2)
-                texSpinner.setSelection(2)
-                shadowSpinner.setSelection(1)
-                shaderSpinner.setSelection(2)
-                postEffectSpinner.setSelection(2)
+                charSpinner.setSelection(1) // 100 visible troops (balanced CPU draw-call load)
+                fogSpinner.setSelection(1) // Far view distance (0.50x)
+                lodSpinner.setSelection(0) // High-poly character & soldier meshes
+                texSpinner.setSelection(0) // Full-res textures (+0 mip skip)
+                shadowSpinner.setSelection(0) // Dynamic Shadows On
+                shaderSpinner.setSelection(0) // High Shader
+                postEffectSpinner.setSelection(2) // Off (zero DoF blur & zero RT stall -> 57+ FPS avg)
                 movieSpinner.setSelection(0)
                 langSpinner.setSelection(1)
                 advancedGraphicsContainer.visibility = View.GONE
-                graphicsProfileSummary.text = "当前参数：1600x900 (16:9 甜点高画质) · 角色/贴图/阴影/特效 全高 · 实测 56~60 FPS 稳定"
+                graphicsProfileSummary.text = "当前参数：1600x900 · 真高建模/全高清贴图/动态阴影/16x过滤 · 实测 47~60 FPS(均57)"
             }
             1 -> {
                 resSpinner.setSelection(3) // 1280x720
                 windowModeCheck.isChecked = false
                 vsyncSpinner.setSelection(1)
-                filterSpinner.setSelection(1)
+                filterSpinner.setSelection(0) // Anisotropic 16x
                 presetSpinner.setSelection(3)
-                charSpinner.setSelection(1)
-                fogSpinner.setSelection(1)
-                lodSpinner.setSelection(1)
-                texSpinner.setSelection(2)
-                shadowSpinner.setSelection(0)
-                shaderSpinner.setSelection(2)
-                postEffectSpinner.setSelection(0)
+                charSpinner.setSelection(1) // 100 troops
+                fogSpinner.setSelection(1) // Far
+                lodSpinner.setSelection(0) // Keep crisp High-poly soldier models
+                texSpinner.setSelection(0) // Keep full-res textures
+                shadowSpinner.setSelection(1) // Shadows Off for max headroom
+                shaderSpinner.setSelection(1) // Medium Shader
+                postEffectSpinner.setSelection(2) // PostEffect Off
                 movieSpinner.setSelection(0)
                 langSpinner.setSelection(1)
                 advancedGraphicsContainer.visibility = View.GONE
-                graphicsProfileSummary.text = "当前参数：1280x720 · 高清贴图/着色器 · 关闭阴影与后处理 · 锁定 60 FPS"
+                graphicsProfileSummary.text = "当前参数：1280x720 · 高精建模贴图 + 16x各向异性 · 关闭阴影 · 锁定 60 FPS"
             }
             2 -> {
                 resSpinner.setSelection(9) // 1920x1080
                 windowModeCheck.isChecked = false
                 vsyncSpinner.setSelection(1)
-                filterSpinner.setSelection(2)
-                presetSpinner.setSelection(2) // High
-                charSpinner.setSelection(2)
-                fogSpinner.setSelection(2)
-                lodSpinner.setSelection(2)
-                texSpinner.setSelection(2)
-                shadowSpinner.setSelection(1)
-                shaderSpinner.setSelection(2)
-                postEffectSpinner.setSelection(2)
+                filterSpinner.setSelection(0) // Anisotropic 16x
+                presetSpinner.setSelection(3) // Custom (sharp 1080p without heavy DoF RT blur)
+                charSpinner.setSelection(0) // Most (150)
+                fogSpinner.setSelection(0) // Farthest
+                lodSpinner.setSelection(0) // High-poly models
+                texSpinner.setSelection(0) // Full-res textures
+                shadowSpinner.setSelection(0) // Dynamic Shadows On
+                shaderSpinner.setSelection(0) // High Shader
+                postEffectSpinner.setSelection(2) // Off (razor-sharp 1080p edges)
                 movieSpinner.setSelection(0)
                 langSpinner.setSelection(1)
                 advancedGraphicsContainer.visibility = View.GONE
-                graphicsProfileSummary.text = "当前参数：1920x1080 (RP6 原生点对点) · 全高画质与阴影"
+                graphicsProfileSummary.text = "当前参数：1920x1080 (RP6 原生点对点) · 真高建模/全高清贴图/阴影/着色/16x过滤"
             }
             else -> {
                 advancedGraphicsContainer.visibility = View.VISIBLE
-                graphicsProfileSummary.text = "已展开 14 项底层画质参数（修改后点击启动或保存生效）"
+                graphicsProfileSummary.text = "已展开 14 项底层画质参数（注意：DW8 底层 0=最高画质, 1=中, 2=低）"
             }
         }
         syncingPreset = prevSync
@@ -1575,13 +1587,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 shadowSpinner.setSelection(launchIntent.getIntExtra("Shadow", shadowSpinner.selectedItemPosition).coerceIn(0, SHADOW_LABELS.lastIndex))
             }
             if (launchIntent.hasExtra("PostEffect")) {
-                postEffectSpinner.setSelection(launchIntent.getIntExtra("PostEffect", postEffectSpinner.selectedItemPosition).coerceIn(0, LEVEL3_LABELS.lastIndex))
+                postEffectSpinner.setSelection(launchIntent.getIntExtra("PostEffect", postEffectSpinner.selectedItemPosition).coerceIn(0, POST_EFFECT_LABELS.lastIndex))
             }
             if (launchIntent.hasExtra("Character")) {
-                charSpinner.setSelection(launchIntent.getIntExtra("Character", charSpinner.selectedItemPosition).coerceIn(0, LEVEL3_LABELS.lastIndex))
+                charSpinner.setSelection(launchIntent.getIntExtra("Character", charSpinner.selectedItemPosition).coerceIn(0, CHAR_LABELS.lastIndex))
             }
             if (launchIntent.hasExtra("Fog")) {
-                fogSpinner.setSelection(launchIntent.getIntExtra("Fog", fogSpinner.selectedItemPosition).coerceIn(0, LEVEL3_LABELS.lastIndex))
+                fogSpinner.setSelection(launchIntent.getIntExtra("Fog", fogSpinner.selectedItemPosition).coerceIn(0, FOG_LABELS.lastIndex))
             }
             if (launchIntent.hasExtra("LOD")) {
                 lodSpinner.setSelection(launchIntent.getIntExtra("LOD", lodSpinner.selectedItemPosition).coerceIn(0, LEVEL3_LABELS.lastIndex))
@@ -2030,7 +2042,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         seValText.text = seSeek.progress.toString()
         voiceValText.text = voiceSeek.progress.toString()
 
-        if (!p.getBoolean("rp6SweetSpotMigratedV3", false)) {
+        if (!p.getBoolean("rp6SweetSpotMigratedV5", false)) {
             driverSpinner.setSelection(0)
             gpuPowerSpinner.setSelection(0)
             tuDebugSpinner.setSelection(0)
@@ -2041,7 +2053,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             graphicsProfileSpinner.setSelection(0)
             syncingPreset = false
             applyGraphicsProfile(0)
-            p.edit().putBoolean("rp6SweetSpotMigratedV3", true).apply()
+            p.edit().putBoolean("rp6SweetSpotMigratedV5", true).apply()
             persistPrefs()
         } else {
             val prof = p.getInt("graphicsProfile", 0).coerceIn(0, 3)

@@ -47,15 +47,15 @@ All in-memory settings live in a singleton struct at `0x00abba80`–`0x00abbabf`
 | `Resolution` | `REG_DWORD` | `0x00abba90` | `0..10` | `3` (`1280x720`) | `3` | Index into 11-entry table at `0x00a03b20`/`0x00a03b38` (see §2.3). Only read when `0x009c8180(1)` is called at boot (`0x009c9000`). If `DAT_00abba4c == 1`, `0x009bd800` pre-sets `5` (`1280x960`). |
 | `WindowMode` | `REG_DWORD` | `0x00abba94` | `0..1` | `0` | `0` | `0` = Fullscreen, `1` = Windowed. Read via `0x009c7640` (auto-creates registry value `0` if missing). Only read when `loadDisplayModes != 0`. |
 | `Vsync` | `REG_DWORD` | `0x00abbab8` | `0..2` | `1` | `1` | Frame rate / VSync mode (`0x009ca3b0`, `0x0078c600`): `0` = Off, `1` = 60 FPS (`60 / 1`, `DAT_00ab9a90 = 1`), `2` = 30 FPS (`60 / 2`, `DAT_00ab9a90 = 2`). Read via `0x009c75e0` (auto-writes `1` if missing). |
-| `Filter` | `REG_DWORD` | `0x00abba98` | `0..3` | `1` | `1` | Texture filtering / screen filter level (`0..2` in UI `0x009cc410`, validated `<= 3` on read/write). |
-| `Setting` | `REG_DWORD` | `0x00abba9c` | `0..3` (write `<= 4`) | `1` (Medium) | `1` | Master graphics quality preset (see §2.4): `0` = Low, `1` = Medium, `2` = High, `3` = Custom. **When `Setting` is `0`, `1`, or `2`, `0x009c8180` calls `0x009bd860(preset)` and SKIPS reading `Character`, `Fog`, `LOD`, `Texture`, `Shadow`, `Shader`!** Individual detail keys are only read when `Setting == 3` (Custom). |
-| `Character` | `REG_DWORD` | `0x00abbaa0` | `0..2` (write `<= 3`) | `1` | `1` | Crowd / on-screen character density (`0` = Low, `1` = Normal, `2` = High). Only read if `Setting == 3`. |
-| `Fog` | `REG_DWORD` | `0x00abbaa4` | `0..2` (write `<= 3`) | `1` | `1` | Fog / atmospheric effect quality (`0..2`). Only read if `Setting == 3`. |
-| `LOD` | `REG_DWORD` | `0x00abbaa8` | `0..2` (write `<= 3`) | `1` | `1` | Draw distance / geometry LOD (`0..2`). Only read if `Setting == 3`. |
-| `Texture` | `REG_DWORD` | `0x00abbaac` | `0..2` (write `<= 3`) | `1` | `1` | Texture detail / mip bias (`0..2`). Only read if `Setting == 3`. |
-| `Shadow` | `REG_DWORD` | `0x00abbab0` | `0..1` (write `<= 2`) | `0` | `0` | Dynamic shadow quality (`0` = Low/Off, `1` = High; preset Low/Med = `0`, High = `1`). Only read if `Setting == 3`. |
-| `Shader` | `REG_DWORD` | `0x00abbab4` | `0..2` (write `<= 3`) | `1` | `1` | Shader / lighting complexity (`0..2`). Only read if `Setting == 3`. |
-| `PostEffect` | `REG_DWORD` | `0x00abbabc` | `0..2` | `1` | `1` | Post-processing effects (`0` = Off, `1` = Normal, `2` = High; UI `0x009cb270` toggles `0..1`, preset High sets `2`). Read via `0x009c7580` (auto-writes `1` if missing). |
+| `Filter` | `REG_DWORD` | `0x00abba98` | `0..3` | `1` | `1` | Texture filtering across sampler stages `0..15` (`0x009beb7d`, `0x009c9f15`): `0` = **Anisotropic** (`D3DTEXF_ANISOTROPIC`, `MaxAnisotropy` >= 4), `1` = **Trilinear** (`LINEAR` + `LINEAR` mip), `2` = **Bilinear** (`LINEAR` + `NONE` mip), `3` = **Point / Off**. |
+| `Setting` | `REG_DWORD` | `0x00abba9c` | `0..3` (write `<= 4`) | `1` (Medium) | `1` | Master graphics quality preset (see §2.4, `0x009bd860` / `0x009ca760`): **`0` = High (高)**, **`1` = Medium (中)**, **`2` = Low (低)**, `3` = Custom (自訂). **When `Setting` is `0`, `1`, or `2`, `0x009c8180` calls `0x009bd860(preset)` and SKIPS reading `Character`, `Fog`, `LOD`, `Texture`, `Shadow`, `Shader`!** Individual detail keys are only read when `Setting == 3` (Custom). |
+| `Character` | `REG_DWORD` | `0x00abbaa0` | `0..2` (write `<= 3`) | `1` | `1` | Crowd / on-screen character density (`0x008fe799`, `0x00408e65`): **`0` = Most (`150` visible troops, `0.67`)**, **`1` = Many (`100`, `0.33`)**, **`2` = Normal (`50`, `0.33`)**. Only read if `Setting == 3`. |
+| `Fog` | `REG_DWORD` | `0x00abbaa4` | `0..2` (write `<= 3`) | `1` | `1` | View / fog draw distance (`0x006074a3`): **`0` = Farthest (`1.00x`)**, **`1` = Far (`0.50x`)**, **`2` = Normal (`0.25x`)**. Only read if `Setting == 3`. |
+| `LOD` | `REG_DWORD` | `0x00abbaa8` | `0..2` (write `<= 3`) | `1` | `1` | Character & stage geometry LOD (`0x0088972f`): **`0` = High (full high-poly character/soldier meshes)**, **`1` = Medium**, **`2` = Low (low-poly dummy meshes)**. Only read if `Setting == 3`. |
+| `Texture` | `REG_DWORD` | `0x00abbaac` | `0..2` (write `<= 3`) | `1` | `1` | Texture mip-level skip bias (`0x005cafb1`, `0x009bec64`): **`0` = High (`+0` mip skip, full-res)**, **`1` = Medium (`+1` mip skip)**, **`2` = Low (`+2` mip skip)**. Only read if `Setting == 3`. |
+| `Shadow` | `REG_DWORD` | `0x00abbab0` | `0..1` (write `<= 2`) | `0` | `0` | Dynamic shadow quality (`0x00632caf`, `0x009bce02`): **`0` = On / High (dynamic shadows enabled)**, **`1` = Off / Low**. Only read if `Setting == 3`. |
+| `Shader` | `REG_DWORD` | `0x00abbab4` | `0..2` (write `<= 3`) | `1` | `1` | Shader / lighting complexity (`0x0088977c`, `0x009bce33`): **`0` = High**, **`1` = Medium**, **`2` = Low**. Only read if `Setting == 3`. |
+| `PostEffect` | `REG_DWORD` | `0x00abbabc` | `0..2` | `1` | `1` | Post-processing effects (`0x0040307d`, `0x0063adf1`, `0x0063b833`, `0x009c0417`): **`0` = High (Light Shafts + Depth-of-Field blur + Bloom)**, **`1` = Standard Sharp (Bloom/ToneMap without DoF blur)**, **`2` = Off**. Preset High sets `0`, Med sets `1`, Low sets `2`. |
 | `MovieMode` | `REG_DWORD` | `0x00abba80` | `0..2` | `0` | `0` | Cutscene / WMV video playback quality/mode (`0..2`). Read via `0x009c77b0` (auto-writes `0` if missing). |
 | `Language` | `REG_DWORD` | *(returned to `0x0078c600`)* | `0..1` | `(GetUserDefaultLangID() & 0x3FF) == 0x04 ? 1 : 0` | `0` | Read by `0x009c7510` during boot (`0x0078c600`). Auto-writes default (`1` if `PRIMARYLANGID == LANG_CHINESE`, else `0`) if missing. |
 
@@ -89,10 +89,10 @@ Validated against D3D9 `EnumAdapterModes(0, D3DFMT_X8R8G8B8, ...)` in `0x009baa1
 
 | `Setting` | Preset Name | `Character` | `Fog` | `LOD` | `Texture` | `Shadow` | `Shader` | `PostEffect` |
 | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `0` | Low | `0` | `0` | `0` | `0` | `0` | `0` | `0` |
-| `1` | Medium (Default) | `1` | `1` | `1` | `1` | `0` | `1` | `1` |
-| `2` | High | `2` | `2` | `2` | `2` | `1` | `2` | `2` |
-| `3` | Custom | *(read from registry)* | *(read)* | *(read)* | *(read)* | *(read)* | *(read)* | *(read)* |
+| `0` | **High (高)** | `0` (Most/150) | `0` (Farthest) | `0` (High) | `0` (High/+0 mip) | `0` (On) | `0` (High) | `0` (High/DoF) |
+| `1` | Medium (中 / Default) | `1` (Many/100) | `1` (Far) | `1` (Medium) | `1` (Medium/+1) | `0` (On) | `1` (Medium) | `1` (Sharp Bloom) |
+| `2` | **Low (低)** | `2` (Normal/50) | `2` (Normal) | `2` (Low) | `2` (Low/+2) | `1` (Off) | `2` (Low) | `2` (Off) |
+| `3` | Custom (自訂) | *(read from registry)* | *(read)* | *(read)* | *(read)* | *(read)* | *(read)* | *(read)* |
 
 ---
 

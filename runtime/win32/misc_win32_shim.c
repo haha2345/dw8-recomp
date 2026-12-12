@@ -111,19 +111,19 @@ static void reg_load_config_ini(const char *ini_path) {
 static void reg_ensure_defaults(void) {
     if (g_reg_defaults_inited) return;
     g_reg_defaults_inited = 1;
-    /* Complete 17-key default config per docs/config_registry_spec.md */
+    /* Complete 17-key default config per docs/config_registry_spec.md (0=High/On/Anisotropic, 1=Medium, 2=Low/Off) */
     reg_set_default_dword("Resolution", 3u);  /* 1280x720 (16:9) */
     reg_set_default_dword("WindowMode", 1u);  /* Windowed */
     reg_set_default_dword("Vsync",      1u);  /* 60 FPS */
-    reg_set_default_dword("Filter",     1u);
-    reg_set_default_dword("Setting",    1u);  /* Medium preset */
-    reg_set_default_dword("Character",  1u);
-    reg_set_default_dword("Fog",        1u);
-    reg_set_default_dword("LOD",        1u);
-    reg_set_default_dword("Texture",    1u);
-    reg_set_default_dword("Shadow",     0u);
-    reg_set_default_dword("Shader",     1u);
-    reg_set_default_dword("PostEffect", 1u);
+    reg_set_default_dword("Filter",     1u);  /* 0=Anisotropic 16x, 1=Trilinear, 2=Bilinear, 3=Point */
+    reg_set_default_dword("Setting",    1u);  /* 0=High, 1=Medium preset, 2=Low, 3=Custom */
+    reg_set_default_dword("Character",  1u);  /* 0=Most(150), 1=Many(100), 2=Normal(50) */
+    reg_set_default_dword("Fog",        1u);  /* 0=Farthest(1.0x), 1=Far(0.5x), 2=Normal(0.25x) */
+    reg_set_default_dword("LOD",        1u);  /* 0=High, 1=Medium, 2=Low */
+    reg_set_default_dword("Texture",    1u);  /* 0=High(+0 mip), 1=Medium(+1), 2=Low(+2) */
+    reg_set_default_dword("Shadow",     0u);  /* 0=On, 1=Off */
+    reg_set_default_dword("Shader",     1u);  /* 0=High, 1=Medium, 2=Low */
+    reg_set_default_dword("PostEffect", 1u);  /* 0=High(LightShaft+DoF+Bloom), 1=Sharp Bloom(No DoF), 2=Off */
 #ifdef DW8_ENABLE_FFMPEG
     reg_set_default_dword("MovieMode",  0u);  /* High quality FFmpeg cutscenes */
 #else
@@ -136,6 +136,13 @@ static void reg_ensure_defaults(void) {
 
     /* Apply Android/launcher INI overrides when DW8_CONFIG_INI is configured */
     reg_load_config_ini(getenv("DW8_CONFIG_INI"));
+}
+
+void dw8_reg_reload_config_ini(void) {
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
+    reg_load_config_ini(getenv("DW8_CONFIG_INI"));
+    pthread_mutex_unlock(&g_reg_lock);
 }
 
 static void adv_RegOpenKeyExA(CPU *c) {

@@ -796,9 +796,13 @@ Java_com_dw8recomp_MainActivity_nativeApplyConfig(
 
     setenv("DW8_DOCS_DIR", docs_dir.c_str(), 1);
     setenv("DW8_CONFIG_INI", ini_path.c_str(), 1);
+#ifdef DW8_LINK_RUNTIME
+    dw8_reg_reload_config_ini();
+#endif
 
-    DW8_JNI_LOGI("Wrote DW8 config INI (%s): Res=%d Vsync=%d Preset=%d Movie=%d BGM=%d SE=%d Voice=%d",
-                 ini_path.c_str(), resolution, vsync, settingPreset, movieMode, bgmVolume, seVolume, voiceVolume);
+    DW8_JNI_LOGI("Wrote DW8 config INI (%s): Res=%d Vsync=%d Filter=%d Preset=%d Char=%d Fog=%d LOD=%d Tex=%d Shadow=%d Shader=%d Post=%d Movie=%d",
+                 ini_path.c_str(), resolution, vsync, filter, settingPreset,
+                 characterDensity, fog, lod, textureQuality, shadowQuality, shaderQuality, postEffect, movieMode);
     return JNI_TRUE;
 }
 
