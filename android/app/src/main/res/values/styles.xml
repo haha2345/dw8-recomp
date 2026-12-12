@@ -2,5 +2,6 @@
     <style name="Theme.DW8Recomp" parent="android:Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowBackground">#10141B</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

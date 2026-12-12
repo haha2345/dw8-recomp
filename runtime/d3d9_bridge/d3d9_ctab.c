@@ -90,10 +90,13 @@ typedef struct {
 
 static pthread_mutex_t g_ctab_lock = PTHREAD_MUTEX_INITIALIZER;
 static ctab_table_t    g_ctab_tables[DW8_CTAB_MAX_TABLES];
+static uint32_t        g_ctab_free_vas[DW8_CTAB_MAX_TABLES];
+static uint32_t        g_ctab_free_va_cnt = 0;
 static uint32_t        g_vtbl_ctab = 0;
 
 /* Diagnostic stats */
 static uint32_t g_ctab_stat_tables    = 0;
+static uint32_t g_ctab_stat_freed     = 0;
 static uint32_t g_ctab_stat_vs_tables = 0;
 static uint32_t g_ctab_stat_ps_tables = 0;
 static uint32_t g_ctab_stat_constants = 0;
@@ -372,100 +375,163 @@ static int32_t ctab_resolve_handle(ctab_table_t *t, uint32_t h) {
  * ============================================================================ */
 static void ctab_QueryInterface(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), ppv = DW8_ARG(c, 2);
-    if (ppv) wr32(ppv, self);
+    if (ppv) {
+        wr32(ppv, self);
+        pthread_mutex_lock(&g_ctab_lock);
+        ctab_table_t *t = ctab_from_self(self);
+        if (t) t->ref_count++;
+        pthread_mutex_unlock(&g_ctab_lock);
+    }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 
 static void ctab_AddRef(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    uint32_t r = t ? ++t->ref_count : 2u;
+    uint32_t self = DW8_ARG(c, 0);
+    uint32_t r = 2u;
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
+    if (t) r = ++t->ref_count;
+    pthread_mutex_unlock(&g_ctab_lock);
     DW8_RET_STDCALL(c, 1, r);
 }
 
 static void ctab_Release(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self = DW8_ARG(c, 0);
     uint32_t r = 0;
-    if (t && t->ref_count > 0) {
+    ctab_node_t *nodes_to_free = NULL;
+    uint32_t ctab_va_to_free = 0;
+    uint32_t handle_va_to_free = 0;
+
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
+    if (t && t->ref_count > 0u) {
         r = --t->ref_count;
+        if (r == 0u) {
+            nodes_to_free    = t->nodes;
+            ctab_va_to_free  = t->ctab_buf_va;
+            handle_va_to_free = t->handle_base;
+            memset(t, 0, sizeof(*t));
+            wr32(self + 4u, 0xFFFFFFFFu);
+            if (g_ctab_free_va_cnt < DW8_CTAB_MAX_TABLES) {
+                g_ctab_free_vas[g_ctab_free_va_cnt++] = self;
+            }
+            g_ctab_stat_freed++;
+        }
     }
+    pthread_mutex_unlock(&g_ctab_lock);
+
+    if (nodes_to_free)     free(nodes_to_free);
+    if (ctab_va_to_free)   dw8_heap_free(ctab_va_to_free);
+    if (handle_va_to_free) dw8_heap_free(handle_va_to_free);
+
     DW8_RET_STDCALL(c, 1, r);
 }
 
 static void ctab_GetBufferPointer(CPU *c) {
+    pthread_mutex_lock(&g_ctab_lock);
     ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    DW8_RET_STDCALL(c, 1, t ? t->ctab_buf_va : 0u);
+    uint32_t va = t ? t->ctab_buf_va : 0u;
+    pthread_mutex_unlock(&g_ctab_lock);
+    DW8_RET_STDCALL(c, 1, va);
 }
 
 static void ctab_GetBufferSize(CPU *c) {
+    pthread_mutex_lock(&g_ctab_lock);
     ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    DW8_RET_STDCALL(c, 1, t ? t->ctab_buf_sz : 0u);
+    uint32_t sz = t ? t->ctab_buf_sz : 0u;
+    pthread_mutex_unlock(&g_ctab_lock);
+    DW8_RET_STDCALL(c, 1, sz);
 }
 
 /* 5: GetDesc(this, D3DXCONSTANTTABLE_DESC *pDesc) */
 static void ctab_GetDesc(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self = DW8_ARG(c, 0);
     uint32_t desc_va = DW8_ARG(c, 1);
-    if (!t || !desc_va) {
+    if (!desc_va) {
         DW8_RET_STDCALL(c, 2, DW8_E_INVALIDARG);
         return;
     }
-    wr32(desc_va + 0u, t->creator_va);
-    wr32(desc_va + 4u, t->version);
-    wr32(desc_va + 8u, t->top_count);
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
+    if (!t) {
+        pthread_mutex_unlock(&g_ctab_lock);
+        DW8_RET_STDCALL(c, 2, DW8_E_INVALIDARG);
+        return;
+    }
+    uint32_t creator_va = t->creator_va;
+    uint32_t version    = t->version;
+    uint32_t top_count  = t->top_count;
+    pthread_mutex_unlock(&g_ctab_lock);
+
+    wr32(desc_va + 0u, creator_va);
+    wr32(desc_va + 4u, version);
+    wr32(desc_va + 8u, top_count);
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 
 /* 6: GetConstantDesc(this, hConstant, pConstantDesc, pCount) */
 static void ctab_GetConstantDesc(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self     = DW8_ARG(c, 0);
     uint32_t h        = DW8_ARG(c, 1);
     uint32_t desc_va  = DW8_ARG(c, 2);
     uint32_t count_va = DW8_ARG(c, 3);
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
     if (!t) {
+        pthread_mutex_unlock(&g_ctab_lock);
         DW8_RET_STDCALL(c, 4, DW8_E_INVALIDARG);
         return;
     }
     int32_t idx = ctab_resolve_handle(t, h);
     if (idx < 0) {
+        pthread_mutex_unlock(&g_ctab_lock);
         if (count_va) wr32(count_va, 0u);
         DW8_RET_STDCALL(c, 4, DW8_E_INVALIDARG);
         return;
     }
+    ctab_node_t node = t->nodes[idx];
+    pthread_mutex_unlock(&g_ctab_lock);
+
     uint32_t cap = count_va ? rd32(count_va) : 1u;
     if (count_va) wr32(count_va, 1u);
     if (desc_va && cap >= 1u) {
-        const ctab_node_t *n = &t->nodes[idx];
-        wr32(desc_va + 0x00u, n->name_va);
-        wr32(desc_va + 0x04u, n->reg_set);
-        wr32(desc_va + 0x08u, n->reg_index);
-        wr32(desc_va + 0x0Cu, n->reg_count);
-        wr32(desc_va + 0x10u, n->pclass);
-        wr32(desc_va + 0x14u, n->ptype);
-        wr32(desc_va + 0x18u, n->rows);
-        wr32(desc_va + 0x1Cu, n->cols);
-        wr32(desc_va + 0x20u, n->elements);
-        wr32(desc_va + 0x24u, n->struct_members);
-        wr32(desc_va + 0x28u, n->bytes);
-        wr32(desc_va + 0x2Cu, n->default_val_va);
+        wr32(desc_va + 0x00u, node.name_va);
+        wr32(desc_va + 0x04u, node.reg_set);
+        wr32(desc_va + 0x08u, node.reg_index);
+        wr32(desc_va + 0x0Cu, node.reg_count);
+        wr32(desc_va + 0x10u, node.pclass);
+        wr32(desc_va + 0x14u, node.ptype);
+        wr32(desc_va + 0x18u, node.rows);
+        wr32(desc_va + 0x1Cu, node.cols);
+        wr32(desc_va + 0x20u, node.elements);
+        wr32(desc_va + 0x24u, node.struct_members);
+        wr32(desc_va + 0x28u, node.bytes);
+        wr32(desc_va + 0x2Cu, node.default_val_va);
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
 /* 7: GetSamplerIndex(this, hConstant) -> UINT */
 static void ctab_GetSamplerIndex(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 1));
+    uint32_t self = DW8_ARG(c, 0);
+    uint32_t h    = DW8_ARG(c, 1);
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
+    int32_t idx = ctab_resolve_handle(t, h);
     uint32_t res = (idx >= 0 && t->nodes[idx].reg_set == DW8_D3DXRS_SAMPLER)
                    ? t->nodes[idx].reg_index : 0xFFFFFFFFu;
+    pthread_mutex_unlock(&g_ctab_lock);
     DW8_RET_STDCALL(c, 2, res);
 }
 
 /* 8: GetConstant(this, hConstant, Index) -> D3DXHANDLE */
 static void ctab_GetConstant(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self     = DW8_ARG(c, 0);
     uint32_t h_parent = DW8_ARG(c, 1);
     uint32_t index    = DW8_ARG(c, 2);
     uint32_t res = 0;
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
     if (t) {
         if (h_parent == 0) {
             if (index < t->top_count && index < t->node_count) {
@@ -482,50 +548,96 @@ static void ctab_GetConstant(CPU *c) {
             }
         }
     }
+    pthread_mutex_unlock(&g_ctab_lock);
     DW8_RET_STDCALL(c, 3, res);
 }
 
 /* 9: GetConstantByName(this, hConstant, pName) -> D3DXHANDLE */
 static void ctab_GetConstantByName(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self     = DW8_ARG(c, 0);
     uint32_t h_parent = DW8_ARG(c, 1);
     uint32_t name_va  = DW8_ARG(c, 2);
     __atomic_fetch_add(&g_ctab_stat_lookups, 1u, __ATOMIC_RELAXED);
     uint32_t res = 0;
-    if (t && name_va) {
+    if (name_va) {
         char name[128];
         dw8_read_cstr(name_va, name, sizeof(name));
-        int32_t pidx = (h_parent != 0) ? ctab_resolve_handle(t, h_parent) : -1;
-        if (h_parent == 0 || pidx >= 0) {
-            int32_t idx = ctab_lookup_path(t, pidx, name);
-            if (idx >= 0) {
-                res = t->nodes[idx].handle_va;
-                __atomic_fetch_add(&g_ctab_stat_hits, 1u, __ATOMIC_RELAXED);
+        pthread_mutex_lock(&g_ctab_lock);
+        ctab_table_t *t = ctab_from_self(self);
+        if (t) {
+            int32_t pidx = (h_parent != 0) ? ctab_resolve_handle(t, h_parent) : -1;
+            if (h_parent == 0 || pidx >= 0) {
+                int32_t idx = ctab_lookup_path(t, pidx, name);
+                if (idx >= 0) {
+                    res = t->nodes[idx].handle_va;
+                    __atomic_fetch_add(&g_ctab_stat_hits, 1u, __ATOMIC_RELAXED);
+                }
             }
         }
+        pthread_mutex_unlock(&g_ctab_lock);
     }
     DW8_RET_STDCALL(c, 3, res);
 }
 
 /* 10: GetConstantElement(this, hConstant, Index) -> D3DXHANDLE */
 static void ctab_GetConstantElement(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self     = DW8_ARG(c, 0);
     uint32_t h_parent = DW8_ARG(c, 1);
     uint32_t elem_idx = DW8_ARG(c, 2);
     uint32_t res = 0;
-    if (t && h_parent) {
-        int32_t pidx = ctab_resolve_handle(t, h_parent);
-        int32_t eidx = ctab_get_or_make_element(t, pidx, elem_idx);
-        if (eidx >= 0) res = t->nodes[eidx].handle_va;
+    if (h_parent) {
+        pthread_mutex_lock(&g_ctab_lock);
+        ctab_table_t *t = ctab_from_self(self);
+        if (t) {
+            int32_t pidx = ctab_resolve_handle(t, h_parent);
+            int32_t eidx = ctab_get_or_make_element(t, pidx, elem_idx);
+            if (eidx >= 0) res = t->nodes[eidx].handle_va;
+        }
+        pthread_mutex_unlock(&g_ctab_lock);
     }
     DW8_RET_STDCALL(c, 3, res);
 }
 
+/* Thread-safe snapshot of (is_ps, node) under g_ctab_lock so Set* never races with realloc(t->nodes) or Release() */
+static int ctab_resolve_node_copy(uint32_t self, uint32_t h, uint32_t *out_is_ps, ctab_node_t *out_node) {
+    int ok = 0;
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
+    int32_t idx = ctab_resolve_handle(t, h);
+    if (t && idx >= 0) {
+        *out_is_ps = t->is_ps;
+        *out_node  = t->nodes[idx];
+        ok = 1;
+    }
+    pthread_mutex_unlock(&g_ctab_lock);
+    return ok;
+}
+
+/* Safely load & transpose a matrix without overreading past sub-4x4 bounds in guest memory */
+static void ctab_safe_transpose(float *out16, uint32_t mat_va, const ctab_node_t *n, uint32_t out_regs) {
+    uint32_t r = (n->rows && n->rows <= 4u) ? n->rows : 4u;
+    uint32_t c = (n->cols && n->cols <= 4u) ? n->cols : 4u;
+    if (r == 4u && c == 4u && out_regs == 4u) {
+        dw8_d3dx9_matrix_transpose(out16, DW8_PTR(mat_va));
+        return;
+    }
+    uint32_t in_rows = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? r : c;
+    uint32_t in_cols = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? c : r;
+    if (in_cols < out_regs) in_cols = out_regs;
+    if (in_rows > 4u) in_rows = 4u;
+    if (in_cols > 4u) in_cols = 4u;
+    uint32_t copy_floats = (in_rows - 1u) * 4u + in_cols;
+    if (copy_floats > 16u) copy_floats = 16u;
+    float src[16] = {0};
+    memcpy(src, DW8_PTR(mat_va), (size_t)copy_floats * 4u);
+    dw8_d3dx9_matrix_transpose(out16, src);
+}
+
 /* Upload helper for a single matrix (handles column-major vs row-major packing & SIMD transpose) */
-static void ctab_upload_matrix(const ctab_table_t *t, const ctab_node_t *n,
+static void ctab_upload_matrix(uint32_t is_ps, const ctab_node_t *n,
                                uint32_t mat_va, uint32_t reg_offset, int transpose_call) {
     if (!mat_va) return;
-    uint32_t limit = t->is_ps ? 224u : 256u;
+    uint32_t limit = is_ps ? 224u : 256u;
     if (n->reg_index + reg_offset >= limit) return;
     uint32_t regs = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS)
                     ? (n->cols ? n->cols : 4u)
@@ -545,24 +657,25 @@ static void ctab_upload_matrix(const ctab_table_t *t, const ctab_node_t *n,
     int need_transpose = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS) ? (!transpose_call) : (transpose_call != 0);
     if (need_transpose) {
         float tmp[16];
-        dw8_d3dx9_matrix_transpose(tmp, m);
-        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + reg_offset, tmp, regs);
+        ctab_safe_transpose(tmp, mat_va, n, regs);
+        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index + reg_offset, tmp, regs);
     } else {
-        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + reg_offset, m, regs);
+        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index + reg_offset, m, regs);
     }
 }
 
 /* Batched upload helper for SetMatrix[Transpose][Pointer]Array: coalesces contiguous register writes
    into a single dw8_d3d9_set_shader_const_f call (using DirectXMath SIMD transpose when needed). */
-static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n,
+static void ctab_upload_matrix_array(uint32_t is_ps, const ctab_node_t *n,
                                      uint32_t base_va, uint32_t cnt,
                                      int is_ptr_array, int transpose_call) {
-    uint32_t limit = t->is_ps ? 224u : 256u;
+    uint32_t limit = is_ps ? 224u : 256u;
     if (n->reg_index >= limit || n->reg_count == 0 || cnt == 0) return;
     uint32_t max_regs = n->reg_count;
     if (n->reg_index + max_regs > limit) {
         max_regs = limit - n->reg_index;
     }
+    if (max_regs > 256u) max_regs = 256u;
 
     uint32_t stride = (uint32_t)(n->elem_stride_regs > 0 ? n->elem_stride_regs : 4);
     uint32_t regs_per_elem = (n->pclass == DW8_D3DXPC_MATRIX_COLUMNS)
@@ -581,7 +694,7 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
         if (total_regs > max_regs) total_regs = max_regs;
 
         if (!need_transpose) {
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index,
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index,
                                         (const float *)DW8_PTR(base_va), total_regs);
             return;
         }
@@ -594,10 +707,10 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
         uint32_t tail_regs = total_regs & 3u;
         if (tail_regs > 0) {
             float tmp[16];
-            dw8_d3dx9_matrix_transpose(tmp, DW8_PTR(base_va + full_mats * 64u));
+            ctab_safe_transpose(tmp, base_va + full_mats * 64u, n, tail_regs);
             memcpy(batch[full_mats * 4u], tmp, (size_t)tail_regs * 16u);
         }
-        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, &batch[0][0], total_regs);
+        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, &batch[0][0], total_regs);
         return;
     }
 
@@ -608,12 +721,12 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
 
     for (uint32_t i = 0; i < cnt; ++i) {
         uint32_t reg_off = i * stride;
-        if (reg_off >= max_regs) break;
+        if (reg_off >= max_regs || reg_off >= 256u) break;
 
         uint32_t m_va = is_ptr_array ? rd32(base_va + i * 4u) : (base_va + i * 64u);
         if (!m_va) {
             if (run_len > 0) {
-                dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+                dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index + run_start,
                                             &batch[run_start][0], run_len);
                 run_len = 0u;
             }
@@ -624,10 +737,13 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
         if (reg_off + elem_regs > max_regs) {
             elem_regs = max_regs - reg_off;
         }
+        if (reg_off + elem_regs > 256u) {
+            elem_regs = 256u - reg_off;
+        }
         if (elem_regs == 0) continue;
 
         if (run_len > 0 && reg_off != run_start + run_len) {
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index + run_start,
                                         &batch[run_start][0], run_len);
             run_len = 0u;
         }
@@ -637,11 +753,11 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
 
         const float *m = (const float *)DW8_PTR(m_va);
         if (need_transpose) {
-            if (elem_regs == 4u) {
+            if (elem_regs == 4u && (!n->rows || n->rows >= 4u) && (!n->cols || n->cols >= 4u)) {
                 dw8_d3dx9_matrix_transpose(batch[reg_off], m);
             } else {
                 float tmp[16];
-                dw8_d3dx9_matrix_transpose(tmp, m);
+                ctab_safe_transpose(tmp, m_va, n, elem_regs);
                 memcpy(batch[reg_off], tmp, (size_t)elem_regs * 16u);
             }
         } else {
@@ -651,14 +767,16 @@ static void ctab_upload_matrix_array(const ctab_table_t *t, const ctab_node_t *n
     }
 
     if (run_len > 0) {
-        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index + run_start,
+        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index + run_start,
                                     &batch[run_start][0], run_len);
     }
 }
 
 /* 11: SetDefaults(this, pDevice) */
 static void ctab_SetDefaults(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
+    uint32_t self = DW8_ARG(c, 0);
+    pthread_mutex_lock(&g_ctab_lock);
+    ctab_table_t *t = ctab_from_self(self);
     if (t) {
         for (uint32_t i = 0; i < t->top_count && i < t->node_count; ++i) {
             const ctab_node_t *n = &t->nodes[i];
@@ -675,39 +793,71 @@ static void ctab_SetDefaults(CPU *c) {
             }
         }
     }
+    pthread_mutex_unlock(&g_ctab_lock);
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 
 /* 12: SetValue(this, pDevice, hConstant, pData, Bytes) */
 static void ctab_SetValue(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t data_va = DW8_ARG(c, 3);
     uint32_t bytes   = DW8_ARG(c, 4);
-    if (t && idx >= 0 && data_va && bytes > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (data_va && bytes > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
-            uint32_t regs = (bytes + 15u) / 16u;
-            if (regs > n->reg_count) regs = n->reg_count;
-            if (bytes >= regs * 16u) {
-                dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index,
-                                            (const float *)DW8_PTR(data_va), regs);
-            } else {
-                float pad[4] = {0, 0, 0, 0};
-                memcpy(pad, DW8_PTR(data_va), bytes < 16u ? bytes : 16u);
-                dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, pad, 1u);
+            uint32_t limit = is_ps ? 224u : 256u;
+            if (n->reg_index < limit && n->reg_count > 0u) {
+                uint32_t max_regs = limit - n->reg_index;
+                if (max_regs > n->reg_count) max_regs = n->reg_count;
+                uint32_t regs = (bytes + 15u) / 16u;
+                if (regs > max_regs) regs = max_regs;
+                if (regs > 0u) {
+                    if (bytes >= regs * 16u) {
+                        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index,
+                                                    (const float *)DW8_PTR(data_va), regs);
+                    } else {
+                        float pad[256][4];
+                        memset(pad, 0, (size_t)regs * 16u);
+                        memcpy(pad, DW8_PTR(data_va), bytes);
+                        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, &pad[0][0], regs);
+                    }
+                }
             }
         } else if (n->reg_set == DW8_D3DXRS_INT4) {
-            uint32_t regs = (bytes + 15u) / 16u;
-            if (regs > n->reg_count) regs = n->reg_count;
-            dw8_d3d9_set_shader_const_i((int)t->is_ps, n->reg_index,
-                                        (const int32_t *)DW8_PTR(data_va), regs);
+            if (n->reg_index < 16u && n->reg_count > 0u) {
+                uint32_t max_regs = 16u - n->reg_index;
+                if (max_regs > n->reg_count) max_regs = n->reg_count;
+                uint32_t regs = (bytes + 15u) / 16u;
+                if (regs > max_regs) regs = max_regs;
+                if (regs > 0u) {
+                    if (bytes >= regs * 16u) {
+                        dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index,
+                                                    (const int32_t *)DW8_PTR(data_va), regs);
+                    } else {
+                        int32_t pad[16][4];
+                        memset(pad, 0, (size_t)regs * 16u);
+                        memcpy(pad, DW8_PTR(data_va), bytes);
+                        dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, &pad[0][0], regs);
+                    }
+                }
+            }
         } else if (n->reg_set == DW8_D3DXRS_BOOL) {
-            uint32_t cnt = bytes / 4u;
-            if (cnt > n->reg_count) cnt = n->reg_count;
-            dw8_d3d9_set_shader_const_b((int)t->is_ps, n->reg_index,
-                                        (const uint32_t *)DW8_PTR(data_va), cnt);
+            if (n->reg_index < 16u && n->reg_count > 0u) {
+                uint32_t max_cnt = 16u - n->reg_index;
+                if (max_cnt > n->reg_count) max_cnt = n->reg_count;
+                if (bytes >= 4u) {
+                    uint32_t cnt = bytes / 4u;
+                    if (cnt > max_cnt) cnt = max_cnt;
+                    dw8_d3d9_set_shader_const_b((int)is_ps, n->reg_index,
+                                                (const uint32_t *)DW8_PTR(data_va), cnt);
+                } else {
+                    uint32_t bval = 0u;
+                    memcpy(&bval, DW8_PTR(data_va), bytes);
+                    dw8_d3d9_set_shader_const_b((int)is_ps, n->reg_index, &bval, 1u);
+                }
+            }
         }
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -715,17 +865,17 @@ static void ctab_SetValue(CPU *c) {
 
 /* 13: SetBool(this, pDevice, hConstant, b) */
 static void ctab_SetBool(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t bval = DW8_ARG(c, 3) ? 1u : 0u;
-    if (t && idx >= 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_BOOL) {
-            dw8_d3d9_set_shader_const_b((int)t->is_ps, n->reg_index, &bval, 1u);
+            dw8_d3d9_set_shader_const_b((int)is_ps, n->reg_index, &bval, 1u);
         } else if (n->reg_set == DW8_D3DXRS_FLOAT4) {
             float v[4] = { (float)bval, 0.0f, 0.0f, 0.0f };
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, v, 1u);
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, v, 1u);
         }
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
@@ -733,15 +883,15 @@ static void ctab_SetBool(CPU *c) {
 
 /* 14: SetBoolArray(this, pDevice, hConstant, pb, Count) */
 static void ctab_SetBoolArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pb = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pb && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pb && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (cnt > n->reg_count) cnt = n->reg_count;
         if (n->reg_set == DW8_D3DXRS_BOOL) {
-            dw8_d3d9_set_shader_const_b((int)t->is_ps, n->reg_index, (const uint32_t *)DW8_PTR(pb), cnt);
+            dw8_d3d9_set_shader_const_b((int)is_ps, n->reg_index, (const uint32_t *)DW8_PTR(pb), cnt);
         }
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -749,18 +899,18 @@ static void ctab_SetBoolArray(CPU *c) {
 
 /* 15: SetInt(this, pDevice, hConstant, n) */
 static void ctab_SetInt(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     int32_t val = (int32_t)DW8_ARG(c, 3);
-    if (t && idx >= 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_INT4) {
             int32_t iv[4] = { val, 0, 0, 0 };
-            dw8_d3d9_set_shader_const_i((int)t->is_ps, n->reg_index, iv, 1u);
+            dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, iv, 1u);
         } else if (n->reg_set == DW8_D3DXRS_FLOAT4) {
             float fv[4] = { (float)val, 0.0f, 0.0f, 0.0f };
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, fv, 1u);
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, fv, 1u);
         }
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
@@ -768,16 +918,16 @@ static void ctab_SetInt(CPU *c) {
 
 /* 16: SetIntArray(this, pDevice, hConstant, pn, Count) */
 static void ctab_SetIntArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pn = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pn && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pn && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         uint32_t regs = (cnt + 3u) / 4u;
         if (regs > n->reg_count) regs = n->reg_count;
         if (n->reg_set == DW8_D3DXRS_INT4) {
-            dw8_d3d9_set_shader_const_i((int)t->is_ps, n->reg_index, (const int32_t *)DW8_PTR(pn), regs);
+            dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, (const int32_t *)DW8_PTR(pn), regs);
         }
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -785,17 +935,17 @@ static void ctab_SetIntArray(CPU *c) {
 
 /* 17: SetFloat(this, pDevice, hConstant, f) */
 static void ctab_SetFloat(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t fbits = DW8_ARG(c, 3);
     float f = 0.0f;
     memcpy(&f, &fbits, 4);
-    if (t && idx >= 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
             float fv[4] = { f, 0.0f, 0.0f, 0.0f };
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, fv, 1u);
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, fv, 1u);
         }
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
@@ -803,14 +953,14 @@ static void ctab_SetFloat(CPU *c) {
 
 /* 18: SetFloatArray(this, pDevice, hConstant, pf, Count) */
 static void ctab_SetFloatArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pf = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pf && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pf && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
-            uint32_t limit = t->is_ps ? 224u : 256u;
+            uint32_t limit = is_ps ? 224u : 256u;
             if (n->reg_index < limit) {
                 const float *src = (const float *)DW8_PTR(pf);
                 uint32_t regs = (cnt + 3u) / 4u;
@@ -818,7 +968,7 @@ static void ctab_SetFloatArray(CPU *c) {
                 if (n->reg_index + regs > limit) regs = limit - n->reg_index;
                 if (regs > 0) {
                     if (cnt >= regs * 4u) {
-                        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, src, regs);
+                        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, src, regs);
                     } else {
                         float batch[256][4];
                         batch[regs - 1u][0] = 0.0f;
@@ -826,7 +976,7 @@ static void ctab_SetFloatArray(CPU *c) {
                         batch[regs - 1u][2] = 0.0f;
                         batch[regs - 1u][3] = 0.0f;
                         memcpy(&batch[0][0], src, (size_t)cnt * sizeof(float));
-                        dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, &batch[0][0], regs);
+                        dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, &batch[0][0], regs);
                     }
                 }
             }
@@ -837,14 +987,14 @@ static void ctab_SetFloatArray(CPU *c) {
 
 /* 19: SetVector(this, pDevice, hConstant, pVector) */
 static void ctab_SetVector(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pv = DW8_ARG(c, 3);
-    if (t && idx >= 0 && pv) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pv && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, (const float *)DW8_PTR(pv), 1u);
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, (const float *)DW8_PTR(pv), 1u);
         }
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
@@ -852,15 +1002,15 @@ static void ctab_SetVector(CPU *c) {
 
 /* 20: SetVectorArray(this, pDevice, hConstant, pVector, Count) */
 static void ctab_SetVectorArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pv = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pv && cnt > 0) {
-        const ctab_node_t *n = &t->nodes[idx];
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pv && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
+        const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
         if (cnt > n->reg_count) cnt = n->reg_count;
         if (n->reg_set == DW8_D3DXRS_FLOAT4) {
-            dw8_d3d9_set_shader_const_f((int)t->is_ps, n->reg_index, (const float *)DW8_PTR(pv), cnt);
+            dw8_d3d9_set_shader_const_f((int)is_ps, n->reg_index, (const float *)DW8_PTR(pv), cnt);
         }
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -868,72 +1018,72 @@ static void ctab_SetVectorArray(CPU *c) {
 
 /* 21: SetMatrix(this, pDevice, hConstant, pMatrix) */
 static void ctab_SetMatrix(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3);
-    if (t && idx >= 0 && pm) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pm && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix(t, &t->nodes[idx], pm, 0u, 0);
+        ctab_upload_matrix(is_ps, &node, pm, 0u, 0);
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
 /* 22: SetMatrixArray(this, pDevice, hConstant, pMatrix, Count) */
 static void ctab_SetMatrixArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pm && cnt > 0) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pm && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix_array(t, &t->nodes[idx], pm, cnt, 0, 0);
+        ctab_upload_matrix_array(is_ps, &node, pm, cnt, 0, 0);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 
 /* 23: SetMatrixPointerArray(this, pDevice, hConstant, ppMatrix, Count) */
 static void ctab_SetMatrixPointerArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t ppm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && ppm && cnt > 0) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (ppm && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix_array(t, &t->nodes[idx], ppm, cnt, 1, 0);
+        ctab_upload_matrix_array(is_ps, &node, ppm, cnt, 1, 0);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 
 /* 24: SetMatrixTranspose(this, pDevice, hConstant, pMatrix) */
 static void ctab_SetMatrixTranspose(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3);
-    if (t && idx >= 0 && pm) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pm && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix(t, &t->nodes[idx], pm, 0u, 1);
+        ctab_upload_matrix(is_ps, &node, pm, 0u, 1);
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
 /* 25: SetMatrixTransposeArray(this, pDevice, hConstant, pMatrix, Count) */
 static void ctab_SetMatrixTransposeArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t pm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && pm && cnt > 0) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (pm && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix_array(t, &t->nodes[idx], pm, cnt, 0, 1);
+        ctab_upload_matrix_array(is_ps, &node, pm, cnt, 0, 1);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 
 /* 26: SetMatrixTransposePointerArray(this, pDevice, hConstant, ppMatrix, Count) */
 static void ctab_SetMatrixTransposePointerArray(CPU *c) {
-    ctab_table_t *t = ctab_from_self(DW8_ARG(c, 0));
-    int32_t idx = ctab_resolve_handle(t, DW8_ARG(c, 2));
     uint32_t ppm = DW8_ARG(c, 3), cnt = DW8_ARG(c, 4);
-    if (t && idx >= 0 && ppm && cnt > 0) {
+    uint32_t is_ps = 0;
+    ctab_node_t node;
+    if (ppm && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        ctab_upload_matrix_array(t, &t->nodes[idx], ppm, cnt, 1, 1);
+        ctab_upload_matrix_array(is_ps, &node, ppm, cnt, 1, 1);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -1117,9 +1267,15 @@ uint32_t dw8_d3d9_ctab_create(uint32_t pFunction_va, uint32_t *out_hr) {
                 total_tbl, is_ps ? "PS" : "VS", t->version, target, t->top_count, t->node_count);
     }
 
+    uint32_t obj = 0;
+    if (g_ctab_free_va_cnt > 0u) {
+        obj = g_ctab_free_vas[--g_ctab_free_va_cnt];
+    }
     pthread_mutex_unlock(&g_ctab_lock);
 
-    uint32_t obj = dw8_com_alloc(16u);
+    if (!obj) {
+        obj = dw8_com_alloc(16u);
+    }
     wr32(obj + 0u, get_ctab_vtbl());
     wr32(obj + 4u, slot);
     if (out_hr) *out_hr = DW8_S_OK;
@@ -1128,7 +1284,39 @@ uint32_t dw8_d3d9_ctab_create(uint32_t pFunction_va, uint32_t *out_hr) {
 
 void dw8_d3d9_ctab_print_stats(void) {
     fprintf(stderr,
-            "[ctab] Stats: tables=%u (VS=%u PS=%u) parsed_constants=%u lookups=%u hits=%u set_calls=%u\n",
-            g_ctab_stat_tables, g_ctab_stat_vs_tables, g_ctab_stat_ps_tables,
+            "[ctab] Stats: tables=%u (freed=%u live=%u VS=%u PS=%u) parsed_constants=%u lookups=%u hits=%u set_calls=%u\n",
+            g_ctab_stat_tables, g_ctab_stat_freed,
+            g_ctab_stat_tables - g_ctab_stat_freed,
+            g_ctab_stat_vs_tables, g_ctab_stat_ps_tables,
             g_ctab_stat_constants, g_ctab_stat_lookups, g_ctab_stat_hits, g_ctab_stat_sets);
+}
+
+void dw8_d3d9_ctab_shutdown(void) {
+    pthread_mutex_lock(&g_ctab_lock);
+    for (uint32_t i = 0; i < DW8_CTAB_MAX_TABLES; ++i) {
+        if (g_ctab_tables[i].in_use) {
+            if (g_ctab_tables[i].nodes) {
+                free(g_ctab_tables[i].nodes);
+            }
+            if (g_ctab_tables[i].ctab_buf_va) {
+                dw8_heap_free(g_ctab_tables[i].ctab_buf_va);
+            }
+            if (g_ctab_tables[i].handle_base) {
+                dw8_heap_free(g_ctab_tables[i].handle_base);
+            }
+        }
+        memset(&g_ctab_tables[i], 0, sizeof(g_ctab_tables[i]));
+    }
+    memset(g_ctab_free_vas, 0, sizeof(g_ctab_free_vas));
+    g_ctab_free_va_cnt = 0;
+    g_vtbl_ctab = 0;
+    g_ctab_stat_tables    = 0;
+    g_ctab_stat_freed     = 0;
+    g_ctab_stat_vs_tables = 0;
+    g_ctab_stat_ps_tables = 0;
+    g_ctab_stat_constants = 0;
+    g_ctab_stat_lookups   = 0;
+    g_ctab_stat_hits      = 0;
+    g_ctab_stat_sets      = 0;
+    pthread_mutex_unlock(&g_ctab_lock);
 }

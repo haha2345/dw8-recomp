@@ -6,10 +6,22 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_DIR="${REPO_ROOT}/build/host_pc"
 mkdir -p "${BUILD_DIR}/obj"
 
-CC="${CC:-clang}"
-CXX="${CXX:-clang++}"
+if [[ -z "${CC:-}" ]]; then
+    if [[ -x "/usr/bin/clang" ]]; then
+        CC="/usr/bin/clang"
+    else
+        CC="clang"
+    fi
+fi
+if [[ -z "${CXX:-}" ]]; then
+    if [[ -x "/usr/bin/clang++" ]]; then
+        CXX="/usr/bin/clang++"
+    else
+        CXX="clang++"
+    fi
+fi
 HOST_OPT="${DW8_HOST_OPT:--O3}"
-CFLAGS="-std=c11 ${HOST_OPT} -g -ffunction-sections -fdata-sections -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32"
+CFLAGS="-std=c11 ${HOST_OPT} -g -ffunction-sections -fdata-sections -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge"
 CXXFLAGS="-std=c++20 ${HOST_OPT} -g -ffunction-sections -fdata-sections -Wall -Wextra -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 LDFLAGS_GC="-Wl,--gc-sections"
 
@@ -24,6 +36,7 @@ C_SOURCES=(
     "runtime/vcomp/vcomp_shim.c"
     "runtime/d3d9_bridge/d3d9_ctab.c"
     "runtime/d3d9_bridge/d3d9_shim.c"
+    "runtime/d3d9_bridge/rp6_glyphs.c"
     "runtime/audio/xaudio2_shim.c"
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"
@@ -70,17 +83,22 @@ else
     echo "[build_host] Note: ${LIFTED_LIB} not present yet (skipping dw8_host link; smoke_test ready)"
 fi
 
-# Optional full-backend build (dxvk-native + FAudio + SDL2)
+# Optional full-backend build (dxvk-native + FAudio + SDL2 + FFmpeg)
 DXVK_DIR="${REPO_ROOT}/build/dxvk_native_x64"
 FAUDIO_LIB="${REPO_ROOT}/build/faudio_x64/libFAudio.a"
+FFMPEG_DIR="${REPO_ROOT}/build/ffmpeg_x64"
 if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO_LIB}" ]]; then
-    echo "[build_host] Building full-backend dw8_host_full (dxvk-native + FAudio + SDL2)..."
+    if [[ ! -f "${FFMPEG_DIR}/lib/libavcodec.a" ]]; then
+        echo "[build_host] FFmpeg x64 not built yet; running tools/build_ffmpeg_x64.sh..."
+        bash "${REPO_ROOT}/tools/build_ffmpeg_x64.sh"
+    fi
+    echo "[build_host] Building full-backend dw8_host_full (dxvk-native + FAudio + SDL2 + FFmpeg)..."
     mkdir -p "${BUILD_DIR}/obj_full"
     SDL_CFLAGS="$(sdl2-config --cflags)"
     SDL_LIBS="$(sdl2-config --libs)"
-    FULL_DEFS="-DDW8_ENABLE_DXVK_NATIVE -DDW8_ENABLE_FAUDIO -DDW8_ENABLE_SDL2"
-    FULL_C_FLAGS="${CFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/third_party/FAudio/include"
-    FULL_CXX_FLAGS="${CXXFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${DXVK_DIR}/include/dxvk"
+    FULL_DEFS="-DDW8_ENABLE_DXVK_NATIVE -DDW8_ENABLE_FAUDIO -DDW8_ENABLE_SDL2 -DDW8_ENABLE_FFMPEG"
+    FULL_C_FLAGS="${CFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/third_party/FAudio/include -I${FFMPEG_DIR}/include"
+    FULL_CXX_FLAGS="${CXXFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${DXVK_DIR}/include/dxvk -I${FFMPEG_DIR}/include"
 
     FULL_C_SOURCES=(
         "${C_SOURCES[@]}"
@@ -108,7 +126,13 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         "${BUILD_DIR}/libdw8_runtime_full.a" \
         "${FAUDIO_LIB}" \
         -L"${DXVK_DIR}/lib" -Wl,-rpath,"${DXVK_DIR}/lib" -ldxvk_d3d9 \
-        ${SDL_LIBS} -lstdc++ -lpthread -lm -ldl \
+        ${SDL_LIBS} -lstdc++ \
+        "${FFMPEG_DIR}/lib/libavformat.a" \
+        "${FFMPEG_DIR}/lib/libavcodec.a" \
+        "${FFMPEG_DIR}/lib/libswresample.a" \
+        "${FFMPEG_DIR}/lib/libswscale.a" \
+        "${FFMPEG_DIR}/lib/libavutil.a" \
+        -lpthread -lm -ldl \
         -o "${BUILD_DIR}/dw8_host_full"
     echo "[build_host] Built: ${BUILD_DIR}/dw8_host_full"
 fi

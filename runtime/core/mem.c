@@ -29,6 +29,11 @@ typedef struct {
     uint32_t top;
 } dw8_free_stack_t;
 
+typedef struct {
+    uint32_t bottom;
+    uint32_t hbuf;
+} dw8_heap_stack_t;
+
 static pthread_mutex_t  g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t         g_tib_cursor   = DW8_TIB_BASE;
 static uint32_t         g_tib_freelist[DW8_TIB_FREELIST_CAP];
@@ -36,6 +41,8 @@ static uint32_t         g_tib_free_cnt = 0u;
 static uint32_t         g_stack_cursor = DW8_STACK_END;
 static dw8_free_stack_t g_stack_freelist[DW8_STACK_FREELIST_CAP];
 static uint32_t         g_stack_free_cnt = 0u;
+static dw8_heap_stack_t g_heap_stacks[DW8_STACK_FREELIST_CAP];
+static uint32_t         g_heap_stack_cnt = 0u;
 static uint32_t         g_com_cursor   = DW8_COM_ARENA_BASE;
 static uint32_t         g_com_committed = DW8_COM_ARENA_BASE;
 
@@ -177,6 +184,7 @@ int dw8_mem_init(void) {
     g_tib_free_cnt         = 0u;
     g_stack_cursor         = DW8_STACK_END;
     g_stack_free_cnt       = 0u;
+    g_heap_stack_cnt       = 0u;
     g_com_cursor           = DW8_COM_ARENA_BASE;
     g_com_committed        = DW8_COM_ARENA_BASE;
     g_heap_cursor          = DW8_HEAP_BASE;
@@ -192,6 +200,11 @@ int dw8_mem_init(void) {
 }
 
 void dw8_mem_shutdown(void) {
+    pthread_mutex_lock(&g_mem_lock);
+    g_tib_free_cnt   = 0u;
+    g_stack_free_cnt = 0u;
+    g_heap_stack_cnt = 0u;
+    pthread_mutex_unlock(&g_mem_lock);
     if (g_dw8_mem_base != NULL) {
         munmap(g_dw8_mem_base, (size_t)DW8_MEM_WINDOW_SIZE);
         g_dw8_mem_base = NULL;
@@ -261,7 +274,7 @@ void dw8_tib_free(uint32_t tib_va) {
 }
 
 uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
-    if (size < 0x10000u) size = 0x10000u;
+    if (size < DW8_MIN_THREAD_STACK_SIZE) size = DW8_MIN_THREAD_STACK_SIZE;
     size = align_up_u32(size, 0x1000u);
     uint32_t guard = 0x1000u;
     uint32_t total = size + guard;
@@ -284,6 +297,15 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
             return 0;
         }
         uint32_t bottom_h = align_up_u32(hbuf, 0x1000u);
+        pthread_mutex_lock(&g_mem_lock);
+        if (g_heap_stack_cnt < DW8_STACK_FREELIST_CAP) {
+            g_heap_stacks[g_heap_stack_cnt].bottom = bottom_h;
+            g_heap_stacks[g_heap_stack_cnt].hbuf   = hbuf;
+            g_heap_stack_cnt++;
+        } else {
+            fprintf(stderr, "[mem] Warning: heap stack tracking table full (bottom=0x%08X)\n", bottom_h);
+        }
+        pthread_mutex_unlock(&g_mem_lock);
         if (out_bottom) *out_bottom = bottom_h;
         return bottom_h + size - 0x1000u;
     }
@@ -302,7 +324,23 @@ uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom) {
 
 void dw8_stack_free(uint32_t stack_bottom, uint32_t size) {
     if (!stack_bottom) return;
-    if (size < 0x10000u) size = 0x10000u;
+    if (stack_bottom >= DW8_HEAP_BASE) {
+        uint32_t hbuf = 0u;
+        pthread_mutex_lock(&g_mem_lock);
+        for (uint32_t i = 0; i < g_heap_stack_cnt; ++i) {
+            if (g_heap_stacks[i].bottom == stack_bottom) {
+                hbuf = g_heap_stacks[i].hbuf;
+                g_heap_stacks[i] = g_heap_stacks[--g_heap_stack_cnt];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_mem_lock);
+        if (hbuf != 0u) {
+            dw8_heap_free(hbuf);
+        }
+        return;
+    }
+    if (size < DW8_MIN_THREAD_STACK_SIZE) size = DW8_MIN_THREAD_STACK_SIZE;
     size = align_up_u32(size, 0x1000u);
     if (size >= DW8_HEAP_DONTNEED_THRESHOLD && g_dw8_mem_base != NULL) {
         (void)madvise(g_dw8_mem_base + stack_bottom, size, MADV_DONTNEED);

@@ -105,6 +105,7 @@ typedef struct DW8_ALIGN16 {
     uint16_t cs, ds;
     XMM      xmm[8];
     uint16_t es, fs, gs, ss;
+    uint16_t fpu_cw_xor;
 } CPU;
 
 #ifdef __cplusplus
@@ -472,6 +473,38 @@ static inline uint32_t shl32(CPU * __restrict c, uint32_t v, uint32_t cnt) { ret
 static inline uint8_t  shr8 (CPU * __restrict c, uint8_t  v, uint32_t cnt) { return (uint8_t)op_shr(c, v, cnt, 1); }
 
 /* ---- x87 FPU ---- */
+static inline uint16_t cpu_get_fcw(const CPU *c) {
+    return (uint16_t)(c->fpu_cw_xor ^ 0x027Fu);
+}
+static inline void cpu_set_fcw(CPU *c, uint16_t cw) {
+    c->fpu_cw_xor = (uint16_t)(cw ^ 0x027Fu);
+}
+static inline double fpu_rndint(const CPU *c, double v) {
+    switch ((cpu_get_fcw(c) >> 10) & 3u) {
+        case 1u:  return floor(v);
+        case 2u:  return ceil(v);
+        case 3u:  return trunc(v);
+        default:  return nearbyint(v);
+    }
+}
+static inline int16_t fpu_clamp_i16(double r) {
+    if (!(r >= -32768.0 && r <= 32767.0)) return (int16_t)-32768;
+    return (int16_t)r;
+}
+static inline int32_t fpu_clamp_i32(double r) {
+    if (!(r >= -2147483648.0 && r <= 2147483647.0)) return (int32_t)0x80000000u;
+    return (int32_t)r;
+}
+static inline int64_t fpu_clamp_i64(double r) {
+    if (!(r >= -9223372036854775808.0 && r < 9223372036854775808.0)) {
+        return (int64_t)0x8000000000000000ULL;
+    }
+    return (int64_t)r;
+}
+static inline int16_t fpu_to_i16(const CPU *c, double v) { return fpu_clamp_i16(fpu_rndint(c, v)); }
+static inline int32_t fpu_to_i32(const CPU *c, double v) { return fpu_clamp_i32(fpu_rndint(c, v)); }
+static inline int64_t fpu_to_i64(const CPU *c, double v) { return fpu_clamp_i64(fpu_rndint(c, v)); }
+
 static inline void   fpush(CPU * __restrict c, double v) { c->fpu_top = (c->fpu_top - 1) & 7; c->st[c->fpu_top] = v; }
 static inline double fpop(CPU * __restrict c) { double v = c->st[c->fpu_top]; c->fpu_top = (c->fpu_top + 1) & 7; return v; }
 static inline double *fst(CPU * __restrict c, int i) { return &c->st[(c->fpu_top + i) & 7]; }
@@ -486,6 +519,12 @@ static inline void   wrf64(uint32_t a, double v) { memcpy(DW8_PTR(a), &v, 8); }
 static inline void   wri32(uint32_t a, double v) { int32_t i = (int32_t)nearbyint(v); memcpy(DW8_PTR(a), &i, 4); }
 static inline void   wri16(uint32_t a, double v) { int16_t i = (int16_t)nearbyint(v); memcpy(DW8_PTR(a), &i, 2); }
 static inline void   wri64(uint32_t a, double v) { int64_t i = (int64_t)nearbyint(v); memcpy(DW8_PTR(a), &i, 8); }
+static inline void   wri16_c(const CPU *c, uint32_t a, double v) { int16_t i = fpu_to_i16(c, v); memcpy(DW8_PTR(a), &i, 2); }
+static inline void   wri32_c(const CPU *c, uint32_t a, double v) { int32_t i = fpu_to_i32(c, v); memcpy(DW8_PTR(a), &i, 4); }
+static inline void   wri64_c(const CPU *c, uint32_t a, double v) { int64_t i = fpu_to_i64(c, v); memcpy(DW8_PTR(a), &i, 8); }
+static inline void   wri16_trunc(uint32_t a, double v) { int16_t i = fpu_clamp_i16(trunc(v)); memcpy(DW8_PTR(a), &i, 2); }
+static inline void   wri32_trunc(uint32_t a, double v) { int32_t i = fpu_clamp_i32(trunc(v)); memcpy(DW8_PTR(a), &i, 4); }
+static inline void   wri64_trunc(uint32_t a, double v) { int64_t i = fpu_clamp_i64(trunc(v)); memcpy(DW8_PTR(a), &i, 8); }
 
 static inline void fcompare(CPU * __restrict c, double a, double b) {
     uint32_t sw = c->fpu_sw & ~0x4700u;
@@ -807,6 +846,12 @@ static inline void   _dw8_wrf64(uint8_t * __restrict m, uint32_t a, double v) { 
 static inline void   _dw8_wri32(uint8_t * __restrict m, uint32_t a, double v) { int32_t i = (int32_t)nearbyint(v); memcpy(DW8_PTR_M(m, a), &i, 4); }
 static inline void   _dw8_wri16(uint8_t * __restrict m, uint32_t a, double v) { int16_t i = (int16_t)nearbyint(v); memcpy(DW8_PTR_M(m, a), &i, 2); }
 static inline void   _dw8_wri64(uint8_t * __restrict m, uint32_t a, double v) { int64_t i = (int64_t)nearbyint(v); memcpy(DW8_PTR_M(m, a), &i, 8); }
+static inline void   _dw8_wri16_c(uint8_t * __restrict m, const CPU *c, uint32_t a, double v) { int16_t i = fpu_to_i16(c, v); memcpy(DW8_PTR_M(m, a), &i, 2); }
+static inline void   _dw8_wri32_c(uint8_t * __restrict m, const CPU *c, uint32_t a, double v) { int32_t i = fpu_to_i32(c, v); memcpy(DW8_PTR_M(m, a), &i, 4); }
+static inline void   _dw8_wri64_c(uint8_t * __restrict m, const CPU *c, uint32_t a, double v) { int64_t i = fpu_to_i64(c, v); memcpy(DW8_PTR_M(m, a), &i, 8); }
+static inline void   _dw8_wri16_trunc(uint8_t * __restrict m, uint32_t a, double v) { int16_t i = fpu_clamp_i16(trunc(v)); memcpy(DW8_PTR_M(m, a), &i, 2); }
+static inline void   _dw8_wri32_trunc(uint8_t * __restrict m, uint32_t a, double v) { int32_t i = fpu_clamp_i32(trunc(v)); memcpy(DW8_PTR_M(m, a), &i, 4); }
+static inline void   _dw8_wri64_trunc(uint8_t * __restrict m, uint32_t a, double v) { int64_t i = fpu_clamp_i64(trunc(v)); memcpy(DW8_PTR_M(m, a), &i, 8); }
 
 static inline float  _dw8_rdss(uint8_t * __restrict m, uint32_t a) { float  f; memcpy(&f, DW8_PTR_M(m, a), 4); return f; }
 static inline double _dw8_rdsd(uint8_t * __restrict m, uint32_t a) { double d; memcpy(&d, DW8_PTR_M(m, a), 8); return d; }
@@ -1004,6 +1049,12 @@ static inline void rep_stos(CPU * __restrict c, uint32_t esz) { _dw8_rep_stos(g_
 #define wri16(a, v)                  _dw8_wri16(_dw8_m, (a), (v))
 #define wri32(a, v)                  _dw8_wri32(_dw8_m, (a), (v))
 #define wri64(a, v)                  _dw8_wri64(_dw8_m, (a), (v))
+#define wri16_c(c, a, v)             _dw8_wri16_c(_dw8_m, (c), (a), (v))
+#define wri32_c(c, a, v)             _dw8_wri32_c(_dw8_m, (c), (a), (v))
+#define wri64_c(c, a, v)             _dw8_wri64_c(_dw8_m, (c), (a), (v))
+#define wri16_trunc(a, v)            _dw8_wri16_trunc(_dw8_m, (a), (v))
+#define wri32_trunc(a, v)            _dw8_wri32_trunc(_dw8_m, (a), (v))
+#define wri64_trunc(a, v)            _dw8_wri64_trunc(_dw8_m, (a), (v))
 #define rdf80(a)                     _dw8_rdf80(_dw8_m, (a))
 #define wrf80(a, v)                  _dw8_wrf80(_dw8_m, (a), (v))
 #define rdss(a)                      _dw8_rdss(_dw8_m, (a))

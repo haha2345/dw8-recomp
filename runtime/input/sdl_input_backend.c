@@ -4,6 +4,9 @@
  * SDL2 window, event pump, keyboard (DIK_*), and gamepad (DIJOYSTATE /
  * DIJOYSTATE2) backend for dw8-recomp, plus automated test injection hooks.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "sdl_input_backend.h"
 
 #include <math.h>
@@ -11,53 +14,231 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-/* ---- Automated testing input injection state (always compiled) ---- */
+/* ---- Thread-safe edge-event FIFO for DirectInput GetDeviceData ---- */
+#define DW8_EDGE_FIFO_CAP 512u
+
+typedef struct {
+    dw8_input_edge_ev_t buf[DW8_EDGE_FIFO_CAP];
+    uint32_t            head;
+    uint32_t            tail;
+    uint32_t            count;
+} dw8_edge_fifo_t;
+
+static pthread_mutex_t g_edge_lock = PTHREAD_MUTEX_INITIALIZER;
+static dw8_edge_fifo_t g_kb_fifo;
+static dw8_edge_fifo_t g_pad_fifo[2];
+
+static uint32_t edge_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull);
+}
+
+static void edge_fifo_push(dw8_edge_fifo_t *f, uint32_t ofs, uint32_t data, uint32_t ts) {
+    pthread_mutex_lock(&g_edge_lock);
+    if (f->count == DW8_EDGE_FIFO_CAP) {
+        f->head = (f->head + 1u) % DW8_EDGE_FIFO_CAP;
+        f->count--;
+    }
+    f->buf[f->tail].ofs          = ofs;
+    f->buf[f->tail].data         = data;
+    f->buf[f->tail].timestamp_ms = ts;
+    f->tail = (f->tail + 1u) % DW8_EDGE_FIFO_CAP;
+    f->count++;
+    pthread_mutex_unlock(&g_edge_lock);
+}
+
+/* ---- Automated testing & Android JNI gamepad/keyboard state (always compiled) ---- */
+#define DW8_INPUT_MAX_PADS 2
+
+typedef struct {
+    uint8_t  buttons[32];
+    int16_t  axes[6];       /* 0=LX, 1=LY, 2=RX, 3=RY, 4=LT(0..32767), 5=RT(0..32767) */
+    uint8_t  axis_active[6];
+    uint32_t pov;
+    uint8_t  pov_active;
+    int      connected;
+    int      ever;
+    uint8_t  trig_btn[2];   /* 0=LT, 1=RT Schmitt hysteresis latch */
+} dw8_inj_pad_t;
+
 static pthread_mutex_t g_inj_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t         g_inj_keys[256];
-static uint8_t         g_inj_buttons[32];
-static int16_t         g_inj_axes[6];
-static uint8_t         g_inj_axis_active[6];
-static uint32_t        g_inj_pov = 0xFFFFFFFFu;
-static uint8_t         g_inj_pov_active = 0;
+static dw8_inj_pad_t   g_inj_pads[DW8_INPUT_MAX_PADS] = {
+    { {0}, {0}, {0}, 0xFFFFFFFFu, 0u, 1, 0, {0, 0} },
+    { {0}, {0}, {0}, 0xFFFFFFFFu, 0u, 0, 0, {0, 0} }
+};
+static dw8_rumble_cb_t g_rumble_cb = NULL;
 
 void dw8_input_inject_key(uint8_t dik_code, int down) {
+    uint8_t nv = down ? 0x80u : 0x00u;
     pthread_mutex_lock(&g_inj_lock);
-    g_inj_keys[dik_code] = down ? 0x80u : 0x00u;
+    int changed = (dik_code != 0u && g_inj_keys[dik_code] != nv);
+    g_inj_keys[dik_code] = nv;
+    if (changed) {
+        edge_fifo_push(&g_kb_fifo, (uint32_t)dik_code, (uint32_t)nv, edge_now_ms());
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_inject_pad_button(int pad_idx, int btn, int pressed) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return;
+    if (btn < 0 || btn >= 32) return;
+    uint8_t nv = pressed ? 0x80u : 0x00u;
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_inj_pad_t *p = &g_inj_pads[pad_idx];
+    p->connected = 1;
+    p->ever      = 1;
+    int changed = (p->buttons[btn] != nv);
+    p->buttons[btn] = nv;
+    if (changed) {
+        edge_fifo_push(&g_pad_fifo[pad_idx], 0x30u + (uint32_t)btn, (uint32_t)nv, edge_now_ms());
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_inject_pad_axis(int pad_idx, int axis, float value) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return;
+    if (axis < 0 || axis >= 6) return;
+    int16_t iv;
+    if (axis >= 4) {
+        if (value < 0.0f) value = 0.0f;
+        if (value > 1.0f) value = 1.0f;
+        long r = llround((double)value * 32767.0);
+        if (r < 0L) r = 0L;
+        if (r > 32767L) r = 32767L;
+        iv = (int16_t)r;
+    } else {
+        if (value < -1.0f) value = -1.0f;
+        if (value >  1.0f) value =  1.0f;
+        long r = llround((double)value * 32767.0);
+        if (r < -32767L) r = -32767L;
+        if (r >  32767L) r =  32767L;
+        iv = (int16_t)r;
+    }
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_inj_pad_t *p = &g_inj_pads[pad_idx];
+    p->connected         = 1;
+    p->ever              = 1;
+    p->axes[axis]        = iv;
+    p->axis_active[axis] = 1u;
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_inject_pad_pov(int pad_idx, int pov_deg_x100) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return;
+    uint32_t pv = (pov_deg_x100 < 0) ? 0xFFFFFFFFu : (uint32_t)pov_deg_x100;
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_inj_pad_t *p = &g_inj_pads[pad_idx];
+    p->connected = 1;
+    p->ever      = 1;
+    int changed = (p->pov != pv);
+    p->pov        = pv;
+    p->pov_active = (pv != 0xFFFFFFFFu) ? 1u : 0u;
+    if (changed) {
+        edge_fifo_push(&g_pad_fifo[pad_idx], 0x20u, pv, edge_now_ms());
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_set_pad_connected(int pad_idx, int connected) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return;
+    uint32_t ts = edge_now_ms();
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_inj_pad_t *p = &g_inj_pads[pad_idx];
+    int c = connected ? 1 : 0;
+    if (c && !p->connected && pad_idx > 0) {
+        p->ever = 1;
+    }
+    p->connected = c;
+    if (!c) {
+        for (uint32_t b = 0u; b < 32u; ++b) {
+            if (p->buttons[b]) {
+                edge_fifo_push(&g_pad_fifo[pad_idx], 0x30u + b, 0x00u, ts);
+            }
+        }
+        if (p->pov != 0xFFFFFFFFu) {
+            edge_fifo_push(&g_pad_fifo[pad_idx], 0x20u, 0xFFFFFFFFu, ts);
+        }
+        memset(p->buttons, 0, sizeof(p->buttons));
+        memset(p->axes, 0, sizeof(p->axes));
+        memset(p->axis_active, 0, sizeof(p->axis_active));
+        p->pov = 0xFFFFFFFFu;
+        p->pov_active = 0u;
+        p->trig_btn[0] = 0u;
+        p->trig_btn[1] = 0u;
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_set_rumble_callback(dw8_rumble_cb_t cb) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_rumble_cb = cb;
     pthread_mutex_unlock(&g_inj_lock);
 }
 
 void dw8_input_inject_button(int btn_idx, int down) {
-    if (btn_idx < 0 || btn_idx >= 32) return;
-    pthread_mutex_lock(&g_inj_lock);
-    g_inj_buttons[btn_idx] = down ? 0x80u : 0x00u;
-    pthread_mutex_unlock(&g_inj_lock);
+    dw8_input_inject_pad_button(0, btn_idx, down);
 }
 
 void dw8_input_inject_axis(int axis_idx, int16_t value) {
     if (axis_idx < 0 || axis_idx >= 6) return;
     pthread_mutex_lock(&g_inj_lock);
-    g_inj_axes[axis_idx] = value;
-    g_inj_axis_active[axis_idx] = 1;
+    dw8_inj_pad_t *p = &g_inj_pads[0];
+    p->connected               = 1;
+    p->ever                    = 1;
+    p->axes[axis_idx]          = value;
+    p->axis_active[axis_idx]   = 1u;
     pthread_mutex_unlock(&g_inj_lock);
 }
 
 void dw8_input_inject_pov(uint32_t pov_hundredths_deg) {
-    pthread_mutex_lock(&g_inj_lock);
-    g_inj_pov = pov_hundredths_deg;
-    g_inj_pov_active = (pov_hundredths_deg != 0xFFFFFFFFu) ? 1u : 0u;
-    pthread_mutex_unlock(&g_inj_lock);
+    dw8_input_inject_pad_pov(0, (pov_hundredths_deg == 0xFFFFFFFFu) ? -1 : (int)pov_hundredths_deg);
 }
 
 void dw8_input_clear_injected(void) {
+    uint32_t ts = edge_now_ms();
     pthread_mutex_lock(&g_inj_lock);
+    for (uint32_t k = 1u; k < 256u; ++k) {
+        if (g_inj_keys[k]) {
+            edge_fifo_push(&g_kb_fifo, k, 0x00u, ts);
+        }
+    }
     memset(g_inj_keys, 0, sizeof(g_inj_keys));
-    memset(g_inj_buttons, 0, sizeof(g_inj_buttons));
-    memset(g_inj_axes, 0, sizeof(g_inj_axes));
-    memset(g_inj_axis_active, 0, sizeof(g_inj_axis_active));
-    g_inj_pov = 0xFFFFFFFFu;
-    g_inj_pov_active = 0;
+    for (int pi = 0; pi < DW8_INPUT_MAX_PADS; ++pi) {
+        dw8_inj_pad_t *p = &g_inj_pads[pi];
+        for (uint32_t b = 0u; b < 32u; ++b) {
+            if (p->buttons[b]) {
+                edge_fifo_push(&g_pad_fifo[pi], 0x30u + b, 0x00u, ts);
+            }
+        }
+        if (p->pov != 0xFFFFFFFFu) {
+            edge_fifo_push(&g_pad_fifo[pi], 0x20u, 0xFFFFFFFFu, ts);
+        }
+        memset(p->buttons, 0, sizeof(p->buttons));
+        memset(p->axes, 0, sizeof(p->axes));
+        memset(p->axis_active, 0, sizeof(p->axis_active));
+        p->pov = 0xFFFFFFFFu;
+        p->pov_active = 0u;
+        p->trig_btn[0] = 0u;
+        p->trig_btn[1] = 0u;
+    }
     pthread_mutex_unlock(&g_inj_lock);
+}
+
+int dw8_input_has_injected_gamepad(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    int used = 0;
+    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+        if (g_inj_pads[i].ever) {
+            used = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+    return used;
 }
 
 #ifdef DW8_ENABLE_SDL2
@@ -88,6 +269,158 @@ static void wr_u32_le(uint8_t *base, size_t off, uint32_t v) {
     memcpy(base + off, &v, sizeof(v));
 }
 
+static void pack_di_joystate(const int32_t axis_min[6], const int32_t axis_max[6],
+                             int16_t lx, int16_t ly, int16_t lz,
+                             int16_t rx, int16_t ry, int16_t rz,
+                             uint32_t pov, const uint8_t btns[32],
+                             uint8_t *dst, uint32_t cb_data) {
+    static const int32_t kDefaultMin[6] = {-255, -255, -255, -255, -255, -255};
+    static const int32_t kDefaultMax[6] = { 255,  255,  255,  255,  255,  255};
+    const int32_t *amin = axis_min ? axis_min : kDefaultMin;
+    const int32_t *amax = axis_max ? axis_max : kDefaultMax;
+
+    /* DIJOYSTATE (80 bytes) & DIJOYSTATE2 (272 bytes) share the exact same first 80 bytes */
+    if (cb_data >= 24u) {
+        wr_i32_le(dst,  0u, scale_axis_to_range(lx, amin[0], amax[0])); /* lX  */
+        wr_i32_le(dst,  4u, scale_axis_to_range(ly, amin[1], amax[1])); /* lY  */
+        wr_i32_le(dst,  8u, scale_axis_to_range(lz, amin[2], amax[2])); /* lZ  */
+        wr_i32_le(dst, 12u, scale_axis_to_range(rx, amin[3], amax[3])); /* lRx */
+        wr_i32_le(dst, 16u, scale_axis_to_range(ry, amin[4], amax[4])); /* lRy */
+        wr_i32_le(dst, 20u, scale_axis_to_range(rz, amin[5], amax[5])); /* lRz */
+    }
+    if (cb_data >= 32u) {
+        int32_t center = scale_axis_to_range(0, amin[0], amax[0]);
+        wr_i32_le(dst, 24u, center); /* rglSlider[0] */
+        wr_i32_le(dst, 28u, center); /* rglSlider[1] */
+    }
+    if (cb_data >= 48u) {
+        wr_u32_le(dst, 32u, pov);         /* rgdwPOV[0] */
+        wr_u32_le(dst, 36u, 0xFFFFFFFFu); /* rgdwPOV[1] */
+        wr_u32_le(dst, 40u, 0xFFFFFFFFu); /* rgdwPOV[2] */
+        wr_u32_le(dst, 44u, 0xFFFFFFFFu); /* rgdwPOV[3] */
+    }
+    if (cb_data > 48u) {
+        uint32_t max_btns = cb_data - 48u;
+        if (max_btns > 32u) max_btns = 32u;
+        memcpy(dst + 48u, btns, max_btns);
+    }
+}
+
+/* Scaled radial deadzone (0.08..0.98) + circular-to-square mapping so 45-deg
+ * Hall-effect diagonal tilt hits 100% run speed in DW8 without axis clamping drift. */
+static void scale_stick_radial_square(int16_t raw_x, int16_t raw_y, int16_t *out_x, int16_t *out_y) {
+    double nx = (raw_x < 0) ? ((double)raw_x / 32768.0) : ((double)raw_x / 32767.0);
+    double ny = (raw_y < 0) ? ((double)raw_y / 32768.0) : ((double)raw_y / 32767.0);
+    double r = hypot(nx, ny);
+    const double dz_in  = 0.08;
+    const double dz_out = 0.98;
+    if (r <= dz_in) {
+        *out_x = 0;
+        *out_y = 0;
+        return;
+    }
+    double r_scaled = (r - dz_in) / (dz_out - dz_in);
+    if (r_scaled > 1.0) r_scaled = 1.0;
+
+    double ux = nx / r;
+    double uy = ny / r;
+    double max_c = fmax(fabs(ux), fabs(uy));
+    double scale = (max_c > 1e-6) ? (r_scaled / max_c) : 0.0;
+    double sx = ux * scale;
+    double sy = uy * scale;
+    if (sx < -1.0) sx = -1.0;
+    if (sx >  1.0) sx =  1.0;
+    if (sy < -1.0) sy = -1.0;
+    if (sy >  1.0) sy =  1.0;
+
+    long ix = llround(sx * 32767.0);
+    long iy = llround(sy * 32767.0);
+    if (ix < -32768L) ix = -32768L;
+    if (ix >  32767L) ix =  32767L;
+    if (iy < -32768L) iy = -32768L;
+    if (iy >  32767L) iy =  32767L;
+    *out_x = (int16_t)ix;
+    *out_y = (int16_t)iy;
+}
+
+static uint8_t g_trig_hyst[DW8_INPUT_MAX_PADS][2];
+
+static void finalize_and_pack_pad(int pad_idx, const int32_t axis_min[6], const int32_t axis_max[6],
+                                  int16_t lx, int16_t ly, int16_t rx, int16_t ry,
+                                  int16_t lt, int16_t rt, uint32_t pov, uint8_t btns[32],
+                                  uint8_t *dst, uint32_t cb_data) {
+    int16_t lx_s = 0, ly_s = 0, rx_s = 0, ry_s = 0;
+    scale_stick_radial_square(lx, ly, &lx_s, &ly_s);
+    scale_stick_radial_square(rx, ry, &rx_s, &ry_s);
+
+    /* Independent Schmitt-trigger hysteresis for L2 (btns[10]) and R2 (btns[11]):
+     * pressing both L2 and R2 simultaneously never cancels digital L2/R2 state. */
+    if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
+        if (!g_trig_hyst[pad_idx][0] && lt > 9830) g_trig_hyst[pad_idx][0] = 1u;
+        else if (g_trig_hyst[pad_idx][0] && lt < 6553) g_trig_hyst[pad_idx][0] = 0u;
+        if (g_trig_hyst[pad_idx][0]) btns[10] = 0x80u;
+
+        if (!g_trig_hyst[pad_idx][1] && rt > 9830) g_trig_hyst[pad_idx][1] = 1u;
+        else if (g_trig_hyst[pad_idx][1] && rt < 6553) g_trig_hyst[pad_idx][1] = 0u;
+        if (g_trig_hyst[pad_idx][1]) btns[11] = 0x80u;
+    } else {
+        if (lt > 9830) btns[10] = 0x80u;
+        if (rt > 9830) btns[11] = 0x80u;
+    }
+
+    int32_t trig_z = (int32_t)lt - (int32_t)rt;
+    if (trig_z < -32768) trig_z = -32768;
+    if (trig_z >  32767) trig_z =  32767;
+
+    /* Launch.exe Profile 10 maps Move=(lX,lY), L2/R2=(lZ+,lZ-), Cam U/D=lRy, Cam L/R=lRz */
+    pack_di_joystate(axis_min, axis_max, lx_s, ly_s, (int16_t)trig_z, rx_s, ry_s, rx_s, pov, btns, dst, cb_data);
+}
+
+static uint32_t edge_fifo_pop(dw8_edge_fifo_t *f, dw8_input_edge_ev_t *out, uint32_t max_out, int peek) {
+    pthread_mutex_lock(&g_edge_lock);
+    if (!out && !peek && max_out == 0xFFFFFFFFu) {
+        f->head = f->tail = f->count = 0u;
+        pthread_mutex_unlock(&g_edge_lock);
+        return 0u;
+    }
+    uint32_t n = (f->count < max_out) ? f->count : max_out;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t pos = (f->head + i) % DW8_EDGE_FIFO_CAP;
+        if (out) out[i] = f->buf[pos];
+    }
+    if (!peek && n > 0u) {
+        f->head = (f->head + n) % DW8_EDGE_FIFO_CAP;
+        f->count -= n;
+    }
+    pthread_mutex_unlock(&g_edge_lock);
+    return n;
+}
+
+uint32_t dw8_sdl_pop_key_events(dw8_input_edge_ev_t *out, uint32_t max_out, int peek) {
+    return edge_fifo_pop(&g_kb_fifo, out, max_out, peek);
+}
+
+uint32_t dw8_sdl_pop_pad_events(int pad_idx, dw8_input_edge_ev_t *out, uint32_t max_out, int peek) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return 0u;
+    return edge_fifo_pop(&g_pad_fifo[pad_idx], out, max_out, peek);
+}
+
+void dw8_sdl_clear_edge_events(void) {
+    pthread_mutex_lock(&g_edge_lock);
+    g_kb_fifo.head = g_kb_fifo.tail = g_kb_fifo.count = 0u;
+    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+        g_pad_fifo[i].head = g_pad_fifo[i].tail = g_pad_fifo[i].count = 0u;
+    }
+    pthread_mutex_unlock(&g_edge_lock);
+    pthread_mutex_lock(&g_inj_lock);
+    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+        g_inj_pads[i].ever = 0;
+        g_trig_hyst[i][0]  = 0u;
+        g_trig_hyst[i][1]  = 0u;
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
 #if !defined(__ANDROID__)
 
 #include <SDL.h>
@@ -112,6 +445,7 @@ static pthread_mutex_t g_sdl_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_sdl_video_inited = 0;
 static int             g_sdl_pad_inited   = 0;
 static int             g_quit_requested   = 0;
+static int             g_sdl_focus_lost   = 0;
 static sdl_win_slot_t  g_windows[DW8_MAX_SDL_WINDOWS];
 static sdl_pad_slot_t  g_pads[DW8_MAX_SDL_PADS];
 static uint8_t         g_sdl_dik_state[256];
@@ -265,6 +599,15 @@ static void close_controller_id_locked(SDL_JoystickID id) {
             g_pads[i].used = 0;
             g_pads[i].ctrl = NULL;
             g_pads[i].instance_id = -1;
+            if (i < DW8_INPUT_MAX_PADS) {
+                g_trig_hyst[i][0] = 0u;
+                g_trig_hyst[i][1] = 0u;
+                uint32_t ts = edge_now_ms();
+                for (uint32_t b = 0u; b < 32u; ++b) {
+                    edge_fifo_push(&g_pad_fifo[i], 0x30u + b, 0x00u, ts);
+                }
+                edge_fifo_push(&g_pad_fifo[i], 0x20u, 0xFFFFFFFFu, ts);
+            }
             return;
         }
     }
@@ -406,16 +749,38 @@ void dw8_sdl_pump_events(void) {
             case SDL_WINDOWEVENT:
                 if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
                     g_quit_requested = 1;
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                           ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+                           ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
+                    uint32_t ts = edge_now_ms();
+                    for (uint32_t k = 1u; k < 256u; ++k) {
+                        if (g_sdl_dik_state[k]) {
+                            edge_fifo_push(&g_kb_fifo, k, 0x00u, ts);
+                        }
+                    }
+                    memset(g_sdl_dik_state, 0, sizeof(g_sdl_dik_state));
+                    g_sdl_focus_lost = 1;
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                           ev.window.event == SDL_WINDOWEVENT_RESTORED ||
+                           ev.window.event == SDL_WINDOWEVENT_SHOWN) {
+                    g_sdl_focus_lost = 0;
                 }
                 break;
             case SDL_KEYDOWN: {
+                g_sdl_focus_lost = 0;
                 uint8_t dik = sdl_scancode_to_dik(ev.key.keysym.scancode);
-                if (dik) g_sdl_dik_state[dik] = 0x80u;
+                if (dik && g_sdl_dik_state[dik] != 0x80u) {
+                    g_sdl_dik_state[dik] = 0x80u;
+                    edge_fifo_push(&g_kb_fifo, (uint32_t)dik, 0x80u, edge_now_ms());
+                }
                 break;
             }
             case SDL_KEYUP: {
                 uint8_t dik = sdl_scancode_to_dik(ev.key.keysym.scancode);
-                if (dik) g_sdl_dik_state[dik] = 0x00u;
+                if (dik && g_sdl_dik_state[dik] != 0x00u) {
+                    g_sdl_dik_state[dik] = 0x00u;
+                    edge_fifo_push(&g_kb_fifo, (uint32_t)dik, 0x00u, edge_now_ms());
+                }
                 break;
             }
             case SDL_CONTROLLERDEVICEADDED:
@@ -444,17 +809,19 @@ void dw8_sdl_get_keyboard_state(uint8_t out_dik[256]) {
 
     pthread_mutex_lock(&g_sdl_lock);
     if (g_sdl_video_inited) {
-        /* Merge event-tracked state + live SDL_GetKeyboardState snapshot */
-        int num_keys = 0;
-        const Uint8 *ks = SDL_GetKeyboardState(&num_keys);
+        /* Merge event-tracked state + live SDL_GetKeyboardState snapshot (unless focus lost) */
         for (int i = 0; i < 256; ++i) {
             out_dik[i] = g_sdl_dik_state[i];
         }
-        if (ks && num_keys > 0) {
-            for (int sc = 0; sc < num_keys; ++sc) {
-                if (ks[sc]) {
-                    uint8_t dik = sdl_scancode_to_dik((SDL_Scancode)sc);
-                    if (dik) out_dik[dik] = 0x80u;
+        if (!g_sdl_focus_lost) {
+            int num_keys = 0;
+            const Uint8 *ks = SDL_GetKeyboardState(&num_keys);
+            if (ks && num_keys > 0) {
+                for (int sc = 0; sc < num_keys; ++sc) {
+                    if (ks[sc]) {
+                        uint8_t dik = sdl_scancode_to_dik((SDL_Scancode)sc);
+                        if (dik) out_dik[dik] = 0x80u;
+                    }
                 }
             }
         }
@@ -469,7 +836,7 @@ void dw8_sdl_get_keyboard_state(uint8_t out_dik[256]) {
     pthread_mutex_unlock(&g_inj_lock);
 }
 
-void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
+void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int32_t axis_max[6],
                                uint8_t *dst, uint32_t cb_data) {
     if (!dst || cb_data == 0) return;
     memset(dst, 0, cb_data);
@@ -501,8 +868,6 @@ void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))         btns[7]  = 0x80u;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))     btns[8]  = 0x80u;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK))    btns[9]  = 0x80u;
-        if (lt > 8000)                                                           btns[10] = 0x80u;
-        if (rt > 8000)                                                           btns[11] = 0x80u;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_GUIDE))         btns[12] = 0x80u;
 
         int up    = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP);
@@ -521,52 +886,24 @@ void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
     }
     pthread_mutex_unlock(&g_sdl_lock);
 
-    /* Merge automated-test injected gamepad inputs (slot 0) */
-    if (pad_idx == 0) {
+    /* Merge automated-test injected gamepad inputs per slot (0..1) */
+    if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
         pthread_mutex_lock(&g_inj_lock);
+        const dw8_inj_pad_t *ip = &g_inj_pads[pad_idx];
         for (int i = 0; i < 32; ++i) {
-            if (g_inj_buttons[i]) btns[i] = 0x80u;
+            if (ip->buttons[i]) btns[i] = 0x80u;
         }
-        if (g_inj_axis_active[0]) lx = g_inj_axes[0];
-        if (g_inj_axis_active[1]) ly = g_inj_axes[1];
-        if (g_inj_axis_active[2]) rx = g_inj_axes[2];
-        if (g_inj_axis_active[3]) ry = g_inj_axes[3];
-        if (g_inj_axis_active[4]) lt = g_inj_axes[4];
-        if (g_inj_axis_active[5]) rt = g_inj_axes[5];
-        if (g_inj_pov_active)     pov = g_inj_pov;
+        if (ip->axis_active[0]) lx = ip->axes[0];
+        if (ip->axis_active[1]) ly = ip->axes[1];
+        if (ip->axis_active[2]) rx = ip->axes[2];
+        if (ip->axis_active[3]) ry = ip->axes[3];
+        if (ip->axis_active[4]) lt = ip->axes[4];
+        if (ip->axis_active[5]) rt = ip->axes[5];
+        if (ip->pov_active)     pov = ip->pov;
         pthread_mutex_unlock(&g_inj_lock);
     }
 
-    int32_t trig_z = (int32_t)lt - (int32_t)rt;
-    if (trig_z < -32768) trig_z = -32768;
-    if (trig_z >  32767) trig_z =  32767;
-
-    int32_t center = scale_axis_to_range(0, axis_min, axis_max);
-
-    /* DIJOYSTATE (80 bytes) & DIJOYSTATE2 (272 bytes) share the exact same first 80 bytes */
-    if (cb_data >= 24u) {
-        wr_i32_le(dst,  0u, scale_axis_to_range(lx, axis_min, axis_max));               /* lX  */
-        wr_i32_le(dst,  4u, scale_axis_to_range(ly, axis_min, axis_max));               /* lY  */
-        wr_i32_le(dst,  8u, scale_axis_to_range((int16_t)trig_z, axis_min, axis_max));  /* lZ  */
-        wr_i32_le(dst, 12u, scale_axis_to_range(rx, axis_min, axis_max));               /* lRx */
-        wr_i32_le(dst, 16u, scale_axis_to_range(ry, axis_min, axis_max));               /* lRy */
-        wr_i32_le(dst, 20u, scale_axis_to_range(rt, axis_min, axis_max));               /* lRz */
-    }
-    if (cb_data >= 32u) {
-        wr_i32_le(dst, 24u, center); /* rglSlider[0] */
-        wr_i32_le(dst, 28u, center); /* rglSlider[1] */
-    }
-    if (cb_data >= 48u) {
-        wr_u32_le(dst, 32u, pov);         /* rgdwPOV[0] */
-        wr_u32_le(dst, 36u, 0xFFFFFFFFu); /* rgdwPOV[1] */
-        wr_u32_le(dst, 40u, 0xFFFFFFFFu); /* rgdwPOV[2] */
-        wr_u32_le(dst, 44u, 0xFFFFFFFFu); /* rgdwPOV[3] */
-    }
-    if (cb_data > 48u) {
-        uint32_t max_btns = cb_data - 48u;
-        if (max_btns > 32u) max_btns = 32u;
-        memcpy(dst + 48u, btns, max_btns);
-    }
+    finalize_and_pack_pad(pad_idx, axis_min, axis_max, lx, ly, rx, ry, lt, rt, pov, btns, dst, cb_data);
 }
 
 int dw8_sdl_get_gamepad_count(void) {
@@ -577,19 +914,53 @@ int dw8_sdl_get_gamepad_count(void) {
         if (g_pads[i].used) count++;
     }
     pthread_mutex_unlock(&g_sdl_lock);
+    pthread_mutex_lock(&g_inj_lock);
+    int inj_count = 0;
+    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+        if (g_inj_pads[i].ever || (i > 0 && g_inj_pads[i].connected)) inj_count = i + 1;
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+    if (inj_count > count) count = inj_count;
     return count;
 }
 
-const char *dw8_sdl_get_gamepad_name(int pad_idx) {
-    static char s_name[128];
+int dw8_sdl_is_gamepad_connected(int pad_idx) {
+    if (pad_idx < 0 || pad_idx >= DW8_MAX_SDL_PADS) return 0;
     pthread_mutex_lock(&g_sdl_lock);
-    if (pad_idx >= 0 && pad_idx < DW8_MAX_SDL_PADS && g_pads[pad_idx].used) {
-        snprintf(s_name, sizeof(s_name), "%s", g_pads[pad_idx].name);
-    } else {
-        snprintf(s_name, sizeof(s_name), "DW8 SDL2 Gamepad %d", pad_idx + 1);
+    ensure_sdl_pads_locked();
+    int used = (g_pads[pad_idx].used && g_pads[pad_idx].ctrl) ? 1 : 0;
+    pthread_mutex_unlock(&g_sdl_lock);
+    if (used) return 1;
+    if (pad_idx < DW8_INPUT_MAX_PADS) {
+        pthread_mutex_lock(&g_inj_lock);
+        int inj = (g_inj_pads[pad_idx].ever || (pad_idx > 0 && g_inj_pads[pad_idx].connected)) ? 1 : 0;
+        pthread_mutex_unlock(&g_inj_lock);
+        return inj;
+    }
+    return 0;
+}
+
+const char *dw8_sdl_get_gamepad_name(int pad_idx) {
+    if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
+        /* Exact match for Launch.exe built-in Xbox 360 DirectInput profile (0x00A02CF4 -> Profile 10) for 1P & 2P */
+        return "Controller (XBOX 360 For Windows)";
+    }
+    return "DW8 SDL2 Gamepad";
+}
+
+void dw8_sdl_set_gamepad_rumble(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_rumble_cb_t cb = g_rumble_cb;
+    pthread_mutex_unlock(&g_inj_lock);
+    if (cb) {
+        cb(pad_idx, low_freq, high_freq, duration_ms);
+    }
+    pthread_mutex_lock(&g_sdl_lock);
+    if (g_sdl_pad_inited && pad_idx >= 0 && pad_idx < DW8_MAX_SDL_PADS &&
+        g_pads[pad_idx].used && g_pads[pad_idx].ctrl) {
+        SDL_GameControllerRumble(g_pads[pad_idx].ctrl, low_freq, high_freq, duration_ms);
     }
     pthread_mutex_unlock(&g_sdl_lock);
-    return s_name;
 }
 
 void dw8_sdl_shutdown(void) {
@@ -617,8 +988,11 @@ void dw8_sdl_shutdown(void) {
         g_sdl_video_inited = 0;
     }
     g_quit_requested = 0;
+    g_sdl_focus_lost = 0;
     memset(g_sdl_dik_state, 0, sizeof(g_sdl_dik_state));
     pthread_mutex_unlock(&g_sdl_lock);
+    dw8_input_clear_injected();
+    dw8_sdl_clear_edge_events();
 }
 
 #else /* defined(__ANDROID__) */
@@ -634,7 +1008,6 @@ void dw8_sdl_shutdown(void) {
 __attribute__((weak)) extern void *dw8_android_get_native_window(void);
 
 static int g_android_quit_requested = 0;
-static int g_android_pad_connected  = 1;
 
 void dw8_android_request_quit(void) {
     pthread_mutex_lock(&g_inj_lock);
@@ -643,9 +1016,7 @@ void dw8_android_request_quit(void) {
 }
 
 void dw8_android_set_gamepad_connected(int connected) {
-    pthread_mutex_lock(&g_inj_lock);
-    g_android_pad_connected = connected ? 1 : 0;
-    pthread_mutex_unlock(&g_inj_lock);
+    dw8_input_set_pad_connected(0, connected);
 }
 
 void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const char *title) {
@@ -694,80 +1065,70 @@ void dw8_sdl_get_keyboard_state(uint8_t out_dik[256]) {
     pthread_mutex_unlock(&g_inj_lock);
 }
 
-void dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
+void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int32_t axis_max[6],
                                uint8_t *dst, uint32_t cb_data) {
     if (!dst || cb_data == 0) return;
     memset(dst, 0, cb_data);
 
-    int16_t lx = 0, ly = 0, rx = 0, ry = 0, lz = 0, rz = 0;
+    int16_t lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     uint8_t btns[32];
     memset(btns, 0, sizeof(btns));
     uint32_t pov = 0xFFFFFFFFu;
 
-    if (pad_idx == 0) {
+    if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
         pthread_mutex_lock(&g_inj_lock);
-        for (int i = 0; i < 32; ++i) {
-            if (g_inj_buttons[i]) btns[i] = 0x80u;
+        const dw8_inj_pad_t *ip = &g_inj_pads[pad_idx];
+        if (ip->connected) {
+            for (int i = 0; i < 32; ++i) {
+                if (ip->buttons[i]) btns[i] = 0x80u;
+            }
+            if (ip->axis_active[0]) lx = ip->axes[0];
+            if (ip->axis_active[1]) ly = ip->axes[1];
+            if (ip->axis_active[2]) rx = ip->axes[2];
+            if (ip->axis_active[3]) ry = ip->axes[3];
+            if (ip->axis_active[4]) lt = ip->axes[4];
+            if (ip->axis_active[5]) rt = ip->axes[5];
+            if (ip->pov_active)     pov = ip->pov;
         }
-        if (g_inj_axis_active[0]) lx = g_inj_axes[0];
-        if (g_inj_axis_active[1]) ly = g_inj_axes[1];
-        if (g_inj_axis_active[2]) rx = g_inj_axes[2];
-        if (g_inj_axis_active[3]) ry = g_inj_axes[3];
-        if (g_inj_axis_active[4]) lz = g_inj_axes[4];
-        if (g_inj_axis_active[5]) rz = g_inj_axes[5];
-        /* Mirror right-stick Y between lRy and lRz if only one axis index was written */
-        if (!g_inj_axis_active[3] && g_inj_axis_active[5]) ry = rz;
-        if (!g_inj_axis_active[5] && g_inj_axis_active[3]) rz = ry;
-        if (g_inj_pov_active)     pov = g_inj_pov;
         pthread_mutex_unlock(&g_inj_lock);
     }
 
-    int32_t center = scale_axis_to_range(0, axis_min, axis_max);
-
-    /* DIJOYSTATE (80 bytes) & DIJOYSTATE2 (272 bytes) share the exact same first 80 bytes */
-    if (cb_data >= 24u) {
-        wr_i32_le(dst,  0u, scale_axis_to_range(lx, axis_min, axis_max)); /* lX  */
-        wr_i32_le(dst,  4u, scale_axis_to_range(ly, axis_min, axis_max)); /* lY  */
-        wr_i32_le(dst,  8u, scale_axis_to_range(lz, axis_min, axis_max)); /* lZ  */
-        wr_i32_le(dst, 12u, scale_axis_to_range(rx, axis_min, axis_max)); /* lRx */
-        wr_i32_le(dst, 16u, scale_axis_to_range(ry, axis_min, axis_max)); /* lRy */
-        wr_i32_le(dst, 20u, scale_axis_to_range(rz, axis_min, axis_max)); /* lRz */
-    }
-    if (cb_data >= 32u) {
-        wr_i32_le(dst, 24u, center); /* rglSlider[0] */
-        wr_i32_le(dst, 28u, center); /* rglSlider[1] */
-    }
-    if (cb_data >= 48u) {
-        wr_u32_le(dst, 32u, pov);         /* rgdwPOV[0] */
-        wr_u32_le(dst, 36u, 0xFFFFFFFFu); /* rgdwPOV[1] */
-        wr_u32_le(dst, 40u, 0xFFFFFFFFu); /* rgdwPOV[2] */
-        wr_u32_le(dst, 44u, 0xFFFFFFFFu); /* rgdwPOV[3] */
-    }
-    if (cb_data > 48u) {
-        uint32_t max_btns = cb_data - 48u;
-        if (max_btns > 32u) max_btns = 32u;
-        memcpy(dst + 48u, btns, max_btns);
-    }
+    finalize_and_pack_pad(pad_idx, axis_min, axis_max, lx, ly, rx, ry, lt, rt, pov, btns, dst, cb_data);
 }
 
 int dw8_sdl_get_gamepad_count(void) {
+    int count = 0;
     pthread_mutex_lock(&g_inj_lock);
-    int n = g_android_pad_connected ? 1 : 0;
+    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+        if (g_inj_pads[i].connected) count = i + 1;
+    }
     pthread_mutex_unlock(&g_inj_lock);
-    return n;
+    return count;
+}
+
+int dw8_sdl_is_gamepad_connected(int pad_idx) {
+    if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return 0;
+    pthread_mutex_lock(&g_inj_lock);
+    int c = g_inj_pads[pad_idx].connected;
+    pthread_mutex_unlock(&g_inj_lock);
+    return c;
 }
 
 const char *dw8_sdl_get_gamepad_name(int pad_idx) {
-    static char s_name[128];
-    if (pad_idx == 0) {
-        /* Exact match for Launch.exe built-in Xbox 360 DirectInput profile (0x00A02CF4 -> Profile 10):
-         * A(0)=Cancel/Jump, B(1)=Confirm/Musou, X(2)=Normal Atk, Y(3)=Charge Atk,
-         * L1(4)=Guard, R1(5)=Switch, Select(6)=Map, Start(7)=Pause, L3(8), R3(9), L2(10), R2(11). */
-        snprintf(s_name, sizeof(s_name), "Controller (XBOX 360 For Windows)");
-    } else {
-        snprintf(s_name, sizeof(s_name), "DW8 Android Gamepad %d", pad_idx + 1);
+    if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
+        /* Exact match for Launch.exe built-in Xbox 360 DirectInput profile (0x00A02CF4 -> Profile 10) for 1P & 2P */
+        return "Controller (XBOX 360 For Windows)";
     }
-    return s_name;
+    return "DW8 Android Gamepad";
+}
+
+void dw8_sdl_set_gamepad_rumble(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
+    pthread_mutex_lock(&g_inj_lock);
+    dw8_rumble_cb_t cb = g_rumble_cb;
+    pthread_mutex_unlock(&g_inj_lock);
+    if (cb) {
+        cb(pad_idx, low_freq, high_freq, duration_ms);
+    }
 }
 
 void dw8_sdl_shutdown(void) {
@@ -775,6 +1136,7 @@ void dw8_sdl_shutdown(void) {
     g_android_quit_requested = 0;
     pthread_mutex_unlock(&g_inj_lock);
     dw8_input_clear_injected();
+    dw8_sdl_clear_edge_events();
 }
 
 #endif /* !defined(__ANDROID__) */

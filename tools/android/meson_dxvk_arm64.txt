@@ -15,8 +15,8 @@ strip = '/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-fPIC', '-O2', '-march=armv8.2-a+crypto+fp16', '-D_GNU_SOURCE']
-cpp_args = ['-fPIC', '-O2', '-march=armv8.2-a+crypto+fp16', '-D_GNU_SOURCE']
+c_args = ['-fPIC', '-O3', '-march=armv8.2-a+crypto+fp16+dotprod+rcpc', '-D_GNU_SOURCE']
+cpp_args = ['-fPIC', '-O3', '-march=armv8.2-a+crypto+fp16+dotprod+rcpc', '-D_GNU_SOURCE']
 c_link_args = ['-llog', '-landroid']
 cpp_link_args = ['-static-libstdc++', '-llog', '-landroid']
 

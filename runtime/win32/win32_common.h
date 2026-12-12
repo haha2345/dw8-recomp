@@ -58,6 +58,34 @@ void        dw8_win32_set_game_dir(const char *dir);
 const char *dw8_win32_get_game_dir(void);
 void        dw8_win32_set_exe_path(const char *win_path);
 
+/* Cooperative process exit, shutdown, and subsystem reset hooks */
+void dw8_win32_request_process_exit(int exit_code);
+int  dw8_win32_is_shutting_down(void);
+void dw8_win32_set_main_exit_jmpbuf(void *jmpbuf_ptr, int valid);
+void dw8_win32_shutdown(void);
+void dw8_user32_reset(void);
+void dw8_misc_win32_reset(void);
+void dw8_steam_reset(void);
+void dw8_vcomp_shutdown(void);
+void dw8_d3d9_shutdown(void);
+void dw8_d3d9_ctab_shutdown(void);
+void dw8_xaudio2_shutdown(void);
+void dw8_dshow_shutdown(void);
+void dw8_dinput8_shutdown(void);
+
+/* Contract C: app pause lifecycle, virtual .dpk VFS queries, and CPU affinity pinning */
+void dw8_win32_set_app_paused(int paused);
+int  dw8_win32_is_app_paused(void);
+int  dw8_vfs_file_exists(const char *rel_path);
+int  dw8_vfs_get_dpk_stats(int *out_part_count, int *out_entry_count);
+void dw8_cpu_pin_main_thread(void);
+void dw8_cpu_pin_main_perf_cluster(void);
+void dw8_cpu_refresh_main_affinity(int force);
+int  dw8_cpu_is_main_on_prime(void);
+void dw8_cpu_pin_guest_worker_thread(void);
+void dw8_cpu_pin_background_thread(void);
+int  dw8_vcomp_get_worker_tids(int32_t *out_tids, int max_tids);
+
 /* Resolve Windows/relative path to case-insensitive host POSIX path */
 int  dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int for_write);
 void dw8_win32_invalidate_path_cache(void);

@@ -47,12 +47,28 @@ extern "C" {
 #define DW8_DIK_RIGHT       0xCDu
 #define DW8_DIK_DOWN        0xD0u
 
+/* Buffered edge event for DirectInput GetDeviceData FIFO */
+typedef struct {
+    uint32_t ofs;
+    uint32_t data;
+    uint32_t timestamp_ms;
+} dw8_input_edge_ev_t;
+
 /* Automated testing input injection hooks (always available) */
 void dw8_input_inject_key(uint8_t dik_code, int down);
 void dw8_input_inject_button(int btn_idx, int down);
 void dw8_input_inject_axis(int axis_idx, int16_t value); /* 0:LX, 1:LY, 2:RX, 3:RY, 4:LT, 5:RT */
 void dw8_input_inject_pov(uint32_t pov_hundredths_deg);  /* 0xFFFFFFFF = centered */
 void dw8_input_clear_injected(void);
+int  dw8_input_has_injected_gamepad(void);
+
+/* Contract B: 2P-aware pad injection, hotplug, & force-feedback rumble callback */
+void dw8_input_inject_pad_button(int pad_idx, int btn, int pressed);
+void dw8_input_inject_pad_axis(int pad_idx, int axis, float value); /* axes: 0=LX, 1=LY, 2=RX, 3=RY, 4=LT(0..1), 5=RT(0..1) */
+void dw8_input_inject_pad_pov(int pad_idx, int pov_deg_x100);       /* -1 = centered, else 0..31500 */
+void dw8_input_set_pad_connected(int pad_idx, int connected);
+typedef void (*dw8_rumble_cb_t)(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
+void dw8_input_set_rumble_callback(dw8_rumble_cb_t cb);
 
 #ifdef DW8_ENABLE_SDL2
 
@@ -64,12 +80,17 @@ void *dw8_sdl_get_window(uint32_t guest_hwnd);
 void  dw8_sdl_pump_events(void);
 int   dw8_sdl_consume_quit(int remove_flag);
 
-/* DirectInput8 state readback (called by dinput8_shim.c) */
+/* DirectInput8 state & edge FIFO readback (called by dinput8_shim.c) */
 void        dw8_sdl_get_keyboard_state(uint8_t out_dik[256]);
-void        dw8_sdl_get_gamepad_state(int pad_idx, int32_t axis_min, int32_t axis_max,
+void        dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int32_t axis_max[6],
                                       uint8_t *dst, uint32_t cb_data);
+uint32_t    dw8_sdl_pop_key_events(dw8_input_edge_ev_t *out, uint32_t max_out, int peek);
+uint32_t    dw8_sdl_pop_pad_events(int pad_idx, dw8_input_edge_ev_t *out, uint32_t max_out, int peek);
+void        dw8_sdl_clear_edge_events(void);
 int         dw8_sdl_get_gamepad_count(void);
+int         dw8_sdl_is_gamepad_connected(int pad_idx);
 const char *dw8_sdl_get_gamepad_name(int pad_idx);
+void        dw8_sdl_set_gamepad_rumble(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
 
 /* Clean teardown */
 void dw8_sdl_shutdown(void);

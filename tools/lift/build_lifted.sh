@@ -40,6 +40,10 @@ fi
 echo "[2/4] Verifying RECOMP_TODO count across generated/chunks/..."
 TODO_COUNT="$((grep -c "RECOMP_TODO(" "$CHUNKS_DIR"/dw8_chunk_*.c || true) | awk -F: '{s+=$2} END{print s+0}')"
 echo "      RECOMP_TODO total: $TODO_COUNT"
+if [[ "$TODO_COUNT" -ne 0 ]]; then
+    echo "[FAIL] Expected 0 RECOMP_TODOs, found $TODO_COUNT!" >&2
+    exit 1
+fi
 
 echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN $OPT_LEVEL..."
 rm -rf "$OBJ_DIR"

@@ -11,9 +11,16 @@
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/d3d9_bridge/dxvk_backend.h"
 #include "../runtime/win32/win32_common.h"
+#ifdef DW8_ENABLE_FAUDIO
+#include "../runtime/audio/faudio_backend.h"
+#endif
+#ifdef DW8_ENABLE_SDL2
+#include "../runtime/input/sdl_input_backend.h"
+#endif
 
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -241,10 +248,34 @@ int main(int argc, char **argv) {
             cpu.esp, cpu.fs_base, pe.entry_point_va, g_dw8_lifted_count);
 
     push32(&cpu, 0x0EFFFFFEu); /* sentinel return address */
-    dispatch(&cpu, pe.entry_point_va);
 
-    fprintf(stderr, "[host] Main thread returned cleanly: EAX=0x%08X\n", cpu.eax);
+    volatile int exit_code = 0;
+    jmp_buf main_exit_jb;
+    dw8_win32_set_main_exit_jmpbuf(&main_exit_jb, 1);
+    if (setjmp(main_exit_jb) == 0) {
+        dispatch(&cpu, pe.entry_point_va);
+        exit_code = (int)cpu.eax;
+        fprintf(stderr, "[host] Main thread returned cleanly: EAX=0x%08X\n", cpu.eax);
+    } else {
+        exit_code = 0;
+        fprintf(stderr, "[host] Main thread exited cooperatively via ExitProcess/TerminateProcess\n");
+    }
+    dw8_win32_set_main_exit_jmpbuf(NULL, 0);
+
+    dw8_win32_request_process_exit(exit_code);
+    dw8_dshow_shutdown();
+    dw8_xaudio2_shutdown();
+#ifdef DW8_ENABLE_FAUDIO
+    dw8_faudio_shutdown();
+#endif
+    dw8_d3d9_shutdown();
+    dw8_dinput8_shutdown();
+#ifdef DW8_ENABLE_SDL2
+    dw8_sdl_shutdown();
+#endif
+    dw8_vcomp_shutdown();
+    dw8_win32_shutdown();
     dw8_dispatch_shutdown();
     dw8_mem_shutdown();
-    return (int)cpu.eax;
+    return exit_code;
 }

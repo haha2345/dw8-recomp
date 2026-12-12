@@ -13,6 +13,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,9 +33,10 @@ typedef struct {
     uint32_t size;
 } reg_val_t;
 
-static reg_val_t g_reg_vals[DW8_MAX_REG_VALS];
-static uint32_t  g_next_hkey = 0x00400010u;
-static int       g_reg_defaults_inited = 0;
+static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+static reg_val_t       g_reg_vals[DW8_MAX_REG_VALS];
+static uint32_t        g_next_hkey = 0x00400010u;
+static int             g_reg_defaults_inited = 0;
 
 static void reg_upsert_dword(const char *name, uint32_t val, int overwrite) {
     int free_slot = -1;
@@ -122,7 +124,11 @@ static void reg_ensure_defaults(void) {
     reg_set_default_dword("Shadow",     0u);
     reg_set_default_dword("Shader",     1u);
     reg_set_default_dword("PostEffect", 1u);
-    reg_set_default_dword("MovieMode",  0u);  /* Movies off for fast bring-up */
+#ifdef DW8_ENABLE_FFMPEG
+    reg_set_default_dword("MovieMode",  0u);  /* High quality FFmpeg cutscenes */
+#else
+    reg_set_default_dword("MovieMode",  2u);  /* Skip DirectShow while keeping gallery unlocked */
+#endif
     reg_set_default_dword("Language",   1u);  /* Default language */
     reg_set_default_dword("BgmVolume",  15u);
     reg_set_default_dword("SeVolume",   15u);
@@ -133,23 +139,27 @@ static void reg_ensure_defaults(void) {
 }
 
 static void adv_RegOpenKeyExA(CPU *c) {
-    reg_ensure_defaults();
     char subkey[256];
     dw8_read_cstr(DW8_ARG(c, 1), subkey, sizeof(subkey));
     uint32_t phk = DW8_ARG(c, 4);
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
     uint32_t hk = g_next_hkey++;
+    pthread_mutex_unlock(&g_reg_lock);
     if (phk) wr32(phk, hk);
     fprintf(stderr, "[advapi32] RegOpenKeyExA(\"%s\") -> 0x%X\n", subkey, hk);
     DW8_RET_STDCALL(c, 5, DW8_ERROR_SUCCESS);
 }
 
 static void adv_RegCreateKeyExA(CPU *c) {
-    reg_ensure_defaults();
     char subkey[256];
     dw8_read_cstr(DW8_ARG(c, 1), subkey, sizeof(subkey));
     uint32_t phk  = DW8_ARG(c, 7);
     uint32_t disp = DW8_ARG(c, 8);
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
     uint32_t hk = g_next_hkey++;
+    pthread_mutex_unlock(&g_reg_lock);
     if (phk) wr32(phk, hk);
     if (disp) wr32(disp, 1u); /* REG_CREATED_NEW_KEY */
     fprintf(stderr, "[advapi32] RegCreateKeyExA(\"%s\") -> 0x%X\n", subkey, hk);
@@ -157,31 +167,63 @@ static void adv_RegCreateKeyExA(CPU *c) {
 }
 
 static void adv_RegQueryValueExA(CPU *c) {
-    reg_ensure_defaults();
     char vname[128];
     dw8_read_cstr(DW8_ARG(c, 1), vname, sizeof(vname));
     uint32_t type_va = DW8_ARG(c, 3);
     uint32_t data_va = DW8_ARG(c, 4);
     uint32_t len_va  = DW8_ARG(c, 5);
 
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
     for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
         if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, vname) == 0) {
             if (type_va) wr32(type_va, g_reg_vals[i].type);
             uint32_t cap = len_va ? rd32(len_va) : 0;
             if (len_va) wr32(len_va, g_reg_vals[i].size);
-            if (data_va && cap >= g_reg_vals[i].size) {
+            if (data_va != 0u && cap < g_reg_vals[i].size) {
+                pthread_mutex_unlock(&g_reg_lock);
+                DW8_RET_STDCALL(c, 6, DW8_ERROR_MORE_DATA);
+                return;
+            }
+            if (data_va != 0u && g_reg_vals[i].size > 0u) {
                 memcpy(DW8_PTR(data_va), g_reg_vals[i].data, g_reg_vals[i].size);
             }
+            pthread_mutex_unlock(&g_reg_lock);
             DW8_RET_STDCALL(c, 6, DW8_ERROR_SUCCESS);
             return;
         }
     }
+    pthread_mutex_unlock(&g_reg_lock);
     /* Return ERROR_FILE_NOT_FOUND so DW8 uses its clean built-in defaults */
     DW8_RET_STDCALL(c, 6, DW8_ERROR_FILE_NOT_FOUND);
 }
 
+static void reg_save_config_ini(const char *ini_path) {
+    if (!ini_path || !ini_path[0]) return;
+    char tmp_path[1088];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ini_path);
+    FILE *fp = fopen(tmp_path, "w");
+    if (!fp) return;
+    fprintf(fp, "[DW8]\n");
+    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
+        if (g_reg_vals[i].used && g_reg_vals[i].type == 4u && g_reg_vals[i].size == 4u) {
+            uint32_t v = 0;
+            memcpy(&v, g_reg_vals[i].data, 4u);
+            fprintf(fp, "%s=%u\n", g_reg_vals[i].name, v);
+        }
+    }
+    int ok = !ferror(fp);
+    if (fclose(fp) != 0) ok = 0;
+    if (ok) {
+        if (rename(tmp_path, ini_path) != 0) {
+            remove(tmp_path);
+        }
+    } else {
+        remove(tmp_path);
+    }
+}
+
 static void adv_RegSetValueExA(CPU *c) {
-    reg_ensure_defaults();
     char vname[128];
     dw8_read_cstr(DW8_ARG(c, 1), vname, sizeof(vname));
     uint32_t type    = DW8_ARG(c, 3);
@@ -189,6 +231,8 @@ static void adv_RegSetValueExA(CPU *c) {
     uint32_t cb      = DW8_ARG(c, 5);
     if (cb > sizeof(g_reg_vals[0].data)) cb = sizeof(g_reg_vals[0].data);
 
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
     int slot = -1;
     for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
         if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, vname) == 0) {
@@ -202,7 +246,11 @@ static void adv_RegSetValueExA(CPU *c) {
         g_reg_vals[slot].type = type;
         g_reg_vals[slot].size = cb;
         if (data_va && cb > 0) memcpy(g_reg_vals[slot].data, DW8_PTR(data_va), cb);
+        if (type == 4u && cb == 4u) {
+            reg_save_config_ini(getenv("DW8_CONFIG_INI"));
+        }
     }
+    pthread_mutex_unlock(&g_reg_lock);
     DW8_RET_STDCALL(c, 6, DW8_ERROR_SUCCESS);
 }
 
@@ -251,6 +299,30 @@ static void sh32_SHCreateDirectoryExA(CPU *c) {
  * ============================================================================ */
 static uint32_t g_next_mm_timer = 1u;
 
+void dw8_misc_win32_reset(void) {
+    pthread_mutex_lock(&g_reg_lock);
+    memset(g_reg_vals, 0, sizeof(g_reg_vals));
+    g_next_hkey = 0x00400010u;
+    g_reg_defaults_inited = 0;
+    pthread_mutex_unlock(&g_reg_lock);
+    g_next_mm_timer = 1u;
+}
+
+uint32_t dw8_misc_get_language_id(void) {
+    uint32_t lang = 1u;
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
+    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
+        if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, "Language") == 0 &&
+            g_reg_vals[i].size >= 4u) {
+            memcpy(&lang, g_reg_vals[i].data, 4u);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_reg_lock);
+    return (lang == 0u) ? 0u : 1u;
+}
+
 static void winmm_timeGetTime(CPU *c)     { DW8_RET_STDCALL(c, 0, (uint32_t)dw8_monotonic_ms()); }
 static void winmm_timeBeginPeriod(CPU *c) { DW8_RET_STDCALL(c, 1, 0u); } /* TIMERR_NOERROR */
 static void winmm_timeEndPeriod(CPU *c)   { DW8_RET_STDCALL(c, 1, 0u); }
@@ -268,7 +340,11 @@ static const dw8_guid_t kCLSID_XAudio2 = {
 static const dw8_guid_t kCLSID_XAudio2Debug = {
     0xdb05ea35u, 0x0329u, 0x4d4bu, {0xa5, 0x3a, 0x6d, 0xea, 0xd0, 0x3d, 0x38, 0x52}
 };
-/* CLSID_AudioVolumeMeter:     6a93130e-1d53-41d1-a9cf-e758800bb179 (XAudio2 2.7) */
+/* CLSID_AudioVolumeMeter (XAudio2 2.7): cac1105f-619b-4d04-831a-44e1cbf12d57 */
+static const dw8_guid_t kCLSID_AudioVolumeMeter27 = {
+    0xcac1105fu, 0x619bu, 0x4d04u, {0x83, 0x1a, 0x44, 0xe1, 0xcb, 0xf1, 0x2d, 0x57}
+};
+/* CLSID_AudioVolumeMeter (legacy 2.4-2.6): 6a93130e-1d53-41d1-a9cf-e758800bb179 */
 static const dw8_guid_t kCLSID_AudioVolumeMeter = {
     0x6a93130eu, 0x1d53u, 0x41d1u, {0xa9, 0xcf, 0xe7, 0x58, 0x80, 0x0b, 0xb1, 0x79}
 };
@@ -276,7 +352,11 @@ static const dw8_guid_t kCLSID_AudioVolumeMeter = {
 static const dw8_guid_t kCLSID_AudioVolumeMeterDebug = {
     0x2139e6dau, 0xc341u, 0x4774u, {0x9a, 0xc3, 0xb4, 0xe0, 0x26, 0x34, 0x7f, 0x64}
 };
-/* CLSID_AudioReverb:          f4769300-b949-4df9-b333-00d33932e9a6 (XAudio2 2.7) */
+/* CLSID_AudioReverb (XAudio2 2.7): 6a93130e-cb4e-4ce1-a9cf-e758800bb179 */
+static const dw8_guid_t kCLSID_AudioReverb27 = {
+    0x6a93130eu, 0xcb4eu, 0x4ce1u, {0xa9, 0xcf, 0xe7, 0x58, 0x80, 0x0b, 0xb1, 0x79}
+};
+/* CLSID_AudioReverb (legacy): f4769300-b949-4df9-b333-00d33932e9a6 */
 static const dw8_guid_t kCLSID_AudioReverb = {
     0xf4769300u, 0xb949u, 0x4df9u, {0xb3, 0x33, 0x00, 0xd3, 0x39, 0x32, 0xe9, 0xa6}
 };
@@ -321,9 +401,13 @@ static void ole_CoCreateInstance(CPU *c) {
     uint32_t obj = 0;
     if (dw8_guid_eq(&clsid, &kCLSID_XAudio2) || dw8_guid_eq(&clsid, &kCLSID_XAudio2Debug)) {
         obj = dw8_xaudio2_create_instance(&riid);
-    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeter) || dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeterDebug)) {
+    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeter27) ||
+               dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeter) ||
+               dw8_guid_eq(&clsid, &kCLSID_AudioVolumeMeterDebug)) {
         obj = dw8_xaudio2_create_xapo("AudioVolumeMeter", &riid);
-    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioReverb) || dw8_guid_eq(&clsid, &kCLSID_AudioReverbDebug)) {
+    } else if (dw8_guid_eq(&clsid, &kCLSID_AudioReverb27) ||
+               dw8_guid_eq(&clsid, &kCLSID_AudioReverb) ||
+               dw8_guid_eq(&clsid, &kCLSID_AudioReverbDebug)) {
         obj = dw8_xaudio2_create_xapo("AudioReverb", &riid);
     } else if (dw8_guid_eq(&clsid, &kCLSID_FilterGraph)) {
         obj = dw8_dshow_create_filter_graph(&riid);

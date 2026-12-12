@@ -678,6 +678,322 @@ def main() -> int:
         ],
     )
 
+    # 7b. src/dxvk/dxvk_presenter.h & dxvk_presenter.cpp: Android surface generation tracking,
+    #     bounded vkAcquireNextImageKHR timeouts, and immediate surface/swapchain teardown on
+    #     ANativeWindow loss or generation change (prevents background/screen-off deadlock & UAF).
+    patch_file(
+        dxvk_root / "src/dxvk/dxvk_presenter.h",
+        "DW8_ANDROID_SURFACE_GEN_FIELD",
+        [
+            (
+                "    bool                        m_dirtySwapchain = false;\n"
+                "    bool                        m_dirtySurface = false;",
+                "    bool                        m_dirtySwapchain = false;\n"
+                "    bool                        m_dirtySurface = false;\n"
+                "#if defined(__ANDROID__) /* DW8_ANDROID_SURFACE_GEN_FIELD */\n"
+                "    uint32_t                    m_androidSurfaceGen = 0u;\n"
+                "#endif",
+            ),
+        ],
+    )
+
+    pres_cpp_path = dxvk_root / "src/dxvk/dxvk_presenter.cpp"
+    pres_raw = pres_cpp_path.read_bytes()
+    pres_eol = "\r\n" if b"\r\n" in pres_raw else "\n"
+    pres_text = pres_raw.decode("utf-8").replace("\r\n", "\n")
+
+    v1_acquire_fn = (
+        "  static VkResult dw8AcquireNextImageAndroid(\n"
+        "      const Rc<vk::DeviceFn>& vkd,\n"
+        "      VkSwapchainKHR          swapchain,\n"
+        "      VkSemaphore             semaphore,\n"
+        "      uint32_t*               pImageIndex) {\n"
+        "    constexpr uint64_t kAcquireSliceNs = 250000000ULL;\n"
+        "    for (uint32_t attempt = 0; attempt < 8u; ++attempt) {\n"
+        "      if (!dw8GetAndroidNativeWindow())\n"
+        "        return VK_ERROR_SURFACE_LOST_KHR;\n"
+        "      VkResult vr = vkd->vkAcquireNextImageKHR(\n"
+        "        vkd->device(), swapchain, kAcquireSliceNs,\n"
+        "        semaphore, VK_NULL_HANDLE, pImageIndex);\n"
+        "      if (vr == VK_SUBOPTIMAL_KHR)\n"
+        "        return VK_SUCCESS;\n"
+        "      if (vr != VK_TIMEOUT)\n"
+        "        return vr;\n"
+        "    }\n"
+        "    return dw8GetAndroidNativeWindow() ? VK_NOT_READY : VK_ERROR_SURFACE_LOST_KHR;\n"
+        "  }"
+    )
+
+    v2_acquire_fn = (
+        "  static VkResult dw8AcquireNextImageAndroid(\n"
+        "      const Rc<vk::DeviceFn>& vkd,\n"
+        "      VkSwapchainKHR          swapchain,\n"
+        "      VkSemaphore             semaphore,\n"
+        "      uint32_t*               pImageIndex) {\n"
+        "    constexpr uint64_t kAcquireSliceNs = 50000000ULL;\n"
+        "    const uint32_t startGen = dw8GetAndroidSurfaceGeneration();\n"
+        "    for (uint32_t attempt = 0; attempt < 40u; ++attempt) {\n"
+        "      if (!dw8GetAndroidNativeWindow() ||\n"
+        "          dw8GetAndroidSurfaceGeneration() != startGen)\n"
+        "        return VK_ERROR_SURFACE_LOST_KHR;\n"
+        "      VkResult vr = vkd->vkAcquireNextImageKHR(\n"
+        "        vkd->device(), swapchain, kAcquireSliceNs,\n"
+        "        semaphore, VK_NULL_HANDLE, pImageIndex);\n"
+        "      if (vr == VK_SUBOPTIMAL_KHR)\n"
+        "        return VK_SUCCESS;\n"
+        "      if (vr != VK_TIMEOUT)\n"
+        "        return vr;\n"
+        "    }\n"
+        "    if (!dw8GetAndroidNativeWindow() ||\n"
+        "        dw8GetAndroidSurfaceGeneration() != startGen)\n"
+        "      return VK_ERROR_SURFACE_LOST_KHR;\n"
+        "    return VK_NOT_READY;\n"
+        "  }"
+    )
+
+    v1_acquire_block = (
+        "    updateSwapChain();\n\n"
+        "#if defined(__ANDROID__)\n"
+        "    if (!dw8GetAndroidNativeWindow()) {\n"
+        "      if (m_swapchain)\n"
+        "        destroySwapchain();\n"
+        "      if (m_surface)\n"
+        "        destroySurface();\n"
+        "      return VK_NOT_READY;\n"
+        "    }\n"
+        "    const uint32_t curGen = dw8GetAndroidSurfaceGeneration();\n"
+        "    if (curGen != m_androidSurfaceGen) {\n"
+        "      if (m_swapchain)\n"
+        "        destroySwapchain();\n"
+        "      if (m_surface)\n"
+        "        destroySurface();\n"
+        "      m_androidSurfaceGen = curGen;\n"
+        "    }\n"
+        "#endif"
+    )
+
+    v2_acquire_block = (
+        "#if defined(__ANDROID__)\n"
+        "    if (!dw8GetAndroidNativeWindow()) {\n"
+        "      if (m_swapchain)\n"
+        "        destroySwapchain();\n"
+        "      if (m_surface)\n"
+        "        destroySurface();\n"
+        "      return VK_NOT_READY;\n"
+        "    }\n"
+        "    const uint32_t curGen = dw8GetAndroidSurfaceGeneration();\n"
+        "    if (curGen != m_androidSurfaceGen) {\n"
+        "      if (m_swapchain)\n"
+        "        destroySwapchain();\n"
+        "      if (m_surface)\n"
+        "        destroySurface();\n"
+        "      m_androidSurfaceGen = curGen;\n"
+        "    }\n"
+        "#endif\n\n"
+        "    updateSwapChain();"
+    )
+
+    if "DW8_ANDROID_SURFACE_LIFECYCLE_V2" in pres_text:
+        print(f"[INFO] Already patched (DW8_ANDROID_SURFACE_LIFECYCLE_V2): {pres_cpp_path.name}")
+    elif "DW8_ANDROID_SURFACE_LIFECYCLE" in pres_text:
+        for old, new in [
+            ("DW8_ANDROID_SURFACE_LIFECYCLE", "DW8_ANDROID_SURFACE_LIFECYCLE_V2"),
+            (v1_acquire_fn, v2_acquire_fn),
+            (v1_acquire_block, v2_acquire_block),
+        ]:
+            if old not in pres_text:
+                raise RuntimeError(f"Expected v1 snippet not found in {pres_cpp_path}:\n{old}")
+            pres_text = pres_text.replace(old, new, 1)
+        pres_cpp_path.write_bytes(pres_text.replace("\n", pres_eol).encode("utf-8"))
+        print(f"[OK] Upgraded Patch 7b -> V2: {pres_cpp_path.name}")
+    else:
+        patch_file(
+            pres_cpp_path,
+            "DW8_ANDROID_SURFACE_LIFECYCLE_V2",
+            [
+                (
+                    "#include \"../wsi/wsi_window.h\"\n\n"
+                    "namespace dxvk {",
+                    "#include \"../wsi/wsi_window.h\"\n\n"
+                    "#if defined(__ANDROID__) /* DW8_ANDROID_SURFACE_LIFECYCLE_V2 DW8_ANDROID_IGNORE_SUBOPTIMAL */\n"
+                    "#include <android/native_window.h>\n"
+                    "#include <dlfcn.h>\n"
+                    "#endif\n\n"
+                    "namespace dxvk {\n\n"
+                    "#if defined(__ANDROID__)\n"
+                    "  static void* dw8PresenterSym(const char* name) {\n"
+                    "    void* sym = dlsym(RTLD_DEFAULT, name);\n"
+                    "    if (!sym) {\n"
+                    "      static void* s_dw8 = nullptr;\n"
+                    "      if (!s_dw8) s_dw8 = dlopen(\"libdw8recomp.so\", RTLD_NOLOAD | RTLD_LAZY);\n"
+                    "      if (!s_dw8) s_dw8 = dlopen(\"libdw8recomp.so\", RTLD_LAZY);\n"
+                    "      if (s_dw8) sym = dlsym(s_dw8, name);\n"
+                    "    }\n"
+                    "    return sym;\n"
+                    "  }\n\n"
+                    "  static ANativeWindow* dw8GetAndroidNativeWindow() {\n"
+                    "    using PfnGetWin = ANativeWindow*(*)();\n"
+                    "    static auto fn = reinterpret_cast<PfnGetWin>(dw8PresenterSym(\"dw8_android_get_native_window\"));\n"
+                    "    if (!fn) fn = reinterpret_cast<PfnGetWin>(dw8PresenterSym(\"dw8_android_get_native_window\"));\n"
+                    "    return fn ? fn() : nullptr;\n"
+                    "  }\n\n"
+                    "  static uint32_t dw8GetAndroidSurfaceGeneration() {\n"
+                    "    using PfnGetGen = uint32_t(*)();\n"
+                    "    static auto fn = reinterpret_cast<PfnGetGen>(dw8PresenterSym(\"dw8_android_get_surface_generation\"));\n"
+                    "    if (!fn) fn = reinterpret_cast<PfnGetGen>(dw8PresenterSym(\"dw8_android_get_surface_generation\"));\n"
+                    "    return fn ? fn() : 0u;\n"
+                    "  }\n\n"
+                    + v2_acquire_fn + "\n"
+                    "#endif",
+                ),
+                (
+                    "    updateSwapChain();\n\n"
+                    "    // Don't acquire if we already did so after present\n"
+                    "    if (m_acquireStatus == VK_NOT_READY && m_swapchain) {\n"
+                    "      PresenterSync sync = m_semaphores.at(m_frameIndex);\n\n"
+                    "      waitForSwapchainFence(sync);\n\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);\n"
+                    "#if defined(__ANDROID__) /* DW8_ANDROID_IGNORE_SUBOPTIMAL */\n"
+                    "      if (m_acquireStatus == VK_SUBOPTIMAL_KHR)\n"
+                    "        m_acquireStatus = VK_SUCCESS;\n"
+                    "#endif\n"
+                    "    }",
+                    v2_acquire_block + "\n\n"
+                    "    // Don't acquire if we already did so after present\n"
+                    "    if (m_acquireStatus == VK_NOT_READY && m_swapchain) {\n"
+                    "      PresenterSync sync = m_semaphores.at(m_frameIndex);\n\n"
+                    "      waitForSwapchainFence(sync);\n\n"
+                    "#if defined(__ANDROID__)\n"
+                    "      m_acquireStatus = dw8AcquireNextImageAndroid(\n"
+                    "        m_vkd, m_swapchain, sync.acquire, &m_imageIndex);\n"
+                    "#else\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);\n"
+                    "#endif\n"
+                    "    }",
+                ),
+                (
+                    "      PresenterSync sync = m_semaphores.at(m_frameIndex);\n\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);",
+                    "      PresenterSync sync = m_semaphores.at(m_frameIndex);\n\n"
+                    "#if defined(__ANDROID__)\n"
+                    "      m_acquireStatus = dw8AcquireNextImageAndroid(\n"
+                    "        m_vkd, m_swapchain, sync.acquire, &m_imageIndex);\n"
+                    "#else\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);\n"
+                    "#endif",
+                ),
+                (
+                    "    VkResult status = m_vkd->vkQueuePresentKHR(\n"
+                    "      m_device->queues().graphics.queueHandle, &info);\n"
+                    "#if defined(__ANDROID__)\n"
+                    "    if (status == VK_SUBOPTIMAL_KHR)\n"
+                    "      status = VK_SUCCESS;\n"
+                    "#endif",
+                    "#if defined(__ANDROID__)\n"
+                    "    VkResult status = VK_ERROR_SURFACE_LOST_KHR;\n"
+                    "    if (dw8GetAndroidNativeWindow() &&\n"
+                    "        dw8GetAndroidSurfaceGeneration() == m_androidSurfaceGen) {\n"
+                    "      status = m_vkd->vkQueuePresentKHR(\n"
+                    "        m_device->queues().graphics.queueHandle, &info);\n"
+                    "      if (status == VK_SUBOPTIMAL_KHR)\n"
+                    "        status = VK_SUCCESS;\n"
+                    "    } else {\n"
+                    "      m_dirtySurface = true;\n"
+                    "    }\n"
+                    "#else\n"
+                    "    VkResult status = m_vkd->vkQueuePresentKHR(\n"
+                    "      m_device->queues().graphics.queueHandle, &info);\n"
+                    "#endif",
+                ),
+                (
+                    "    if (status == VK_SUCCESS) {\n"
+                    "      PresenterSync& nextSync = m_semaphores.at(m_frameIndex);\n"
+                    "      waitForSwapchainFence(nextSync);\n\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);\n"
+                    "#if defined(__ANDROID__)\n"
+                    "      if (m_acquireStatus == VK_SUBOPTIMAL_KHR)\n"
+                    "        m_acquireStatus = VK_SUCCESS;\n"
+                    "#endif\n"
+                    "    }",
+                    "    if (status == VK_SUCCESS) {\n"
+                    "      PresenterSync& nextSync = m_semaphores.at(m_frameIndex);\n"
+                    "      waitForSwapchainFence(nextSync);\n\n"
+                    "#if defined(__ANDROID__)\n"
+                    "      if (!dw8GetAndroidNativeWindow() ||\n"
+                    "          dw8GetAndroidSurfaceGeneration() != m_androidSurfaceGen) {\n"
+                    "        m_acquireStatus = VK_ERROR_SURFACE_LOST_KHR;\n"
+                    "        m_dirtySurface = true;\n"
+                    "      } else {\n"
+                    "        m_acquireStatus = dw8AcquireNextImageAndroid(\n"
+                    "          m_vkd, m_swapchain, nextSync.acquire, &m_imageIndex);\n"
+                    "      }\n"
+                    "#else\n"
+                    "      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),\n"
+                    "        m_swapchain, std::numeric_limits<uint64_t>::max(),\n"
+                    "        nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);\n"
+                    "#endif\n"
+                    "    }",
+                ),
+                (
+                    "  VkResult Presenter::recreateSwapChain() {\n"
+                    "    VkResult vr;\n\n"
+                    "    if (m_swapchain)",
+                    "  VkResult Presenter::recreateSwapChain() {\n"
+                    "    VkResult vr;\n\n"
+                    "#if defined(__ANDROID__)\n"
+                    "    if (!dw8GetAndroidNativeWindow()) {\n"
+                    "      if (m_swapchain)\n"
+                    "        destroySwapchain();\n"
+                    "      if (m_surface)\n"
+                    "        destroySurface();\n"
+                    "      return VK_NOT_READY;\n"
+                    "    }\n"
+                    "    const uint32_t curGen = dw8GetAndroidSurfaceGeneration();\n"
+                    "    if (curGen != m_androidSurfaceGen) {\n"
+                    "      if (m_swapchain)\n"
+                    "        destroySwapchain();\n"
+                    "      if (m_surface)\n"
+                    "        destroySurface();\n"
+                    "      m_androidSurfaceGen = curGen;\n"
+                    "    }\n"
+                    "#endif\n\n"
+                    "    if (m_swapchain)",
+                ),
+                (
+                    "  VkResult Presenter::createSurface() {\n"
+                    "    VkResult vr = m_surfaceProc(&m_surface);\n\n"
+                    "    if (vr != VK_SUCCESS)\n"
+                    "      Logger::err(str::format(\"Presenter: Failed to create Vulkan surface: \", vr));\n\n"
+                    "    return vr;\n"
+                    "  }",
+                    "  VkResult Presenter::createSurface() {\n"
+                    "#if defined(__ANDROID__)\n"
+                    "    if (!dw8GetAndroidNativeWindow())\n"
+                    "      return VK_ERROR_SURFACE_LOST_KHR;\n"
+                    "#endif\n"
+                    "    VkResult vr = m_surfaceProc(&m_surface);\n\n"
+                    "    if (vr != VK_SUCCESS)\n"
+                    "      Logger::err(str::format(\"Presenter: Failed to create Vulkan surface: \", vr));\n"
+                    "#if defined(__ANDROID__)\n"
+                    "    else\n"
+                    "      m_androidSurfaceGen = dw8GetAndroidSurfaceGeneration();\n"
+                    "#endif\n\n"
+                    "    return vr;\n"
+                    "  }",
+                ),
+            ],
+        )
+
     # 8. src/dxvk/dxvk_presenter.cpp: on Android prefer VK_FORMAT_R8G8B8A8_UNORM over
     #    VK_FORMAT_A2B10G10R10_UNORM_PACK32 when B8G8R8A8_UNORM (D3DFMT_X8R8G8B8) is requested,
     #    because Android SurfaceFlinger supports R8G8B8A8_UNORM natively without B8G8R8A8.
@@ -726,6 +1042,82 @@ def main() -> int:
             frag_path = dxvk_root / "src/dxvk/shaders" / frag_name
             if frag_path.exists():
                 frag_path.touch()
+
+    # 10. src/dxvk/dxvk_memory.cpp: on Android KGSL (non-IO-coherent ARM64 CPU caches),
+    #     route DXVK allocations away from HOST_CACHED BOs into uncached Write-Combined
+    #     HOST_VISIBLE|HOST_COHERENT memory so recycled BO cache lines never overwrite
+    #     active render targets behind the GPU's back during background texture streaming.
+    patch_file(
+        dxvk_root / "src/dxvk/dxvk_memory.cpp",
+        "DW8_ANDROID_NO_HOST_CACHED_BO",
+        [
+            (
+                "#include <algorithm>\n"
+                "#include <iomanip>",
+                "#include <algorithm>\n"
+                "#include <cstdlib>\n"
+                "#include <iomanip>",
+            ),
+            (
+                "    Logger::info(str::format(\"Memory type mask for buffer resources: \"\n"
+                "      \"0x\", std::hex, m_globalBufferMemoryTypes, \", usage: 0x\", m_globalBufferUsageFlags));",
+                "#if defined(__ANDROID__) /* DW8_ANDROID_NO_HOST_CACHED_BO */\n"
+                "    const char* allowCachedBuf = std::getenv(\"DW8_ALLOW_HOST_CACHED_VK_MEM\");\n"
+                "    if (!allowCachedBuf || allowCachedBuf[0] != '1') {\n"
+                "      uint32_t cachedMask = 0u;\n"
+                "      for (uint32_t i = 0; i < m_memTypeCount; i++) {\n"
+                "        if (m_memTypes[i].properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)\n"
+                "          cachedMask |= (1u << i);\n"
+                "      }\n"
+                "      if (m_globalBufferMemoryTypes & ~cachedMask)\n"
+                "        m_globalBufferMemoryTypes &= ~cachedMask;\n"
+                "    }\n"
+                "#endif\n\n"
+                "    Logger::info(str::format(\"Memory type mask for buffer resources: \"\n"
+                "      \"0x\", std::hex, m_globalBufferMemoryTypes, \", usage: 0x\", m_globalBufferUsageFlags));",
+            ),
+            (
+                "    if (m_device->perfHints().preferCachedMemory) {\n"
+                "      m_memTypesByPropertyFlags[hostCoherentIndex] = m_memTypesByPropertyFlags[hostCachedIndex];\n"
+                "      m_memTypesByPropertyFlags[hostVisibleVramIndex] = m_memTypesByPropertyFlags[hostCachedIndex];\n"
+                "    }",
+                "    if (m_device->perfHints().preferCachedMemory) {\n"
+                "      m_memTypesByPropertyFlags[hostCoherentIndex] = m_memTypesByPropertyFlags[hostCachedIndex];\n"
+                "      m_memTypesByPropertyFlags[hostVisibleVramIndex] = m_memTypesByPropertyFlags[hostCachedIndex];\n"
+                "    }\n\n"
+                "#if defined(__ANDROID__) /* DW8_ANDROID_NO_HOST_CACHED_BO */\n"
+                "    const char* allowCached = std::getenv(\"DW8_ALLOW_HOST_CACHED_VK_MEM\");\n"
+                "    if (!allowCached || allowCached[0] != '1') {\n"
+                "      uint32_t cachedTypeMask = 0u;\n"
+                "      uint32_t uncachedCoherentMask = 0u;\n"
+                "      for (uint32_t j = 0; j < m_memTypeCount; j++) {\n"
+                "        VkMemoryPropertyFlags tf = m_memTypes[j].properties.propertyFlags;\n"
+                "        if (tf & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) {\n"
+                "          cachedTypeMask |= (1u << j);\n"
+                "        } else if ((tf & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))\n"
+                "                      == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {\n"
+                "          uncachedCoherentMask |= (1u << j);\n"
+                "        }\n"
+                "      }\n"
+                "      if (cachedTypeMask && uncachedCoherentMask) {\n"
+                "        for (uint32_t i = 0; i < m_memTypesByPropertyFlags.size(); i++) {\n"
+                "          uint32_t stripped = m_memTypesByPropertyFlags[i] & ~cachedTypeMask;\n"
+                "          if (!stripped && m_memTypesByPropertyFlags[i]) {\n"
+                "            uint32_t baseIdx = i & ~uint32_t(VK_MEMORY_PROPERTY_HOST_CACHED_BIT);\n"
+                "            stripped = m_memTypesByPropertyFlags[baseIdx] & ~cachedTypeMask;\n"
+                "            if (!stripped)\n"
+                "              stripped = uncachedCoherentMask;\n"
+                "          }\n"
+                "          m_memTypesByPropertyFlags[i] = stripped;\n"
+                "        }\n"
+                "        Logger::info(str::format(\"Android KGSL coherency guard: disabled HOST_CACHED memory types (cached=0x\",\n"
+                "          std::hex, cachedTypeMask, \" -> uncached=0x\", uncachedCoherentMask, \")\"));\n"
+                "      }\n"
+                "    }\n"
+                "#endif",
+            ),
+        ],
+    )
     return 0
 
 

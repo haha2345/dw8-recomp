@@ -20,6 +20,9 @@ uint32_t dw8_d3d9_ctab_create(uint32_t pFunction_va, uint32_t *out_hr);
 /* Print CTAB parser & constant-binding statistics */
 void dw8_d3d9_ctab_print_stats(void);
 
+/* Release all CTAB tables & reset global state for clean in-process restart */
+void dw8_d3d9_ctab_shutdown(void);
+
 /* Shared device shader constant register file accessors (implemented in d3d9_shim.c) */
 void dw8_d3d9_set_shader_const_f(int is_ps, uint32_t start_reg, const float *data, uint32_t vec4_count);
 void dw8_d3d9_set_shader_const_i(int is_ps, uint32_t start_reg, const int32_t *data, uint32_t vec4_count);

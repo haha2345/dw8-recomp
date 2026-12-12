@@ -35,7 +35,7 @@ Mat4* matrix_inverse(Mat4* out, float* out_det, const Mat4* m) {
     XMMATRIX inv = XMMatrixInverse(&det_vec, a);
     float det = XMVectorGetX(det_vec);
     if (out_det) *out_det = det;
-    if (!(std::fabs(det) >= 1e-12f)) return nullptr;
+    if (!(std::fabs(det) > 1e-30f && std::isfinite(det))) return nullptr;
     XMStoreFloat4x4(reinterpret_cast<XMFLOAT4X4*>(out), inv);
     return out;
 }

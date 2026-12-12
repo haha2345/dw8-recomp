@@ -35,8 +35,8 @@ struct AdrenoDriverConfig {
     std::string custom_driver_name;
 
     bool use_custom_driver = true;
-    bool enable_turbo_clocks = true;
-    bool disable_timeline_semaphores = false;
+    // 0 = Auto (ADPF dynamic), 1 = Balanced (battery/quiet fan), 2 = Max Turbo (KGSL locked)
+    int gpu_power_mode = 0;
 
     // Adreno 740 / Turnip / DXVK runtime environment tuning
     std::string tu_debug;         // TU_DEBUG (e.g. "", "gmem", "sysmem", "noconform")
@@ -70,6 +70,12 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
 
 // Unloads the active Vulkan handle and disables turbo clocks if enabled.
 void UnloadAdrenoVulkanDriver(AdrenoDriverState *state);
+
+// Dynamically toggles Adreno KGSL turbo clocks (e.g. drop turbo on pause/background).
+void SetGpuTurboEnabled(bool enabled);
+
+// Marks that DXVK has initialized a Vulkan instance in this process so we do not dlclose().
+void MarkVulkanInUseByDxvk(void);
 
 // Global accessor for the active Vulkan dlopen handle and vkGetInstanceProcAddr
 // (consumed by dxvk-native's Android Vulkan loader bridge).

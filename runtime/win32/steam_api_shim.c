@@ -5,23 +5,77 @@
  * Provides synthetic 32-bit C++ interface objects for ISteamApps, ISteamUser,
  * ISteamUserStats, and ISteamUtils so callers never dereference NULL.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "win32_common.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+__attribute__((weak)) extern uint32_t dw8_misc_get_language_id(void);
 
 #define DW8_STEAM_APP_ID          278080u
+#define DW8_STEAM_DLC_TABLE_VA    0x00A03A40u
+#define DW8_STEAM_DLC_COUNT       12u
+#define DW8_STEAM_ALL_DLC_COUNT   21u
 #define DW8_CB_USER_STATS_RECV    1101
 #define DW8_CB_USER_STATS_STORED  1102
 #define DW8_MAX_STEAM_CALLBACKS   32
+#define DW8_MAX_ACHIEVEMENTS      128
+#define DW8_MAX_STATS             64
 
 typedef struct {
     int      used;
     uint32_t obj_va;
     int32_t  cb_id;
 } steam_cb_entry_t;
+
+typedef struct {
+    uint32_t steam_dlc_id;
+    uint32_t res_id;
+} dw8_dlc_pair_t;
+
+typedef struct {
+    char     name[64];
+    uint8_t  achieved;
+    uint32_t unlock_time;
+} dw8_ach_entry_t;
+
+typedef struct {
+    char     name[64];
+    uint32_t raw_bits;
+} dw8_stat_entry_t;
+
+static const dw8_dlc_pair_t kDw8DlcFallbackTable[DW8_STEAM_DLC_COUNT] = {
+    { 349930u, 316440u },
+    { 349931u, 316441u },
+    { 349932u, 316442u },
+    { 349933u, 316443u },
+    { 349934u, 316444u },
+    { 349935u, 316445u },
+    { 349936u, 316860u },
+    { 349937u, 316861u },
+    { 349938u, 316862u },
+    { 349939u, 316863u },
+    { 349940u, 316820u },
+    { 349941u, 316821u },
+};
+
+static const uint32_t kDw8AllDlcManifestIds[DW8_STEAM_ALL_DLC_COUNT] = {
+    316440u, 316441u, 316442u, 316443u, 316444u, 316445u, 316446u, 316447u, 316448u,
+    316820u, 316821u,
+    316860u, 316861u, 316862u, 316863u, 316864u, 316865u, 316866u, 316867u, 316868u, 316869u
+};
 
 static steam_cb_entry_t g_steam_cbs[DW8_MAX_STEAM_CALLBACKS];
 static int g_pending_stats_recv   = 0;
@@ -31,6 +85,140 @@ static uint32_t g_steam_apps_obj       = 0;
 static uint32_t g_steam_user_obj       = 0;
 static uint32_t g_steam_user_stats_obj = 0;
 static uint32_t g_steam_utils_obj      = 0;
+static uint32_t g_steam_lang_tc_va     = 0;
+static uint32_t g_steam_lang_sc_va     = 0;
+static uint32_t g_steam_cb_buf_va      = 0;
+static uint32_t g_dlc_logged_mask      = 0;
+
+static uint32_t g_dyn_dlc_ids[DW8_STEAM_ALL_DLC_COUNT];
+static uint32_t g_dyn_dlc_count        = 0;
+static int      g_dyn_dlc_scanned      = 0;
+
+static pthread_mutex_t  g_steam_stats_mtx = PTHREAD_MUTEX_INITIALIZER;
+static dw8_ach_entry_t  g_achs[DW8_MAX_ACHIEVEMENTS];
+static int              g_ach_count = 0;
+static dw8_stat_entry_t g_stats[DW8_MAX_STATS];
+static int              g_stat_count = 0;
+static int              g_stats_loaded = 0;
+static int              g_stats_dirty  = 0;
+
+static void steam_mkdir_p(const char *path) {
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static void steam_get_ach_ini_path(char *out, size_t cap) {
+    const char *docs = getenv("DW8_DOCS_DIR");
+    if (docs && docs[0]) {
+        steam_mkdir_p(docs);
+        snprintf(out, cap, "%s/dw8_achievements.ini", docs);
+    } else {
+        char save_dir[1024];
+        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_game_dir());
+        steam_mkdir_p(save_dir);
+        snprintf(out, cap, "%s/dw8_achievements.ini", save_dir);
+    }
+}
+
+static void steam_stats_load_locked(void) {
+    if (g_stats_loaded) return;
+    g_stats_loaded = 1;
+    g_ach_count = 0;
+    g_stat_count = 0;
+    g_stats_dirty = 0;
+
+    char path[1088];
+    steam_get_ach_ini_path(path, sizeof(path));
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+
+    int sec = 0; /* 1=Achievements, 2=Stats */
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' ||
+                           line[len - 1] == ' ' || line[len - 1] == '\t')) {
+            line[--len] = '\0';
+        }
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '#' || *p == ';') continue;
+        if (*p == '[') {
+            if (strncasecmp(p, "[Achievements]", 14) == 0) sec = 1;
+            else if (strncasecmp(p, "[Stats]", 7) == 0) sec = 2;
+            else sec = 0;
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = p;
+        char *v = eq + 1;
+        size_t klen = strlen(k);
+        while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t')) k[--klen] = '\0';
+        while (*v == ' ' || *v == '\t') v++;
+        if (!k[0]) continue;
+
+        if (sec == 1 && g_ach_count < DW8_MAX_ACHIEVEMENTS) {
+            unsigned int ach = 0;
+            unsigned long ts = 0;
+            if (sscanf(v, "%u,%lu", &ach, &ts) >= 1) {
+                dw8_ach_entry_t *e = &g_achs[g_ach_count++];
+                snprintf(e->name, sizeof(e->name), "%s", k);
+                e->achieved = (ach != 0u) ? 1u : 0u;
+                e->unlock_time = (uint32_t)ts;
+            }
+        } else if (sec == 2 && g_stat_count < DW8_MAX_STATS) {
+            unsigned long bits = strtoul(v, NULL, 0);
+            dw8_stat_entry_t *e = &g_stats[g_stat_count++];
+            snprintf(e->name, sizeof(e->name), "%s", k);
+            e->raw_bits = (uint32_t)bits;
+        }
+    }
+    fclose(fp);
+}
+
+static void steam_stats_save_locked(void) {
+    char path[1088];
+    char tmp_path[1104];
+    steam_get_ach_ini_path(path, sizeof(path));
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+
+    FILE *fp = fopen(tmp_path, "w");
+    if (!fp) return;
+    fprintf(fp, "[Achievements]\n");
+    for (int i = 0; i < g_ach_count; ++i) {
+        fprintf(fp, "%s=%u,%u\n", g_achs[i].name, (unsigned)g_achs[i].achieved, g_achs[i].unlock_time);
+    }
+    fprintf(fp, "\n[Stats]\n");
+    for (int i = 0; i < g_stat_count; ++i) {
+        fprintf(fp, "%s=0x%08X\n", g_stats[i].name, g_stats[i].raw_bits);
+    }
+    int ok = !ferror(fp);
+    if (fflush(fp) != 0) ok = 0;
+    if (fsync(fileno(fp)) != 0) {
+        /* ignore EINVAL on pseudo-fs, fail on IO errors */
+        if (errno != EINVAL) ok = 0;
+    }
+    if (fclose(fp) != 0) ok = 0;
+    if (ok) {
+        if (rename(tmp_path, path) == 0) {
+            g_stats_dirty = 0;
+        } else {
+            remove(tmp_path);
+        }
+    } else {
+        remove(tmp_path);
+    }
+}
 
 /* Generic __thiscall stubs by exact stack arg count */
 static void steam_ret0_0(CPU *c) { DW8_RET_THISCALL(c, 0, 0); }
@@ -44,27 +232,329 @@ static void steam_vmethod_appid(CPU *c) {
     DW8_RET_THISCALL(c, 0, DW8_STEAM_APP_ID);
 }
 static void steam_vmethod_req_stats(CPU *c) {
+    pthread_mutex_lock(&g_steam_stats_mtx);
+    steam_stats_load_locked();
+    pthread_mutex_unlock(&g_steam_stats_mtx);
     g_pending_stats_recv = 1;
     DW8_RET_THISCALL(c, 0, 1);
 }
 static void steam_vmethod_store_stats(CPU *c) {
+    pthread_mutex_lock(&g_steam_stats_mtx);
+    steam_stats_load_locked();
+    steam_stats_save_locked();
+    pthread_mutex_unlock(&g_steam_stats_mtx);
     g_pending_stats_stored = 1;
     DW8_RET_THISCALL(c, 0, 1);
 }
 static void steam_vmethod_get_ach(CPU *c) {
-    uint32_t p_ach = DW8_ARG(c, 1);
-    if (p_ach) wr8(p_ach, 0u);
+    uint32_t name_va = DW8_ARG(c, 0);
+    uint32_t p_ach   = DW8_ARG(c, 1);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+
+    uint8_t val = 0u;
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        for (int i = 0; i < g_ach_count; ++i) {
+            if (strcmp(g_achs[i].name, name) == 0) {
+                val = g_achs[i].achieved ? 1u : 0u;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
+    if (p_ach) wr8(p_ach, val);
     DW8_RET_THISCALL(c, 2, 1);
 }
+static void steam_vmethod_set_ach(CPU *c) {
+    uint32_t name_va = DW8_ARG(c, 0);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        int found = -1;
+        for (int i = 0; i < g_ach_count; ++i) {
+            if (strcmp(g_achs[i].name, name) == 0) { found = i; break; }
+        }
+        if (found < 0 && g_ach_count < DW8_MAX_ACHIEVEMENTS) {
+            found = g_ach_count++;
+            memset(&g_achs[found], 0, sizeof(g_achs[found]));
+            snprintf(g_achs[found].name, sizeof(g_achs[found].name), "%s", name);
+        }
+        if (found >= 0 && !g_achs[found].achieved) {
+            g_achs[found].achieved = 1u;
+            g_achs[found].unlock_time = (uint32_t)time(NULL);
+            g_stats_dirty = 1;
+            steam_stats_save_locked();
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
+    DW8_RET_THISCALL(c, 1, 1);
+}
+static void steam_vmethod_clear_ach(CPU *c) {
+    uint32_t name_va = DW8_ARG(c, 0);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        for (int i = 0; i < g_ach_count; ++i) {
+            if (strcmp(g_achs[i].name, name) == 0) {
+                g_achs[i].achieved = 0u;
+                g_achs[i].unlock_time = 0u;
+                g_stats_dirty = 1;
+                steam_stats_save_locked();
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
+    DW8_RET_THISCALL(c, 1, 1);
+}
+static void steam_vmethod_get_ach_time(CPU *c) {
+    uint32_t name_va = DW8_ARG(c, 0);
+    uint32_t p_ach   = DW8_ARG(c, 1);
+    uint32_t p_time  = DW8_ARG(c, 2);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+    uint8_t ach = 0u;
+    uint32_t ts = 0u;
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        for (int i = 0; i < g_ach_count; ++i) {
+            if (strcmp(g_achs[i].name, name) == 0) {
+                ach = g_achs[i].achieved ? 1u : 0u;
+                ts  = g_achs[i].unlock_time;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
+    if (p_ach) wr8(p_ach, ach);
+    if (p_time) wr32(p_time, ts);
+    DW8_RET_THISCALL(c, 3, 1);
+}
 static void steam_vmethod_get_stat(CPU *c) {
-    uint32_t p_val = DW8_ARG(c, 1);
-    if (p_val) wr32(p_val, 0u);
+    uint32_t name_va = DW8_ARG(c, 0);
+    uint32_t p_val   = DW8_ARG(c, 1);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+    uint32_t val = 0u;
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        for (int i = 0; i < g_stat_count; ++i) {
+            if (strcmp(g_stats[i].name, name) == 0) {
+                val = g_stats[i].raw_bits;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
+    if (p_val) wr32(p_val, val);
+    DW8_RET_THISCALL(c, 2, 1);
+}
+static void steam_vmethod_set_stat(CPU *c) {
+    uint32_t name_va  = DW8_ARG(c, 0);
+    uint32_t raw_bits = DW8_ARG(c, 1);
+    char name[64] = "";
+    if (name_va) dw8_read_cstr(name_va, name, sizeof(name));
+    if (name[0]) {
+        pthread_mutex_lock(&g_steam_stats_mtx);
+        steam_stats_load_locked();
+        int found = -1;
+        for (int i = 0; i < g_stat_count; ++i) {
+            if (strcmp(g_stats[i].name, name) == 0) { found = i; break; }
+        }
+        if (found < 0 && g_stat_count < DW8_MAX_STATS) {
+            found = g_stat_count++;
+            memset(&g_stats[found], 0, sizeof(g_stats[found]));
+            snprintf(g_stats[found].name, sizeof(g_stats[found].name), "%s", name);
+        }
+        if (found >= 0) {
+            g_stats[found].raw_bits = raw_bits;
+            g_stats_dirty = 1;
+        }
+        pthread_mutex_unlock(&g_steam_stats_mtx);
+    }
     DW8_RET_THISCALL(c, 2, 1);
 }
 static void steam_vmethod_lang(CPU *c) {
-    static uint32_t s_lang_va = 0;
-    if (!s_lang_va) s_lang_va = dw8_guest_strdup("english");
-    DW8_RET_THISCALL(c, 0, s_lang_va);
+    uint32_t lang = dw8_misc_get_language_id ? dw8_misc_get_language_id() : 1u;
+    if (lang == 0u) {
+        if (!g_steam_lang_tc_va) g_steam_lang_tc_va = dw8_guest_strdup("tchinese");
+        DW8_RET_THISCALL(c, 0, g_steam_lang_tc_va);
+    } else {
+        if (!g_steam_lang_sc_va) g_steam_lang_sc_va = dw8_guest_strdup("schinese");
+        DW8_RET_THISCALL(c, 0, g_steam_lang_sc_va);
+    }
+}
+
+static int steam_rel_file_exists(const char *rel_path) {
+    const char *gdir = dw8_win32_get_game_dir();
+    if (!gdir || !gdir[0] || !rel_path || !rel_path[0]) return 0;
+
+    char direct[1024];
+    snprintf(direct, sizeof(direct), "%s/%s", gdir, rel_path);
+    struct stat st;
+    if (stat(direct, &st) == 0 && S_ISREG(st.st_mode)) {
+        return 1;
+    }
+
+    char resolved[1024];
+    if (dw8_win32_resolve_path(rel_path, resolved, sizeof(resolved), 0) == 0) {
+        if (stat(resolved, &st) == 0 && S_ISREG(st.st_mode)) {
+            return 1;
+        }
+    }
+    if (dw8_vfs_file_exists(rel_path)) {
+        return 1;
+    }
+    return 0;
+}
+
+static int steam_has_dlc_payload(void) {
+    return steam_rel_file_exists("RES/D00000E.bin") ||
+           steam_rel_file_exists("RES/D00000T.bin") ||
+           steam_rel_file_exists("RES/D00000S.bin") ||
+           steam_rel_file_exists("RES/D00000J.bin") ||
+           steam_rel_file_exists("RES_EMP/D14690T.bin") ||
+           steam_rel_file_exists("RES_EMP/D14690E.bin") ||
+           steam_rel_file_exists("RES_EMP/D14690S.bin") ||
+           steam_rel_file_exists("RES_EMP/D14690J.bin");
+}
+
+static int steam_has_dlc_manifest(uint32_t res_id) {
+    static const char kRegions[4] = { 'E', 'T', 'S', 'J' };
+    char rel[128];
+    for (int r = 0; r < 4; ++r) {
+        snprintf(rel, sizeof(rel), "RES/%u%c.bin", res_id, kRegions[r]);
+        if (steam_rel_file_exists(rel)) return 1;
+        snprintf(rel, sizeof(rel), "RES_EMP/%u%c.bin", res_id, kRegions[r]);
+        if (steam_rel_file_exists(rel)) return 1;
+    }
+    return 0;
+}
+
+static int steam_guest_readable(uint32_t va, size_t len) {
+    if (g_dw8_mem_base == NULL || len == 0u) return 0;
+    int fds[2];
+    if (pipe(fds) != 0) return 0;
+    ssize_t w = write(fds[1], DW8_PTR(va), len);
+    close(fds[0]);
+    close(fds[1]);
+    return (w == (ssize_t)len);
+}
+
+static uint32_t steam_resolve_res_id(uint32_t app_id, uint32_t *out_pair_idx) {
+    uint32_t res_id = 0u;
+    uint32_t pair_idx = DW8_STEAM_DLC_COUNT;
+    if (steam_guest_readable(DW8_STEAM_DLC_TABLE_VA, (size_t)DW8_STEAM_DLC_COUNT * 8u)) {
+        for (uint32_t i = 0; i < DW8_STEAM_DLC_COUNT; ++i) {
+            uint32_t sid = rd32(DW8_STEAM_DLC_TABLE_VA + i * 8u);
+            uint32_t rid = rd32(DW8_STEAM_DLC_TABLE_VA + i * 8u + 4u);
+            if (sid >= 300000u && rid >= 300000u && sid == app_id) {
+                res_id = rid;
+                pair_idx = i;
+                break;
+            }
+        }
+    }
+    if (res_id == 0u) {
+        for (uint32_t i = 0; i < DW8_STEAM_DLC_COUNT; ++i) {
+            if (kDw8DlcFallbackTable[i].steam_dlc_id == app_id) {
+                res_id = kDw8DlcFallbackTable[i].res_id;
+                pair_idx = i;
+                break;
+            }
+        }
+    }
+    if (res_id == 0u) {
+        for (uint32_t i = 0; i < DW8_STEAM_ALL_DLC_COUNT; ++i) {
+            if (kDw8AllDlcManifestIds[i] == app_id) {
+                res_id = app_id;
+                pair_idx = DW8_STEAM_DLC_COUNT + i;
+                break;
+            }
+        }
+    }
+    if (out_pair_idx) *out_pair_idx = pair_idx;
+    return res_id;
+}
+
+static void steam_ensure_dyn_dlc_list(void) {
+    if (g_dyn_dlc_scanned) return;
+    g_dyn_dlc_scanned = 1;
+    g_dyn_dlc_count = 0;
+    const char *disable = getenv("DW8_DISABLE_DLC");
+    if (disable && strcmp(disable, "1") == 0) return;
+    if (!steam_has_dlc_payload()) return;
+    for (uint32_t i = 0; i < DW8_STEAM_ALL_DLC_COUNT; ++i) {
+        uint32_t rid = kDw8AllDlcManifestIds[i];
+        if (steam_has_dlc_manifest(rid)) {
+            g_dyn_dlc_ids[g_dyn_dlc_count++] = rid;
+        }
+    }
+}
+
+static void steam_vmethod_get_dlc_count(CPU *c) {
+    steam_ensure_dyn_dlc_list();
+    DW8_RET_THISCALL(c, 0, g_dyn_dlc_count);
+}
+
+static void steam_vmethod_get_dlc_data_by_index(CPU *c) {
+    int32_t  i_dlc       = (int32_t)DW8_ARG(c, 0);
+    uint32_t p_appid     = DW8_ARG(c, 1);
+    uint32_t p_available = DW8_ARG(c, 2);
+    uint32_t p_name      = DW8_ARG(c, 3);
+    int32_t  cch_name    = (int32_t)DW8_ARG(c, 4);
+
+    steam_ensure_dyn_dlc_list();
+    if (i_dlc < 0 || (uint32_t)i_dlc >= g_dyn_dlc_count) {
+        DW8_RET_THISCALL(c, 5, 0u);
+        return;
+    }
+    uint32_t rid = g_dyn_dlc_ids[(uint32_t)i_dlc];
+    if (p_appid)     wr32(p_appid, rid);
+    if (p_available) wr8(p_available, 1u);
+    if (p_name && cch_name > 0) {
+        char label[64];
+        int n = snprintf(label, sizeof(label), "DW8 DLC %u", rid);
+        size_t copy_len = (n > 0) ? (size_t)n : 0u;
+        if (copy_len >= (size_t)cch_name) copy_len = (size_t)cch_name - 1u;
+        memcpy(DW8_PTR(p_name), label, copy_len);
+        wr8(p_name + (uint32_t)copy_len, 0u);
+    }
+    DW8_RET_THISCALL(c, 5, 1u);
+}
+
+static void steam_vmethod_is_dlc_installed(CPU *c) {
+    uint32_t app_id = DW8_ARG(c, 0);
+    const char *disable = getenv("DW8_DISABLE_DLC");
+    if (disable && strcmp(disable, "1") == 0) {
+        DW8_RET_THISCALL(c, 1, 0u);
+        return;
+    }
+
+    uint32_t pair_idx = 0u;
+    uint32_t res_id = steam_resolve_res_id(app_id, &pair_idx);
+    if (res_id == 0u) {
+        DW8_RET_THISCALL(c, 1, 0u);
+        return;
+    }
+
+    int has_payload  = steam_has_dlc_payload();
+    int has_manifest = has_payload ? steam_has_dlc_manifest(res_id) : 0;
+    uint32_t installed = (has_payload && has_manifest) ? 1u : 0u;
+    if (pair_idx < 32u && !(g_dlc_logged_mask & (1u << pair_idx))) {
+        g_dlc_logged_mask |= (1u << pair_idx);
+        fprintf(stderr, "[steam_api] BIsDlcInstalled(%u -> %u) -> %u (payload=%d, manifest=%d)\n",
+                app_id, res_id, installed, has_payload, has_manifest);
+    }
+    DW8_RET_THISCALL(c, 1, installed);
 }
 
 static uint32_t make_steam_iface(const char *name, uint32_t slots) {
@@ -73,10 +563,12 @@ static uint32_t make_steam_iface(const char *name, uint32_t slots) {
     for (uint32_t i = 0; i < slots; ++i) {
         dw8_shim_fn fn = steam_ret0_0;
         if (strcmp(name, "ISteamApps") == 0) {
-            if (i == 0) fn = steam_ret1_0;      /* BIsSubscribed() */
-            else if (i == 4) fn = steam_vmethod_lang; /* GetCurrentGameLanguage() */
-            else if (i == 6) fn = steam_ret1_1; /* BIsSubscribedApp(appID) */
-            else if (i == 7) fn = steam_ret0_1; /* BIsDlcInstalled(appID) */
+            if (i == 0) fn = steam_ret1_0;                       /* BIsSubscribed() */
+            else if (i == 4) fn = steam_vmethod_lang;            /* GetCurrentGameLanguage() */
+            else if (i == 6) fn = steam_ret1_1;                  /* BIsSubscribedApp(appID) */
+            else if (i == 7) fn = steam_vmethod_is_dlc_installed;/* BIsDlcInstalled(appID) */
+            else if (i == 10) fn = steam_vmethod_get_dlc_count;  /* GetDLCCount() */
+            else if (i == 11) fn = steam_vmethod_get_dlc_data_by_index; /* BGetDLCDataByIndex(...) */
         } else if (strcmp(name, "ISteamUser") == 0) {
             if (i == 1) fn = steam_ret1_0;      /* BLoggedOn() */
         } else if (strcmp(name, "ISteamUtils") == 0) {
@@ -86,13 +578,13 @@ static uint32_t make_steam_iface(const char *name, uint32_t slots) {
                 case 0:  fn = steam_vmethod_req_stats;   break; /* RequestCurrentStats() */
                 case 1:  fn = steam_vmethod_get_stat;    break; /* GetStat(name, float*) */
                 case 2:  fn = steam_vmethod_get_stat;    break; /* GetStat(name, int*) */
-                case 3:  fn = steam_ret0_2;              break; /* SetStat(name, float) */
-                case 4:  fn = steam_ret0_2;              break; /* SetStat(name, int) */
+                case 3:  fn = steam_vmethod_set_stat;    break; /* SetStat(name, float) */
+                case 4:  fn = steam_vmethod_set_stat;    break; /* SetStat(name, int) */
                 case 5:  fn = steam_ret0_4;              break; /* UpdateAvgRateStat */
                 case 6:  fn = steam_vmethod_get_ach;     break; /* GetAchievement(name, bool*) */
-                case 7:  fn = steam_ret1_1;              break; /* SetAchievement(name) */
-                case 8:  fn = steam_ret1_1;              break; /* ClearAchievement(name) */
-                case 9:  fn = steam_ret0_3;              break; /* GetAchievementAndUnlockTime */
+                case 7:  fn = steam_vmethod_set_ach;     break; /* SetAchievement(name) */
+                case 8:  fn = steam_vmethod_clear_ach;   break; /* ClearAchievement(name) */
+                case 9:  fn = steam_vmethod_get_ach_time;break; /* GetAchievementAndUnlockTime */
                 case 10: fn = steam_vmethod_store_stats; break; /* StoreStats() */
                 case 11: fn = steam_ret0_1;              break; /* GetAchievementIcon */
                 case 12: fn = steam_ret0_2;              break; /* GetAchievementDisplayAttribute */
@@ -108,11 +600,10 @@ static uint32_t make_steam_iface(const char *name, uint32_t slots) {
 }
 
 static void dispatch_steam_callback(CPU *c, int32_t cb_id, const void *payload, uint32_t sz) {
-    static uint32_t s_cb_buf_va = 0;
-    if (!s_cb_buf_va) s_cb_buf_va = dw8_heap_alloc(256u, 1);
+    if (!g_steam_cb_buf_va) g_steam_cb_buf_va = dw8_heap_alloc(256u, 1);
     if (sz > 256u) sz = 256u;
-    memset(DW8_PTR(s_cb_buf_va), 0, 256u);
-    memcpy(DW8_PTR(s_cb_buf_va), payload, sz);
+    memset(DW8_PTR(g_steam_cb_buf_va), 0, 256u);
+    memcpy(DW8_PTR(g_steam_cb_buf_va), payload, sz);
 
     uint32_t saved_ebx = c->ebx;
     uint32_t saved_esi = c->esi;
@@ -128,7 +619,7 @@ static void dispatch_steam_callback(CPU *c, int32_t cb_id, const void *payload, 
         uint32_t run_fn = rd32(vtbl + 4u);
         if (!run_fn) continue;
         c->ecx = cb_obj;
-        push32(c, s_cb_buf_va);
+        push32(c, g_steam_cb_buf_va);
         push32(c, 0x0EFFFFFAu);
         dispatch(c, run_fn);
         c->esp = saved_esp;
@@ -184,12 +675,25 @@ static void st_SteamAPI_RunCallbacks(CPU *c) {
 static void st_SteamAPI_RegisterCallback(CPU *c) {
     uint32_t cb_va = DW8_ARG(c, 0);
     int32_t  cb_id = (int32_t)DW8_ARG(c, 1);
-    for (int i = 0; i < DW8_MAX_STEAM_CALLBACKS; ++i) {
-        if (!g_steam_cbs[i].used) {
-            g_steam_cbs[i].used   = 1;
-            g_steam_cbs[i].obj_va = cb_va;
-            g_steam_cbs[i].cb_id  = cb_id;
-            break;
+    if (cb_va) {
+        wr8(cb_va + 4u, (uint8_t)(rd8(cb_va + 4u) | 0x01u)); /* k_ECallbackFlagsRegistered */
+        wr32(cb_va + 8u, (uint32_t)cb_id);
+        int free_slot = -1;
+        int updated = 0;
+        for (int i = 0; i < DW8_MAX_STEAM_CALLBACKS; ++i) {
+            if (g_steam_cbs[i].used && g_steam_cbs[i].obj_va == cb_va) {
+                g_steam_cbs[i].cb_id = cb_id;
+                updated = 1;
+                break;
+            }
+            if (free_slot < 0 && !g_steam_cbs[i].used) {
+                free_slot = i;
+            }
+        }
+        if (!updated && free_slot >= 0) {
+            g_steam_cbs[free_slot].used   = 1;
+            g_steam_cbs[free_slot].obj_va = cb_va;
+            g_steam_cbs[free_slot].cb_id  = cb_id;
         }
     }
     DW8_RET_CDECL_VOID(c);
@@ -197,10 +701,15 @@ static void st_SteamAPI_RegisterCallback(CPU *c) {
 
 static void st_SteamAPI_UnregisterCallback(CPU *c) {
     uint32_t cb_va = DW8_ARG(c, 0);
-    for (int i = 0; i < DW8_MAX_STEAM_CALLBACKS; ++i) {
-        if (g_steam_cbs[i].used && g_steam_cbs[i].obj_va == cb_va) {
-            g_steam_cbs[i].used = 0;
+    if (cb_va) {
+        int32_t stored_id = (int32_t)rd32(cb_va + 8u);
+        for (int i = 0; i < DW8_MAX_STEAM_CALLBACKS; ++i) {
+            if (g_steam_cbs[i].used && g_steam_cbs[i].obj_va == cb_va &&
+                (g_steam_cbs[i].cb_id == stored_id || stored_id == 0)) {
+                g_steam_cbs[i].used = 0;
+            }
         }
+        wr8(cb_va + 4u, (uint8_t)(rd8(cb_va + 4u) & ~0x01u));
     }
     DW8_RET_CDECL_VOID(c);
 }
@@ -223,6 +732,28 @@ static void st_SteamUserStats(CPU *c) {
 static void st_SteamUtils(CPU *c) {
     ensure_steam_objects();
     DW8_RET_CDECL(c, g_steam_utils_obj);
+}
+
+void dw8_steam_reset(void) {
+    memset(g_steam_cbs, 0, sizeof(g_steam_cbs));
+    g_pending_stats_recv   = 0;
+    g_pending_stats_stored = 0;
+    g_steam_apps_obj       = 0;
+    g_steam_user_obj       = 0;
+    g_steam_user_stats_obj = 0;
+    g_steam_utils_obj      = 0;
+    g_steam_lang_tc_va     = 0;
+    g_steam_lang_sc_va     = 0;
+    g_steam_cb_buf_va      = 0;
+    g_dlc_logged_mask      = 0;
+    g_dyn_dlc_count        = 0;
+    g_dyn_dlc_scanned      = 0;
+    pthread_mutex_lock(&g_steam_stats_mtx);
+    g_stats_loaded         = 0;
+    g_stats_dirty          = 0;
+    g_ach_count            = 0;
+    g_stat_count           = 0;
+    pthread_mutex_unlock(&g_steam_stats_mtx);
 }
 
 void dw8_register_steam_shims(void) {

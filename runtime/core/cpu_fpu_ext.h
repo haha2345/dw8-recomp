@@ -59,6 +59,58 @@ static inline void op_aaa(CPU * __restrict c) {
 }
 
 /*
+ * x87 FNSAVE / FRSTOR (32-bit protected mode, 108-byte state image):
+ *   +0  (4B): FCW (low 16 bits)
+ *   +4  (4B): FSW (low 16 bits, bits 11..13 = TOP)
+ *   +8  (4B): FTW (low 16 bits)
+ *   +12..+24: FIP, FCS/FOP, FDP, FDS (16 bytes)
+ *   +28..+107 (80B): ST(0)..ST(7) as 80-bit extended doubles
+ *
+ * FNSAVE resets the FPU to FNINIT state after saving.
+ */
+static inline void _dw8_op_fnsave(uint8_t * __restrict m, CPU * __restrict c, uint32_t addr) {
+    uint32_t sw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
+    _dw8_wr32(m, addr + 0u,  (uint32_t)cpu_get_fcw(c));
+    _dw8_wr32(m, addr + 4u,  sw);
+    _dw8_wr32(m, addr + 8u,  0u);
+    _dw8_wr32(m, addr + 12u, 0u);
+    _dw8_wr32(m, addr + 16u, 0u);
+    _dw8_wr32(m, addr + 20u, 0u);
+    _dw8_wr32(m, addr + 24u, 0u);
+    for (uint32_t i = 0; i < 8u; ++i) {
+        _dw8_wrf80(m, addr + 28u + i * 10u, c->st[(c->fpu_top + (int)i) & 7]);
+    }
+    cpu_set_fcw(c, 0x027Fu);
+    c->fpu_sw = 0u;
+    c->fpu_top = 0;
+}
+
+static inline void _dw8_op_frstor(uint8_t * __restrict m, CPU * __restrict c, uint32_t addr) {
+    uint16_t cw = _dw8_rd16(m, addr + 0u);
+    uint16_t sw = _dw8_rd16(m, addr + 4u);
+    (void)_dw8_rd16(m, addr + 8u);
+    cpu_set_fcw(c, cw);
+    c->fpu_top = (int)((sw >> 11) & 7u);
+    c->fpu_sw = (uint32_t)sw;
+    for (uint32_t i = 0; i < 8u; ++i) {
+        c->st[(c->fpu_top + (int)i) & 7] = _dw8_rdf80(m, addr + 28u + i * 10u);
+    }
+}
+
+static inline void op_fnsave(CPU * __restrict c, uint32_t addr) {
+    _dw8_op_fnsave(g_dw8_mem_base, c, addr);
+}
+
+static inline void op_frstor(CPU * __restrict c, uint32_t addr) {
+    _dw8_op_frstor(g_dw8_mem_base, c, addr);
+}
+
+#ifdef DW8_USE_LOCAL_MEM
+#define op_fnsave(c, addr) _dw8_op_fnsave(_dw8_m, (c), (addr))
+#define op_frstor(c, addr) _dw8_op_frstor(_dw8_m, (c), (addr))
+#endif
+
+/*
  * Indirect / tail-jump dispatcher bridge.
  * pcrecomp lift32_cpu.py emits dispatch_jmp(c, target) for indirect jmps
  * (switch fallbacks, IAT jump thunks, CRT _trandisp jumps). In the flat CPU

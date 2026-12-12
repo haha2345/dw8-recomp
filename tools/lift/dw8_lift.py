@@ -132,6 +132,7 @@ NO_FLAG_FPU_MNEMONICS = frozenset((
     "fcom", "fcomp", "fcompp", "fucom", "fucomp", "fucompp",
     "fnstsw", "fstsw", "fnstcw", "fstcw", "fldcw",
     "fnclex", "fclex", "fninit", "finit", "ffree", "fldenv", "fnstenv",
+    "fnsave", "fsave", "frstor",
 ))
 
 SSE_FLAG_WRITERS = frozenset(("ucomiss", "comiss", "ucomisd", "comisd"))
@@ -142,6 +143,11 @@ CRT_DIRECT_OVERRIDES = {
     0x005B1DD0: "dw8_crt_native_memmove",  # memcpy
     0x005B3A90: "dw8_crt_native_memmove",  # memmove
     0x005B3910: "dw8_crt_native_memset",   # memset
+}
+
+# C wrapper hooks applied at direct call sites without suppressing lifting of the original VA
+DIRECT_CALL_WRAPPERS = {
+    0x009C1380: "dw8_key_config_format_override",  # Key Config row label formatter
 }
 
 TERMINATORS_NO_FALLTHROUGH = frozenset((
@@ -336,6 +342,8 @@ class DW8Lifter(Lifter):
                     return (0, 0)
                 if tgt in CRT_DIRECT_OVERRIDES:
                     return (0, 0)
+                if tgt in DIRECT_CALL_WRAPPERS:
+                    return (ALL_FLAGS, 0)
                 callee_map = getattr(self, "interproc_entry_live_in", None)
                 kill_map = getattr(self, "interproc_must_kill", None)
                 if callee_map is not None and tgt in callee_map:
@@ -461,6 +469,8 @@ class DW8Lifter(Lifter):
         def ext_target_live(tva):
             if tva in CRT_DIRECT_OVERRIDES:
                 return 0
+            if tva in DIRECT_CALL_WRAPPERS:
+                return ALL_FLAGS
             if callee_map is not None and tva in callee_map:
                 return callee_map[tva]
             return ALL_FLAGS
@@ -985,6 +995,14 @@ class DW8Lifter(Lifter):
         return insns, end, labels, jumptables
 
     def emit_function_ir(self, start, end, insns, labels, jumptables, ret_live_out=ALL_FLAGS):
+        if start in CRT_DIRECT_OVERRIDES:
+            return "\n".join([
+                f"void L_{start:08X}(CPU * __restrict c)",
+                "{",
+                f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
+                "}",
+            ])
+
         self.func_start, self.func_end = start, end
         self.jumptables = jumptables
         live_after, _entry_live = self._analyze_flags(insns, labels, ret_live_out=ret_live_out)
@@ -992,7 +1010,7 @@ class DW8Lifter(Lifter):
         out = []
         out.append(f"void L_{start:08X}(CPU * __restrict c)")
         out.append("{")
-        out.append("    uint8_t * __restrict const _dw8_m = g_dw8_mem_base;")
+        out.append("    uint8_t * const _dw8_m = g_dw8_mem_base;")
         out.append("    (void)_dw8_m;")
         for i, ins in enumerate(insns):
             if ins.address in labels:
@@ -1001,7 +1019,7 @@ class DW8Lifter(Lifter):
                 out.append(f"    {line:<60} /* {ins.address:08X}: {ins.mnemonic} {ins.op_str} */")
 
         last = insns[-1].mnemonic.split()[-1] if insns else None
-        if last not in ("ret", "retn", "retf", "jmp", "iret", "iretd", "hlt"):
+        if last not in TERMINATORS_NO_FALLTHROUGH and last != "jmp":
             nxt = insns[-1].address + insns[-1].size if insns else end
             out.append("    /* extent ends mid-function: fall through */")
             out.append(f"    dispatch(c, 0x{nxt:08X}u); return;")
@@ -1052,11 +1070,13 @@ def write_lifted_decls(out_dir, lifted_vas):
         'extern "C" {',
         "#endif",
         "",
-        "/* Direct-callable native CRT overrides (defined in runtime/core/dispatch.c) */",
+        "/* Direct-callable native CRT overrides & call-site wrappers (defined in runtime/core/dispatch.c) */",
         "extern void dw8_crt_native_memmove(CPU *c);",
         "extern void dw8_crt_native_memset(CPU *c);",
-        "",
     ]
+    for wrapper_fn in sorted(set(DIRECT_CALL_WRAPPERS.values())):
+        lines.append(f"extern void {wrapper_fn}(CPU *c);")
+    lines.append("")
     for va in lifted_vas:
         lines.append(f"extern void L_{va:08X}(CPU *c);")
     lines += [
@@ -1122,6 +1142,9 @@ def devirtualize_chunks(chunk_files, lifted_set):
         if va in CRT_DIRECT_OVERRIDES:
             direct_crt += 1
             return f"{CRT_DIRECT_OVERRIDES[va]}(c)"
+        if va in DIRECT_CALL_WRAPPERS:
+            direct_crt += 1
+            return f"{DIRECT_CALL_WRAPPERS[va]}(c)"
         if va in lifted_set:
             direct_lifted += 1
             return f"L_{va:08X}(c)"
@@ -1230,7 +1253,7 @@ def scan_ir_targets_and_refs(lifter, insns, end, labels, jumptables, text_start,
                         addr_refs.add(disp)
 
     last = insns[-1].mnemonic.split()[-1] if insns else None
-    if last not in ("ret", "retn", "retf", "jmp", "iret", "iretd", "hlt"):
+    if last not in TERMINATORS_NO_FALLTHROUGH and last != "jmp":
         nxt = insns[-1].address + insns[-1].size if insns else end
         if text_start <= nxt < text_end:
             direct_targets.add(nxt)
@@ -1329,6 +1352,10 @@ def solve_interproc_eflags(lifter, ir_map, addr_taken_set, iat_slot_vas):
             if tva in CRT_DIRECT_OVERRIDES:
                 has_plain_ext_exit[b_idx] = True
                 return
+            if tva in DIRECT_CALL_WRAPPERS:
+                static_exit[b_idx] |= ALL_FLAGS
+                has_plain_ext_exit[b_idx] = True
+                return
             if tva in ir_map:
                 ext_tail_tgts[b_idx].append(tva)
                 all_tail_callees.add(tva)
@@ -1381,7 +1408,7 @@ def solve_interproc_eflags(lifter, ir_map, addr_taken_set, iat_slot_vas):
                     add_ext_edge(b, nxt)
                 if ops and ops[0].type == X86_OP_IMM:
                     tva = ops[0].imm & 0xFFFFFFFF
-                    if tva != nxt and tva not in CRT_DIRECT_OVERRIDES and tva in ir_map:
+                    if tva != nxt and tva not in CRT_DIRECT_OVERRIDES and tva not in DIRECT_CALL_WRAPPERS and tva in ir_map:
                         dyn_call_tgt[b] = tva
                         callers_of[tva].add(fn_va)
             elif m == "jmp":
@@ -1510,7 +1537,7 @@ def solve_interproc_eflags(lifter, ir_map, addr_taken_set, iat_slot_vas):
 
     # ---- Pass 1B: Least-fixed-point backward entry_live_in & ret_live_out ----
     entry_live_in = {va: 0 for va in ir_map}
-    ret_live_out = {va: (ALL_FLAGS if va in addr_taken_set else 0) for va in ir_map}
+    ret_live_out = {va: (ALL_FLAGS if (va in addr_taken_set or va in DIRECT_CALL_WRAPPERS) else 0) for va in ir_map}
 
     worklist = collections.deque(ir_map.keys())
     in_queue = set(ir_map.keys())
@@ -1776,7 +1803,7 @@ def selftest():
 
     # 18. Alias-free signature + local _dw8_m emission
     assert "void L_00401000(CPU * __restrict c)" in out, out
-    assert "uint8_t * __restrict const _dw8_m = g_dw8_mem_base;" in out, out
+    assert "uint8_t * const _dw8_m = g_dw8_mem_base;" in out, out
 
     # 19. Native 128-bit SIMD SSE vectorization checks
     #     xorps xmm0, xmm0 (0F 57 C0)
@@ -1949,6 +1976,8 @@ def main():
     lifter = DW8Lifter(args.pe, image_base, image_size, read_va)
     lifter.reloc_vas = reloc_vas
     lifter.iat_slot_vas = iat_slot_vas
+    lifter.code_lo = args.text_start
+    lifter.code_hi = args.text_end
 
     # ---- Pass 1: Disassemble all initial + closure functions into IR ----
     chunk_size = max(1, args.chunk_size)
@@ -1964,6 +1993,11 @@ def main():
         batch = targets[chunk_idx * chunk_size : (chunk_idx + 1) * chunk_size]
         chunk_vas = []
         for va in batch:
+            if va in CRT_DIRECT_OVERRIDES:
+                ir_map[va] = ([], va, set(), {})
+                lifted_set.add(va)
+                chunk_vas.append(va)
+                continue
             size = all_bounds[va]
             if not size:
                 continue
@@ -1998,6 +2032,11 @@ def main():
             chunk_vas = []
             for va in batch:
                 if va in lifted_set:
+                    continue
+                if va in CRT_DIRECT_OVERRIDES:
+                    ir_map[va] = ([], va, set(), {})
+                    lifted_set.add(va)
+                    chunk_vas.append(va)
                     continue
                 size = estimate_span(lifter.md, read_va, va, args.text_end)
                 if not size:

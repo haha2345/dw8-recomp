@@ -46,9 +46,19 @@ android/drivers/*.zip
 android/drivers/*.so
 third_party/
 
+# === Android Signing Keystores (Never commit private keys) ===
+android/keystore/*.jks
+android/keystore/*.keystore
+*.jks
+*.keystore
+
 # === IDE / OS ===
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 *.log
+__pycache__/
+*.pyc
+*.pyo
+*.orig

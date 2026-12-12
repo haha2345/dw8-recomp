@@ -20,19 +20,22 @@ int      dw8_faudio_engine_create(uint32_t guest_obj);
 uint32_t dw8_faudio_engine_addref(uint32_t guest_obj);
 uint32_t dw8_faudio_engine_release(uint32_t guest_obj);
 uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32_t processor);
+uint32_t dw8_faudio_engine_register_cb(uint32_t guest_obj, uint32_t cb_va);
+void     dw8_faudio_engine_unregister_cb(uint32_t guest_obj, uint32_t cb_va);
 uint32_t dw8_faudio_engine_get_device_count(uint32_t guest_obj, uint32_t *out_count);
 uint32_t dw8_faudio_engine_get_device_details(uint32_t guest_obj, uint32_t index, uint32_t guest_details_va);
 uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
                                                   uint32_t channels, uint32_t sample_rate,
-                                                  uint32_t flags, uint32_t device_index);
+                                                  uint32_t flags, uint32_t device_index,
+                                                  uint32_t effect_chain_va);
 uint32_t dw8_faudio_engine_create_submix_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
                                                uint32_t channels, uint32_t sample_rate,
                                                uint32_t flags, uint32_t processing_stage,
-                                               uint32_t sends_va);
+                                               uint32_t sends_va, uint32_t effect_chain_va);
 uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
                                                uint32_t fmt_va, uint32_t flags,
                                                float max_freq_ratio, uint32_t cb_va,
-                                               uint32_t sends_va);
+                                               uint32_t sends_va, uint32_t effect_chain_va);
 uint32_t dw8_faudio_engine_start(uint32_t guest_obj);
 void     dw8_faudio_engine_stop(uint32_t guest_obj);
 uint32_t dw8_faudio_engine_commit_changes(uint32_t guest_obj, uint32_t op_set);
@@ -41,6 +44,14 @@ void     dw8_faudio_engine_get_perf_data(uint32_t guest_obj, uint32_t guest_perf
 /* Voice (IXAudio2Voice) */
 void     dw8_faudio_voice_get_details(uint32_t guest_voice, uint32_t det_va);
 uint32_t dw8_faudio_voice_set_output_voices(uint32_t guest_voice, uint32_t sends_va);
+uint32_t dw8_faudio_voice_set_effect_chain(uint32_t guest_voice, uint32_t chain_va);
+uint32_t dw8_faudio_voice_enable_effect(uint32_t guest_voice, uint32_t index, uint32_t op_set);
+uint32_t dw8_faudio_voice_disable_effect(uint32_t guest_voice, uint32_t index, uint32_t op_set);
+void     dw8_faudio_voice_get_effect_state(uint32_t guest_voice, uint32_t index, uint32_t enabled_va);
+uint32_t dw8_faudio_voice_set_effect_params(uint32_t guest_voice, uint32_t index,
+                                            uint32_t params_va, uint32_t cb, uint32_t op_set);
+uint32_t dw8_faudio_voice_get_effect_params(uint32_t guest_voice, uint32_t index,
+                                            uint32_t params_va, uint32_t cb);
 uint32_t dw8_faudio_voice_set_filter_params(uint32_t guest_voice, uint32_t params_va, uint32_t op_set);
 void     dw8_faudio_voice_get_filter_params(uint32_t guest_voice, uint32_t params_va);
 uint32_t dw8_faudio_voice_set_output_filter_params(uint32_t guest_voice, uint32_t dst_voice,
@@ -72,9 +83,24 @@ uint32_t dw8_faudio_source_set_freq_ratio(uint32_t guest_voice, float ratio, uin
 void     dw8_faudio_source_get_freq_ratio(uint32_t guest_voice, float *out_ratio);
 uint32_t dw8_faudio_source_set_sample_rate(uint32_t guest_voice, uint32_t new_rate);
 
-/* Global teardown (stops callback dispatcher thread cleanly) & stats */
+/* Global teardown (stops callback dispatcher thread cleanly), pause/resume & stats */
+void     dw8_faudio_register_pause_cb(void (*cb)(int paused));
+void     dw8_faudio_set_paused(int paused);
 void     dw8_faudio_shutdown(void);
 void     dw8_faudio_print_stats(void);
+
+/* Cutscene PCM streamer (used by DirectShow FFmpeg movie decoder) */
+typedef struct dw8_faudio_stream dw8_faudio_stream_t;
+dw8_faudio_stream_t *dw8_faudio_stream_open(uint32_t channels, uint32_t sample_rate);
+int      dw8_faudio_stream_id(dw8_faudio_stream_t *st);
+int64_t  dw8_faudio_stream_get_played_100ns(int stream_id);
+int      dw8_faudio_stream_write_s16(dw8_faudio_stream_t *st, const int16_t *pcm, uint32_t frames);
+uint32_t dw8_faudio_stream_queued_frames(dw8_faudio_stream_t *st);
+void     dw8_faudio_stream_set_volume_mb(dw8_faudio_stream_t *st, int32_t millibels);
+void     dw8_faudio_stream_set_balance_mb(dw8_faudio_stream_t *st, int32_t balance_mb);
+void     dw8_faudio_stream_set_paused(dw8_faudio_stream_t *st, int paused);
+void     dw8_faudio_stream_flush(dw8_faudio_stream_t *st);
+void     dw8_faudio_stream_close(dw8_faudio_stream_t *st);
 
 #endif /* DW8_ENABLE_FAUDIO */
 

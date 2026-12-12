@@ -24,10 +24,33 @@ DEF_DI_OK(1) DEF_DI_OK(2) DEF_DI_OK(3) DEF_DI_OK(4) DEF_DI_OK(5)
 
 static uint32_t g_vtbl_di8    = 0;
 static uint32_t g_vtbl_didev8 = 0;
+static uint32_t g_vtbl_dieff  = 0;
+
+#define DW8_DI_FREELIST_CAP 64u
+static uint32_t g_di_freelist[DW8_DI_FREELIST_CAP];
+static uint32_t g_di_free_count = 0;
+static int      g_script_has_pad = 0;
+
+static uint32_t alloc_di_com_obj(uint32_t vtbl) {
+    uint32_t obj = (g_di_free_count > 0u) ? g_di_freelist[--g_di_free_count] : dw8_com_alloc(16u);
+    wr32(obj + 0u, vtbl);
+    wr32(obj + 4u, 1u);
+    wr32(obj + 8u, 0u);
+    wr32(obj + 12u, 0u);
+    return obj;
+}
+
+static uint32_t di_addref_va(uint32_t obj) {
+    if (obj < DW8_COM_ARENA_BASE || obj + 8u > DW8_COM_ARENA_END) return 2u;
+    uint32_t rc = rd32(obj + 4u) + 1u;
+    wr32(obj + 4u, rc);
+    return rc;
+}
 
 #ifdef DW8_ENABLE_SDL2
 
-#define DW8_MAX_DI_DEVS 32
+#define DW8_MAX_DI_DEVS    32
+#define DW8_MAX_DI_EFFECTS 16
 
 typedef enum {
     DW8_DI_DEV_UNKNOWN  = 0,
@@ -41,15 +64,32 @@ typedef struct {
     uint32_t          guest_obj;
     dw8_di_dev_kind_t kind;
     int               pad_idx;
-    int32_t           axis_min;
-    int32_t           axis_max;
+    int32_t           axis_min[6];
+    int32_t           axis_max[6];
     uint32_t          seq;
     uint8_t           prev_keys[256];
     uint8_t           prev_btns[32];
     uint32_t          prev_pov;
 } dw8_di_dev_t;
 
-static dw8_di_dev_t g_di_devs[DW8_MAX_DI_DEVS];
+typedef struct {
+    int        used;
+    uint32_t   guest_obj;
+    int        pad_idx;
+    dw8_guid_t guid;
+    uint32_t   duration_us;
+    uint32_t   gain;       /* 0..10000 */
+    int32_t    magnitude;  /* -10000..10000 */
+    int        playing;
+} dw8_di_effect_t;
+
+static dw8_di_dev_t    g_di_devs[DW8_MAX_DI_DEVS];
+static dw8_di_effect_t g_di_effects[DW8_MAX_DI_EFFECTS];
+
+/* GUID_ConstantForce: 13541C20-8E33-11D0-9AD0-00A0C9A06E35 */
+static const dw8_guid_t kGUID_ConstantForce = {
+    0x13541C20u, 0x8E33u, 0x11D0u, {0x9A, 0xD0, 0x00, 0xA0, 0xC9, 0xA0, 0x6E, 0x35}
+};
 
 /* GUID_SysMouse:    6f1d2b60-d5a0-11cf-bfc7-444553540000 */
 static const dw8_guid_t kGUID_SysMouse = {
@@ -81,6 +121,15 @@ static dw8_di_dev_t *find_di_dev(uint32_t guest_obj) {
     for (int i = 0; i < DW8_MAX_DI_DEVS; ++i) {
         if (g_di_devs[i].used && g_di_devs[i].guest_obj == guest_obj) {
             return &g_di_devs[i];
+        }
+    }
+    return NULL;
+}
+
+static dw8_di_effect_t *find_di_effect(uint32_t guest_obj) {
+    for (int i = 0; i < DW8_MAX_DI_EFFECTS; ++i) {
+        if (g_di_effects[i].used && g_di_effects[i].guest_obj == guest_obj) {
+            return &g_di_effects[i];
         }
     }
     return NULL;
@@ -127,11 +176,48 @@ static void fill_device_instance_a(uint32_t dst_va, dw8_di_dev_kind_t kind, int 
 
 static void di_qi(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), ppv = DW8_ARG(c, 2);
-    if (ppv) wr32(ppv, self);
+    if (!ppv) { DW8_RET_STDCALL(c, 3, DW8_E_POINTER); return; }
+    di_addref_va(self);
+    wr32(ppv, self);
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
-static void di_addref(CPU *c)  { DW8_RET_STDCALL(c, 1, 2u); }
-static void di_release(CPU *c) { DW8_RET_STDCALL(c, 1, 1u); }
+static void di_addref(CPU *c) {
+    DW8_RET_STDCALL(c, 1, di_addref_va(DW8_ARG(c, 0)));
+}
+static void di_release(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0);
+    uint32_t rc = 0u;
+    if (self >= DW8_COM_ARENA_BASE && self + 8u <= DW8_COM_ARENA_END) {
+        uint32_t cur = rd32(self + 4u);
+        if (cur > 0u) {
+            rc = cur - 1u;
+            wr32(self + 4u, rc);
+            if (rc == 0u) {
+#ifdef DW8_ENABLE_SDL2
+                for (int i = 0; i < DW8_MAX_DI_DEVS; ++i) {
+                    if (g_di_devs[i].used && g_di_devs[i].guest_obj == self) {
+                        memset(&g_di_devs[i], 0, sizeof(g_di_devs[i]));
+                        break;
+                    }
+                }
+                for (int i = 0; i < DW8_MAX_DI_EFFECTS; ++i) {
+                    if (g_di_effects[i].used && g_di_effects[i].guest_obj == self) {
+                        if (g_di_effects[i].playing) {
+                            dw8_sdl_set_gamepad_rumble(g_di_effects[i].pad_idx, 0u, 0u, 0u);
+                        }
+                        memset(&g_di_effects[i], 0, sizeof(g_di_effects[i]));
+                        break;
+                    }
+                }
+#endif
+                if (g_di_free_count < DW8_DI_FREELIST_CAP) {
+                    g_di_freelist[g_di_free_count++] = self;
+                }
+            }
+        }
+    }
+    DW8_RET_STDCALL(c, 1, rc);
+}
 
 /* IDirectInputDevice8A::GetCapabilities (3): (this, lpDIDevCaps) */
 static void didev_GetCapabilities(CPU *c) {
@@ -155,6 +241,11 @@ static void didev_GetCapabilities(CPU *c) {
                 wr32(caps + 16u, 5u);
                 wr32(caps + 20u, 0u);
             } else {
+                uint32_t ff_flag = 0x00000100u; /* DIDC_FORCEFEEDBACK */
+                const char *fvp = getenv("DW8_FORCE_VIRTUAL_PAD");
+                int virt_pad = (d->pad_idx == 0 && (g_script_has_pad || (fvp && strcmp(fvp, "1") == 0)));
+                uint32_t attached = (dw8_sdl_is_gamepad_connected(d->pad_idx) || virt_pad) ? 0x00000001u : 0x00000000u;
+                wr32(caps + 4u,  attached | ff_flag);
                 wr32(caps + 8u,  0x00010215u);
                 wr32(caps + 12u, 6u);  /* dwAxes */
                 wr32(caps + 16u, 16u); /* dwButtons */
@@ -174,29 +265,65 @@ static void didev_EnumObjects(CPU *c) {
     uint32_t pv_ref = DW8_ARG(c, 2);
     uint32_t flags  = DW8_ARG(c, 3);
     dw8_di_dev_t *d = find_di_dev(self);
-    if (d && d->kind == DW8_DI_DEV_GAMEPAD && cb_va && (flags == 0u || (flags & 0x03u))) {
-        /* Enumerate 6 absolute axes (X, Y, Z, Rx, Ry, Rz) using 316-byte DIDEVICEOBJECTINSTANCEA */
+    if (d && d->kind == DW8_DI_DEV_GAMEPAD && cb_va) {
+        /* Enumerate axes (0..5), POV hat (32), and 16 buttons (48..63) via 316-byte DIDEVICEOBJECTINSTANCEA */
         uint32_t doi_va = dw8_heap_alloc(316u, 1);
         if (doi_va) {
-            static const char *const axis_names[6] = {
-                "X Axis", "Y Axis", "Z Axis", "X Rotation", "Y Rotation", "Z Rotation"
-            };
-            for (uint32_t a = 0; a < 6u; ++a) {
+            int cont = 1;
+            if (flags == 0u || (flags & 0x03u)) {
+                static const char *const axis_names[6] = {
+                    "X Axis", "Y Axis", "Z Axis", "X Rotation", "Y Rotation", "Z Rotation"
+                };
+                for (uint32_t a = 0; a < 6u && cont; ++a) {
+                    memset(DW8_PTR(doi_va), 0, 316u);
+                    wr32(doi_va + 0x00u, 316u);                   /* dwSize */
+                    wr32(doi_va + 0x14u, a * 4u);                 /* dwOfs (0..20) */
+                    wr32(doi_va + 0x18u, 0x00000002u | (a << 8)); /* DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(a) */
+                    wr32(doi_va + 0x1Cu, (a < 2u) ? 0x00000001u : 0u); /* DIDOI_FFACTUATOR on X/Y */
+                    snprintf((char *)DW8_PTR(doi_va + 0x20u), 260u, "%s", axis_names[a]);
+
+                    uint32_t saved_ebx = c->ebx, saved_esi = c->esi, saved_edi = c->edi, saved_ebp = c->ebp;
+                    push32(c, pv_ref);
+                    push32(c, doi_va);
+                    push32(c, 0x0EFFFFFEu);
+                    dispatch(c, cb_va);
+                    cont = (c->eax != 0u);
+                    c->ebx = saved_ebx; c->esi = saved_esi; c->edi = saved_edi; c->ebp = saved_ebp;
+                }
+            }
+            if (cont && (flags == 0u || (flags & 0x10u))) {
                 memset(DW8_PTR(doi_va), 0, 316u);
-                wr32(doi_va + 0x00u, 316u);                 /* dwSize */
-                wr32(doi_va + 0x14u, a * 4u);               /* dwOfs (0..20) */
-                wr32(doi_va + 0x18u, 0x00000002u | (a << 8)); /* DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(a) */
-                wr32(doi_va + 0x1Cu, 0u);                   /* dwFlags */
-                snprintf((char *)DW8_PTR(doi_va + 0x20u), 260u, "%s", axis_names[a]);
+                wr32(doi_va + 0x00u, 316u);
+                wr32(doi_va + 0x14u, 32u);        /* rgdwPOV[0] */
+                wr32(doi_va + 0x18u, 0x00000010u); /* DIDFT_POV | inst 0 */
+                wr32(doi_va + 0x1Cu, 0u);
+                snprintf((char *)DW8_PTR(doi_va + 0x20u), 260u, "Hat Switch");
 
                 uint32_t saved_ebx = c->ebx, saved_esi = c->esi, saved_edi = c->edi, saved_ebp = c->ebp;
                 push32(c, pv_ref);
                 push32(c, doi_va);
                 push32(c, 0x0EFFFFFEu);
                 dispatch(c, cb_va);
-                uint32_t cont = c->eax;
+                cont = (c->eax != 0u);
                 c->ebx = saved_ebx; c->esi = saved_esi; c->edi = saved_edi; c->ebp = saved_ebp;
-                if (!cont) break;
+            }
+            if (cont && (flags == 0u || (flags & 0x0Cu))) {
+                for (uint32_t b = 0; b < 16u && cont; ++b) {
+                    memset(DW8_PTR(doi_va), 0, 316u);
+                    wr32(doi_va + 0x00u, 316u);
+                    wr32(doi_va + 0x14u, 48u + b);               /* rgbButtons[b] */
+                    wr32(doi_va + 0x18u, 0x00000008u | (b << 8)); /* DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(b) */
+                    wr32(doi_va + 0x1Cu, 0u);
+                    snprintf((char *)DW8_PTR(doi_va + 0x20u), 260u, "Button %u", b + 1u);
+
+                    uint32_t saved_ebx = c->ebx, saved_esi = c->esi, saved_edi = c->edi, saved_ebp = c->ebp;
+                    push32(c, pv_ref);
+                    push32(c, doi_va);
+                    push32(c, 0x0EFFFFFEu);
+                    dispatch(c, cb_va);
+                    cont = (c->eax != 0u);
+                    c->ebx = saved_ebx; c->esi = saved_esi; c->edi = saved_edi; c->ebp = saved_ebp;
+                }
             }
             dw8_heap_free(doi_va);
         }
@@ -204,6 +331,31 @@ static void didev_EnumObjects(CPU *c) {
 #endif
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
+
+#ifdef DW8_ENABLE_SDL2
+/* Resolve DIPROPHEADER dwHow (0=DEVICE, 1=BYOFFSET, 2=BYID) -> axis 0..5, -2 for all, -1 if invalid */
+static int resolve_di_axis_idx(uint32_t dw_how, uint32_t dw_obj) {
+    if (dw_how == 0u) {
+        return -2; /* DIPH_DEVICE */
+    }
+    if (dw_how == 1u) {
+        /* DIPH_BYOFFSET: lX=0, lY=4, lZ=8, lRx=12, lRy=16, lRz=20 */
+        if (dw_obj <= 20u && (dw_obj & 3u) == 0u) {
+            return (int)(dw_obj / 4u);
+        }
+        return -1;
+    }
+    if (dw_how == 2u) {
+        /* DIPH_BYID: instance index in bits 8..15, axis type bits 0..1 */
+        uint32_t inst = (dw_obj >> 8) & 0xFFu;
+        if (inst < 6u && ((dw_obj & 0x03u) != 0u || (dw_obj & 0xFFu) == 0u)) {
+            return (int)inst;
+        }
+        return -1;
+    }
+    return -1;
+}
+#endif
 
 /* IDirectInputDevice8A::GetProperty (5): (this, rguidProp, pdiph) */
 static void didev_GetProperty(CPU *c) {
@@ -215,8 +367,14 @@ static void didev_GetProperty(CPU *c) {
     if (d && pdiph && prop == 4u) { /* DIPROP_RANGE */
         uint32_t sz = rd32(pdiph + 0u);
         if (sz >= 24u) {
-            wr32(pdiph + 16u, (uint32_t)d->axis_min);
-            wr32(pdiph + 20u, (uint32_t)d->axis_max);
+            uint32_t dw_obj = rd32(pdiph + 8u);
+            uint32_t dw_how = rd32(pdiph + 12u);
+            int ax = resolve_di_axis_idx(dw_how, dw_obj);
+            if (ax == -2) ax = 0;
+            if (ax >= 0 && ax < 6) {
+                wr32(pdiph + 16u, (uint32_t)d->axis_min[ax]);
+                wr32(pdiph + 20u, (uint32_t)d->axis_max[ax]);
+            }
         }
     }
 #endif
@@ -233,11 +391,21 @@ static void didev_SetProperty(CPU *c) {
     if (d && pdiph && prop == 4u) { /* DIPROP_RANGE */
         uint32_t sz = rd32(pdiph + 0u);
         if (sz >= 24u) {
+            uint32_t dw_obj = rd32(pdiph + 8u);
+            uint32_t dw_how = rd32(pdiph + 12u);
             int32_t lmin = (int32_t)rd32(pdiph + 16u);
             int32_t lmax = (int32_t)rd32(pdiph + 20u);
             if (lmin < lmax) {
-                d->axis_min = lmin;
-                d->axis_max = lmax;
+                int ax = resolve_di_axis_idx(dw_how, dw_obj);
+                if (ax == -2) {
+                    for (int a = 0; a < 6; ++a) {
+                        d->axis_min[a] = lmin;
+                        d->axis_max[a] = lmax;
+                    }
+                } else if (ax >= 0 && ax < 6) {
+                    d->axis_min[ax] = lmin;
+                    d->axis_max[ax] = lmax;
+                }
             }
         }
     }
@@ -279,6 +447,19 @@ static void didev_GetDeviceState(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 
+#ifdef DW8_ENABLE_SDL2
+static void write_didod_entry(uint32_t rgdod, uint32_t idx, uint32_t cb_obj,
+                              uint32_t ofs, uint32_t data, uint32_t ts, uint32_t seq) {
+    if (!rgdod) return;
+    uint32_t dst = rgdod + idx * cb_obj;
+    wr32(dst + 0u,  ofs);
+    wr32(dst + 4u,  data);
+    wr32(dst + 8u,  ts);
+    wr32(dst + 12u, seq);
+    if (cb_obj >= 20u) wr32(dst + 16u, 0u);
+}
+#endif
+
 /* IDirectInputDevice8A::GetDeviceData (10): (this, cbObjData, rgdod, pdwInOut, dwFlags) */
 static void didev_GetDeviceData(CPU *c) {
     uint32_t self    = DW8_ARG(c, 0);
@@ -297,53 +478,77 @@ static void didev_GetDeviceData(CPU *c) {
 
     if (d && cb_obj >= 16u && max_out > 0u) {
         if (d->kind == DW8_DI_DEV_KEYBOARD) {
-            uint8_t cur[256];
-            dw8_sdl_get_keyboard_state(cur);
-            for (uint32_t k = 1u; k < 256u && written < max_out; ++k) {
-                uint8_t cval = cur[k] ? 0x80u : 0x00u;
-                if (cval != d->prev_keys[k]) {
-                    if (rgdod) {
-                        uint32_t dst = rgdod + written * cb_obj;
-                        wr32(dst + 0u,  k);
-                        wr32(dst + 4u,  (uint32_t)cval);
-                        wr32(dst + 8u,  ts);
-                        wr32(dst + 12u, ++d->seq);
-                        if (cb_obj >= 20u) wr32(dst + 16u, 0u);
+            if (!rgdod && max_out == 0xFFFFFFFFu && !is_peek) {
+                dw8_sdl_pop_key_events(NULL, 0xFFFFFFFFu, 0);
+                memset(d->prev_keys, 0, sizeof(d->prev_keys));
+            } else {
+                dw8_input_edge_ev_t evs[64];
+                while (written < max_out) {
+                    uint32_t chunk = max_out - written;
+                    if (chunk > 64u) chunk = 64u;
+                    uint32_t got = dw8_sdl_pop_key_events(evs, chunk, is_peek);
+                    if (got == 0u) break;
+                    for (uint32_t i = 0; i < got; ++i) {
+                        uint32_t ev_ts = evs[i].timestamp_ms ? evs[i].timestamp_ms : ts;
+                        write_didod_entry(rgdod, written, cb_obj, evs[i].ofs, evs[i].data, ev_ts, ++d->seq);
+                        if (!is_peek && evs[i].ofs < 256u) {
+                            d->prev_keys[evs[i].ofs] = (uint8_t)evs[i].data;
+                        }
+                        written++;
                     }
-                    if (!is_peek) d->prev_keys[k] = cval;
-                    written++;
+                    if (is_peek) break;
                 }
             }
         } else if (d->kind == DW8_DI_DEV_GAMEPAD) {
-            uint8_t st[80];
-            dw8_sdl_get_gamepad_state(d->pad_idx, d->axis_min, d->axis_max, st, sizeof(st));
-            uint32_t cur_pov = 0xFFFFFFFFu;
-            memcpy(&cur_pov, st + 32u, 4u);
-            if (cur_pov != d->prev_pov && written < max_out) {
-                if (rgdod) {
-                    uint32_t dst = rgdod + written * cb_obj;
-                    wr32(dst + 0u,  0x20u); /* DIJOFS_POV(0) */
-                    wr32(dst + 4u,  cur_pov);
-                    wr32(dst + 8u,  ts);
-                    wr32(dst + 12u, ++d->seq);
-                    if (cb_obj >= 20u) wr32(dst + 16u, 0u);
-                }
-                if (!is_peek) d->prev_pov = cur_pov;
-                written++;
-            }
-            for (uint32_t b = 0u; b < 32u && written < max_out; ++b) {
-                uint8_t bval = st[48u + b] ? 0x80u : 0x00u;
-                if (bval != d->prev_btns[b]) {
-                    if (rgdod) {
-                        uint32_t dst = rgdod + written * cb_obj;
-                        wr32(dst + 0u,  0x30u + b); /* DIJOFS_BUTTON(b) */
-                        wr32(dst + 4u,  (uint32_t)bval);
-                        wr32(dst + 8u,  ts);
-                        wr32(dst + 12u, ++d->seq);
-                        if (cb_obj >= 20u) wr32(dst + 16u, 0u);
+            if (!rgdod && max_out == 0xFFFFFFFFu && !is_peek) {
+                dw8_sdl_pop_pad_events(d->pad_idx, NULL, 0xFFFFFFFFu, 0);
+                memset(d->prev_btns, 0, sizeof(d->prev_btns));
+                d->prev_pov = 0xFFFFFFFFu;
+            } else {
+                uint32_t seen_btn_mask = 0u;
+                int seen_pov = 0;
+                dw8_input_edge_ev_t evs[64];
+                while (written < max_out) {
+                    uint32_t chunk = max_out - written;
+                    if (chunk > 64u) chunk = 64u;
+                    uint32_t got = dw8_sdl_pop_pad_events(d->pad_idx, evs, chunk, is_peek);
+                    if (got == 0u) break;
+                    for (uint32_t i = 0; i < got; ++i) {
+                        uint32_t ev_ts = evs[i].timestamp_ms ? evs[i].timestamp_ms : ts;
+                        write_didod_entry(rgdod, written, cb_obj, evs[i].ofs, evs[i].data, ev_ts, ++d->seq);
+                        if (evs[i].ofs == 0x20u) {
+                            seen_pov = 1;
+                            if (!is_peek) d->prev_pov = evs[i].data;
+                        } else if (evs[i].ofs >= 0x30u && evs[i].ofs < 0x50u) {
+                            uint32_t b = evs[i].ofs - 0x30u;
+                            seen_btn_mask |= (1u << b);
+                            if (!is_peek) d->prev_btns[b] = (uint8_t)evs[i].data;
+                        }
+                        written++;
                     }
-                    if (!is_peek) d->prev_btns[b] = bval;
-                    written++;
+                    if (is_peek) break;
+                }
+
+                /* Physical gamepad polling-diff fallback */
+                if (written < max_out) {
+                    uint8_t st[80];
+                    dw8_sdl_get_gamepad_state(d->pad_idx, d->axis_min, d->axis_max, st, sizeof(st));
+                    uint32_t cur_pov = 0xFFFFFFFFu;
+                    memcpy(&cur_pov, st + 32u, 4u);
+                    if (!seen_pov && cur_pov != d->prev_pov && written < max_out) {
+                        write_didod_entry(rgdod, written, cb_obj, 0x20u, cur_pov, ts, ++d->seq);
+                        if (!is_peek) d->prev_pov = cur_pov;
+                        written++;
+                    }
+                    for (uint32_t b = 0u; b < 32u && written < max_out; ++b) {
+                        if (seen_btn_mask & (1u << b)) continue;
+                        uint8_t bval = st[48u + b] ? 0x80u : 0x00u;
+                        if (bval != d->prev_btns[b]) {
+                            write_didod_entry(rgdod, written, cb_obj, 0x30u + b, (uint32_t)bval, ts, ++d->seq);
+                            if (!is_peek) d->prev_btns[b] = bval;
+                            written++;
+                        }
+                    }
                 }
             }
         }
@@ -376,11 +581,217 @@ static void didev_Poll(CPU *c) {
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
 
+/* ---- IDirectInputEffect bridge -> SDL_GameControllerRumble & Android Vibrator ---- */
+#ifdef DW8_ENABLE_SDL2
+static void eff_parse_params(dw8_di_effect_t *eff, uint32_t lpeff, uint32_t dw_flags) {
+    if (!eff || !lpeff) return;
+    uint32_t sz = rd32(lpeff + 0u);
+    if (sz < 36u) return;
+
+    int all = (dw_flags == 0u || (dw_flags & 0x000003FFu) == 0u);
+    if (all || (dw_flags & 0x00000001u)) { /* DIEP_DURATION */
+        eff->duration_us = rd32(lpeff + 8u);
+    }
+    if (all || (dw_flags & 0x00000004u)) { /* DIEP_GAIN */
+        uint32_t g = rd32(lpeff + 20u);
+        eff->gain = (g > 10000u) ? 10000u : g;
+    }
+    if ((all || (dw_flags & 0x00000100u)) && sz >= 56u) { /* DIEP_TYPESPECIFICPARAMS */
+        uint32_t cb_ts  = rd32(lpeff + 48u);
+        uint32_t lpv_ts = rd32(lpeff + 52u);
+        if (lpv_ts && cb_ts >= 4u) {
+            eff->magnitude = (int32_t)rd32(lpv_ts);
+        }
+    }
+}
+
+static void eff_trigger_rumble(const dw8_di_effect_t *eff) {
+    if (!eff) return;
+    int32_t abs_mag = (eff->magnitude < 0) ? -eff->magnitude : eff->magnitude;
+    if (abs_mag > 10000) abs_mag = 10000;
+    uint32_t g = eff->gain;
+    if (g > 10000u) g = 10000u;
+
+    uint32_t scaled = (uint32_t)(((uint64_t)(uint32_t)abs_mag * (uint64_t)g * 65535ull) / 100000000ull);
+    if (scaled > 65535u) scaled = 65535u;
+
+    uint32_t dur_ms;
+    if (eff->duration_us == 0xFFFFFFFFu || eff->duration_us == 0u) {
+        dur_ms = 2500u;
+    } else {
+        dur_ms = eff->duration_us / 1000u;
+        if (dur_ms == 0u) dur_ms = 16u;
+        if (dur_ms > 10000u) dur_ms = 10000u;
+    }
+
+    uint16_t low_freq  = (uint16_t)scaled;
+    uint16_t high_freq = (uint16_t)((scaled * 3u) / 4u);
+    dw8_sdl_set_gamepad_rumble(eff->pad_idx, low_freq, high_freq, dur_ms);
+}
+
+static void dieff_GetEffectGuid(CPU *c) {
+    uint32_t self  = DW8_ARG(c, 0);
+    uint32_t pguid = DW8_ARG(c, 1);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff && pguid) {
+        write_guid(pguid, &eff->guid);
+    }
+    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+}
+
+static void dieff_GetParameters(CPU *c) {
+    uint32_t self  = DW8_ARG(c, 0);
+    uint32_t lpeff = DW8_ARG(c, 1);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff && lpeff && rd32(lpeff + 0u) >= 36u) {
+        wr32(lpeff + 8u,  eff->duration_us);
+        wr32(lpeff + 20u, eff->gain);
+    }
+    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+}
+
+static void dieff_SetParameters(CPU *c) {
+    uint32_t self     = DW8_ARG(c, 0);
+    uint32_t lpeff    = DW8_ARG(c, 1);
+    uint32_t dw_flags = DW8_ARG(c, 2);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff) {
+        eff_parse_params(eff, lpeff, dw_flags);
+        if (dw_flags & 0x20000000u) { /* DIEP_START */
+            eff->playing = 1;
+        }
+        if (eff->playing) {
+            eff_trigger_rumble(eff);
+        }
+    }
+    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+}
+
+static void dieff_Start(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff) {
+        eff->playing = 1;
+        eff_trigger_rumble(eff);
+    }
+    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+}
+
+static void dieff_Stop(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff) {
+        eff->playing = 0;
+        dw8_sdl_set_gamepad_rumble(eff->pad_idx, 0u, 0u, 0u);
+    }
+    DW8_RET_STDCALL(c, 1, DW8_S_OK);
+}
+
+static void dieff_GetEffectStatus(CPU *c) {
+    uint32_t pdw = DW8_ARG(c, 1);
+    uint32_t st  = 0u;
+    uint32_t self = DW8_ARG(c, 0);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff && eff->playing) st = 1u; /* DIEGES_PLAYING */
+    if (pdw) wr32(pdw, st);
+    DW8_RET_STDCALL(c, 2, DW8_S_OK);
+}
+
+static void dieff_Unload(CPU *c) {
+    uint32_t self = DW8_ARG(c, 0);
+    dw8_di_effect_t *eff = find_di_effect(self);
+    if (eff && eff->playing) {
+        eff->playing = 0;
+        dw8_sdl_set_gamepad_rumble(eff->pad_idx, 0u, 0u, 0u);
+    }
+    DW8_RET_STDCALL(c, 1, DW8_S_OK);
+}
+
+static uint32_t get_dieff_vtbl(void) {
+    if (g_vtbl_dieff) return g_vtbl_dieff;
+    static const dw8_shim_fn fns[13] = {
+        di_qi,                 /* 0  QueryInterface(3) */
+        di_addref,             /* 1  AddRef(1) */
+        di_release,            /* 2  Release(1) */
+        di_ok_4,               /* 3  Initialize(4) */
+        dieff_GetEffectGuid,   /* 4  GetEffectGuid(2) */
+        dieff_GetParameters,   /* 5  GetParameters(3) */
+        dieff_SetParameters,   /* 6  SetParameters(3) */
+        dieff_Start,           /* 7  Start(3) */
+        dieff_Stop,            /* 8  Stop(1) */
+        dieff_GetEffectStatus, /* 9  GetEffectStatus(2) */
+        di_ok_1,               /* 10 Download(1) */
+        dieff_Unload,          /* 11 Unload(1) */
+        di_ok_2,               /* 12 Escape(2) */
+    };
+    g_vtbl_dieff = dw8_com_build_vtable("IDirectInputEffect", NULL, fns, 13);
+    return g_vtbl_dieff;
+}
+#endif
+
 /* IDirectInputDevice8A::CreateEffect (18): (this, rguid, lpeff, ppdeff, punkOuter) */
 static void didev_CreateEffect(CPU *c) {
     uint32_t ppdeff = DW8_ARG(c, 3);
+#ifdef DW8_ENABLE_SDL2
+    uint32_t self  = DW8_ARG(c, 0);
+    uint32_t rguid = DW8_ARG(c, 1);
+    uint32_t lpeff = DW8_ARG(c, 2);
+    dw8_di_dev_t *d = find_di_dev(self);
+    if (d && d->kind == DW8_DI_DEV_GAMEPAD && ppdeff) {
+        for (int i = 0; i < DW8_MAX_DI_EFFECTS; ++i) {
+            if (!g_di_effects[i].used) {
+                uint32_t obj = alloc_di_com_obj(get_dieff_vtbl());
+                memset(&g_di_effects[i], 0, sizeof(g_di_effects[i]));
+                g_di_effects[i].used        = 1;
+                g_di_effects[i].guest_obj   = obj;
+                g_di_effects[i].pad_idx     = d->pad_idx;
+                g_di_effects[i].guid        = kGUID_ConstantForce;
+                if (rguid) dw8_read_guid(rguid, &g_di_effects[i].guid);
+                g_di_effects[i].duration_us = 200000u;
+                g_di_effects[i].gain        = 10000u;
+                g_di_effects[i].magnitude   = 5000;
+                eff_parse_params(&g_di_effects[i], lpeff, 0u);
+                wr32(ppdeff, obj);
+                DW8_RET_STDCALL(c, 5, DW8_S_OK);
+                return;
+            }
+        }
+    }
+#endif
     if (ppdeff) wr32(ppdeff, 0u);
     DW8_RET_STDCALL(c, 5, 0x80004001u); /* E_NOTIMPL / DIERR_UNSUPPORTED */
+}
+
+/* IDirectInputDevice8A::EnumEffects (19): (this, lpCallback, pvRef, dwEffType) */
+static void didev_EnumEffects(CPU *c) {
+#ifdef DW8_ENABLE_SDL2
+    uint32_t self   = DW8_ARG(c, 0);
+    uint32_t cb_va  = DW8_ARG(c, 1);
+    uint32_t pv_ref = DW8_ARG(c, 2);
+    uint32_t eff_tp = DW8_ARG(c, 3);
+    dw8_di_dev_t *d = find_di_dev(self);
+    if (d && d->kind == DW8_DI_DEV_GAMEPAD && cb_va && (eff_tp == 0u || (eff_tp & 0xFFu) == 1u)) {
+        uint32_t dei_va = dw8_heap_alloc(292u, 1);
+        if (dei_va) {
+            memset(DW8_PTR(dei_va), 0, 292u);
+            wr32(dei_va + 0u, 292u);                 /* dwSize */
+            write_guid(dei_va + 4u, &kGUID_ConstantForce);
+            wr32(dei_va + 20u, 1u);                  /* DIEFT_CONSTANTFORCE */
+            wr32(dei_va + 24u, 0x000003FFu);         /* dwStaticParams */
+            wr32(dei_va + 28u, 0x000003FFu);         /* dwDynamicParams */
+            snprintf((char *)DW8_PTR(dei_va + 32u), 260u, "Constant Force");
+
+            uint32_t saved_ebx = c->ebx, saved_esi = c->esi, saved_edi = c->edi, saved_ebp = c->ebp;
+            push32(c, pv_ref);
+            push32(c, dei_va);
+            push32(c, 0x0EFFFFFEu);
+            dispatch(c, cb_va);
+            c->ebx = saved_ebx; c->esi = saved_esi; c->edi = saved_edi; c->ebp = saved_ebp;
+            dw8_heap_free(dei_va);
+        }
+    }
+#endif
+    DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
 static uint32_t get_didev8_vtbl(void) {
@@ -403,7 +814,7 @@ static uint32_t get_didev8_vtbl(void) {
         di_ok_3,               /* 16 RunControlPanel(3) */
         di_ok_4,               /* 17 Initialize(4) */
         didev_CreateEffect,    /* 18 CreateEffect(5) */
-        di_ok_4,               /* 19 EnumEffects(4) */
+        didev_EnumEffects,     /* 19 EnumEffects(4) */
         di_ok_3,               /* 20 GetEffectInfo(3) */
         di_ok_2,               /* 21 GetForceFeedbackState(2) */
         di_ok_2,               /* 22 SendForceFeedbackCommand(2) */
@@ -424,8 +835,7 @@ static uint32_t get_didev8_vtbl(void) {
 /* IDirectInput8A::CreateDevice (3): (this, rguid, lplpDirectInputDevice, pUnkOuter) */
 static void di8_CreateDevice(CPU *c) {
     uint32_t ppdev = DW8_ARG(c, 2);
-    uint32_t dev = dw8_com_alloc(16u);
-    wr32(dev, get_didev8_vtbl());
+    uint32_t dev = alloc_di_com_obj(get_didev8_vtbl());
     if (ppdev) wr32(ppdev, dev);
 
 #ifdef DW8_ENABLE_SDL2
@@ -459,8 +869,10 @@ static void di8_CreateDevice(CPU *c) {
             g_di_devs[i].guest_obj = dev;
             g_di_devs[i].kind      = kind;
             g_di_devs[i].pad_idx   = pad_idx;
-            g_di_devs[i].axis_min  = -255;
-            g_di_devs[i].axis_max  = 255;
+            for (int a = 0; a < 6; ++a) {
+                g_di_devs[i].axis_min[a] = -255;
+                g_di_devs[i].axis_max[a] =  255;
+            }
             g_di_devs[i].prev_pov  = 0xFFFFFFFFu;
             break;
         }
@@ -519,10 +931,17 @@ static void di8_EnumDevices(CPU *c) {
                 fill_device_instance_a(ddi_va, DW8_DI_DEV_MOUSE, 0);
                 cont = invoke_enum_cb(c, cb_va, ddi_va, pv_ref);
             }
-            /* Gamepads (always expose at least slot 0 for hotplug & automated testing) */
+            /* Gamepads: expose only when physical pad present, injected/scripted pad active, or DW8_FORCE_VIRTUAL_PAD=1 */
             if (cont && (dev_type == 0u || dev_type == 4u || primary == 0x14u || primary == 0x15u)) {
                 int npads = dw8_sdl_get_gamepad_count();
-                if (npads < 1) npads = 1;
+                if (npads < 1) {
+                    const char *force_vp = getenv("DW8_FORCE_VIRTUAL_PAD");
+                    if ((force_vp && strcmp(force_vp, "1") == 0) ||
+                        g_script_has_pad ||
+                        dw8_input_has_injected_gamepad()) {
+                        npads = 1;
+                    }
+                }
                 if (npads > 2) npads = 2;
                 for (int p = 0; p < npads && cont; ++p) {
                     fill_device_instance_a(ddi_va, DW8_DI_DEV_GAMEPAD, p);
@@ -555,8 +974,7 @@ static uint32_t get_di8_vtbl(void) {
 
 static void shim_DirectInput8Create(CPU *c) {
     uint32_t ppv = DW8_ARG(c, 3);
-    uint32_t obj = dw8_com_alloc(16u);
-    wr32(obj, get_di8_vtbl());
+    uint32_t obj = alloc_di_com_obj(get_di8_vtbl());
     if (ppv) wr32(ppv, obj);
     fprintf(stderr, "[dinput8] DirectInput8Create() -> IDirectInput8A 0x%08X\n", obj);
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -569,7 +987,7 @@ void dw8_register_dinput8_shims(void) {
 /* ============================================================================
  * Automated frame-driven input script (--input-script "frame:key:dur,...")
  * ============================================================================ */
-#define DW8_MAX_SCRIPT_EVENTS 256
+#define DW8_MAX_SCRIPT_EVENTS 1024
 
 typedef enum {
     DW8_INP_KEY = 0,
@@ -620,6 +1038,12 @@ static int parse_key_name(const char *raw, dw8_inp_kind_t *out_kind, int32_t *ou
     if (strcasecmp(s, "LX_RIGHT") == 0) { *out_kind = DW8_INP_AXIS; *out_code = 0; *out_val =  32000; return 1; }
     if (strcasecmp(s, "LY_UP") == 0)    { *out_kind = DW8_INP_AXIS; *out_code = 1; *out_val = -32000; return 1; }
     if (strcasecmp(s, "LY_DOWN") == 0)  { *out_kind = DW8_INP_AXIS; *out_code = 1; *out_val =  32000; return 1; }
+    if (strcasecmp(s, "RX_LEFT") == 0)  { *out_kind = DW8_INP_AXIS; *out_code = 2; *out_val = -32000; return 1; }
+    if (strcasecmp(s, "RX_RIGHT") == 0) { *out_kind = DW8_INP_AXIS; *out_code = 2; *out_val =  32000; return 1; }
+    if (strcasecmp(s, "RY_UP") == 0)    { *out_kind = DW8_INP_AXIS; *out_code = 3; *out_val = -32000; return 1; }
+    if (strcasecmp(s, "RY_DOWN") == 0)  { *out_kind = DW8_INP_AXIS; *out_code = 3; *out_val =  32000; return 1; }
+    if (strcasecmp(s, "LT") == 0)       { *out_kind = DW8_INP_AXIS; *out_code = 4; *out_val =  32000; return 1; }
+    if (strcasecmp(s, "RT") == 0)       { *out_kind = DW8_INP_AXIS; *out_code = 5; *out_val =  32000; return 1; }
 
     /* Raw hex DIK scancode */
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
@@ -703,7 +1127,13 @@ int dw8_input_script_parse(const char *spec) {
             ev->val         = val;
             ev->active      = 0;
             snprintf(ev->label, sizeof(ev->label), "%s", kname);
+            if (kind == DW8_INP_BTN || kind == DW8_INP_POV || kind == DW8_INP_AXIS) {
+                g_script_has_pad = 1;
+            }
             added++;
+        } else {
+            fprintf(stderr, "[input-script] WARNING: exceeded DW8_MAX_SCRIPT_EVENTS (%u), ignoring \"%s\"\n",
+                    (unsigned)DW8_MAX_SCRIPT_EVENTS, kname);
         }
     }
     fprintf(stderr, "[input-script] Scheduled %d input events (total=%u)\n", added, g_script_ev_count);
@@ -744,5 +1174,22 @@ void dw8_input_script_tick(uint32_t frame) {
     }
 #else
     (void)frame;
+#endif
+}
+
+void dw8_dinput8_shutdown(void) {
+    g_vtbl_di8        = 0u;
+    g_vtbl_didev8     = 0u;
+    g_vtbl_dieff      = 0u;
+    g_di_free_count   = 0u;
+    memset(g_di_freelist, 0, sizeof(g_di_freelist));
+    g_script_ev_count = 0u;
+    g_script_has_pad  = 0;
+    memset(g_script_evs, 0, sizeof(g_script_evs));
+#ifdef DW8_ENABLE_SDL2
+    memset(g_di_devs, 0, sizeof(g_di_devs));
+    memset(g_di_effects, 0, sizeof(g_di_effects));
+    dw8_input_clear_injected();
+    dw8_sdl_clear_edge_events();
 #endif
 }

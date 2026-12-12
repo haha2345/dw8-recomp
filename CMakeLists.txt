@@ -26,6 +26,7 @@ set(DW8_RUNTIME_C_SOURCES
     runtime/vcomp/vcomp_shim.c
     runtime/d3d9_bridge/d3d9_ctab.c
     runtime/d3d9_bridge/d3d9_shim.c
+    runtime/d3d9_bridge/rp6_glyphs.c
     runtime/audio/xaudio2_shim.c
     runtime/video/dshow_shim.c
     runtime/input/dinput8_shim.c
@@ -79,6 +80,7 @@ if(DW8_BUILD_HOST_PC)
 
         set(DW8_DXVK_X64_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/dxvk_native_x64")
         set(DW8_FAUDIO_X64_LIB "${CMAKE_CURRENT_SOURCE_DIR}/build/faudio_x64/libFAudio.a")
+        set(DW8_FFMPEG_X64_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg_x64")
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
             pkg_check_modules(SDL2 QUIET sdl2)
@@ -87,6 +89,21 @@ if(DW8_BUILD_HOST_PC)
         if(DW8_ENABLE_FULL_BACKEND AND SDL2_FOUND AND
            EXISTS "${DW8_DXVK_X64_DIR}/lib/libdxvk_d3d9.so" AND
            EXISTS "${DW8_FAUDIO_X64_LIB}")
+            set(_DW8_HOST_FFMPEG_LIBS "")
+            set(_DW8_HOST_FFMPEG_DEFS "")
+            set(_DW8_HOST_FFMPEG_INCS "")
+            if(EXISTS "${DW8_FFMPEG_X64_DIR}/lib/libavcodec.a" AND
+               EXISTS "${DW8_FFMPEG_X64_DIR}/include/libavcodec/avcodec.h")
+                set(_DW8_HOST_FFMPEG_DEFS "DW8_ENABLE_FFMPEG=1")
+                set(_DW8_HOST_FFMPEG_INCS "${DW8_FFMPEG_X64_DIR}/include")
+                set(_DW8_HOST_FFMPEG_LIBS
+                    "${DW8_FFMPEG_X64_DIR}/lib/libavformat.a"
+                    "${DW8_FFMPEG_X64_DIR}/lib/libavcodec.a"
+                    "${DW8_FFMPEG_X64_DIR}/lib/libswresample.a"
+                    "${DW8_FFMPEG_X64_DIR}/lib/libswscale.a"
+                    "${DW8_FFMPEG_X64_DIR}/lib/libavutil.a"
+                )
+            endif()
             add_executable(dw8_host_full
                 host_pc/main.c
                 ${DW8_RUNTIME_C_SOURCES}
@@ -99,6 +116,7 @@ if(DW8_BUILD_HOST_PC)
                 DW8_ENABLE_DXVK_NATIVE=1
                 DW8_ENABLE_FAUDIO=1
                 DW8_ENABLE_SDL2=1
+                ${_DW8_HOST_FFMPEG_DEFS}
             )
             target_include_directories(dw8_host_full PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
@@ -110,6 +128,7 @@ if(DW8_BUILD_HOST_PC)
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/audio"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/input"
                 "${DW8_DXVK_X64_DIR}/include/dxvk"
+                ${_DW8_HOST_FFMPEG_INCS}
                 ${SDL2_INCLUDE_DIRS}
             )
             target_compile_options(dw8_host_full PRIVATE -O3 -g -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter)
@@ -118,6 +137,7 @@ if(DW8_BUILD_HOST_PC)
                 "${DW8_LIFTED_ARCHIVE}"
                 "${DW8_FAUDIO_X64_LIB}"
                 "${DW8_DXVK_X64_DIR}/lib/libdxvk_d3d9.so"
+                ${_DW8_HOST_FFMPEG_LIBS}
                 ${SDL2_LIBRARIES}
                 Threads::Threads
                 m

@@ -5,6 +5,7 @@
  */
 #include "dispatch.h"
 #include "mem.h"
+#include "../d3d9_bridge/rp6_glyphs.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -81,6 +82,96 @@ void dw8_crt_native_memset(CPU *c) {
     c->esp += 4u;
 }
 
+static dw8_lifted_fn g_orig_key_config_fmt = NULL;
+
+static dw8_lifted_fn lookup_lifted_fn(uint32_t va) {
+    if (!g_fn_table || !va) return NULL;
+    uint32_t idx = hash_va(va);
+    while (g_fn_table[idx].va != 0u) {
+        if (g_fn_table[idx].va == va) return g_fn_table[idx].fn;
+        idx = (idx + 1u) & g_fn_mask;
+    }
+    return NULL;
+}
+
+/* Override for Launch.exe Key Config row label formatter (0x009C1380, __cdecl) */
+void dw8_key_config_format_override(CPU *c) {
+    int layout = dw8_rp6_get_glyph_layout();
+    uint32_t entry_va = DW8_ARG(c, 0);
+    uint32_t out_ptr  = DW8_ARG(c, 1);
+
+    if (layout != DW8_GLYPH_LAYOUT_ORIG && entry_va && out_ptr && g_dw8_mem_base) {
+        uint32_t dev = rd32(entry_va + 0u);
+        if (dev < 8u) {
+            uint8_t  is_axis = rd8(entry_va + 4u);
+            uint8_t  is_pov  = rd8(entry_va + 5u);
+            uint32_t dir     = rd32(entry_va + 8u);
+            uint32_t id      = rd32(entry_va + 12u);
+
+            const char *lbl = NULL;
+            char fallback[32];
+            int xbox = (layout == DW8_GLYPH_LAYOUT_XBOX);
+
+            if (is_pov) {
+                switch (id) {
+                    case 0u: lbl = "D-Pad Up"; break;
+                    case 1u: lbl = "D-Pad Right"; break;
+                    case 2u: lbl = "D-Pad Down"; break;
+                    case 3u: lbl = "D-Pad Left"; break;
+                    default: lbl = "D-Pad"; break;
+                }
+            } else if (is_axis) {
+                switch (id) {
+                    case 0u: lbl = dir ? "LS Left" : "LS Right"; break;
+                    case 1u: lbl = dir ? "LS Up"   : "LS Down";  break;
+                    case 2u: lbl = xbox ? (dir ? "RT" : "LT") : (dir ? "R2" : "L2"); break;
+                    case 3u: lbl = dir ? "RS Left" : "RS Right"; break;
+                    case 4u: lbl = dir ? "RS Up"   : "RS Down";  break;
+                    case 5u: lbl = dir ? "RS Left" : "RS Right"; break;
+                    default:
+                        snprintf(fallback, sizeof(fallback), "Axis%u%s", id, dir ? "-" : "+");
+                        lbl = fallback;
+                        break;
+                }
+            } else {
+                static const char *const kRetroNames[12] = {
+                    "B", "A", "Y", "X", "L1", "R1", "Select", "Start", "L3", "R3", "L2", "R2"
+                };
+                static const char *const kXboxNames[12] = {
+                    "A", "B", "X", "Y", "LB", "RB", "Back", "Start", "L3", "R3", "LT", "RT"
+                };
+                if (id < 12u) {
+                    lbl = xbox ? kXboxNames[id] : kRetroNames[id];
+                } else {
+                    snprintf(fallback, sizeof(fallback), "B%u", id + 1u);
+                    lbl = fallback;
+                }
+            }
+
+            char *dst = (char *)DW8_PTR(GVA(0x00D28F20u));
+            memset(dst, 0, 0x400u);
+            if (dev > 0u) {
+                snprintf(dst, 0x400u, "%uP %s", dev + 1u, lbl);
+            } else {
+                snprintf(dst, 0x400u, "%s", lbl);
+            }
+            wr32(out_ptr, GVA(0x00D28F20u));
+            DW8_RET_CDECL_VOID(c);
+            return;
+        }
+    }
+
+    if (g_orig_key_config_fmt) {
+        g_orig_key_config_fmt(c);
+        return;
+    }
+    if (out_ptr && g_dw8_mem_base) {
+        wr8(GVA(0x00D28F20u), 0u);
+        wr32(out_ptr, GVA(0x00D28F20u));
+    }
+    DW8_RET_CDECL_VOID(c);
+}
+
 static void override_lifted_fn(uint32_t va, dw8_lifted_fn fn) {
     if (!g_fn_table || !va || !fn) return;
     uint32_t idx = hash_va(va);
@@ -140,6 +231,8 @@ int dw8_dispatch_init(void) {
         override_lifted_fn(0x005B1DD0u, dw8_crt_native_memmove); /* memcpy */
         override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove); /* memmove */
         override_lifted_fn(0x005B3910u, dw8_crt_native_memset);  /* memset */
+        g_orig_key_config_fmt = lookup_lifted_fn(0x009C1380u);
+        override_lifted_fn(0x009C1380u, dw8_key_config_format_override);
     }
     return 0;
 }

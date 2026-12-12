@@ -26,8 +26,10 @@ set(DW8_FAUDIO_INCLUDE_DIR "${DW8_THIRD_PARTY_DIR}/FAudio/include"
     CACHE PATH "FAudio public header directory")
 set(DW8_DXVK_DIR "${DW8_ANDROID_BUILD_DIR}/dxvk"
     CACHE PATH "Prebuilt Android ARM64 dxvk-native prefix (lib/libdxvk_d3d9.so, include/dxvk)")
+set(DW8_FFMPEG_DIR "${DW8_ANDROID_BUILD_DIR}/ffmpeg"
+    CACHE PATH "Prebuilt Android ARM64 FFmpeg prefix (lib/libavcodec.a, include/libavcodec)")
 
-# Auto-detect prebuilt Phase 5 ARM64 backends by default (overridable via -DDW8_ENABLE_*=ON/OFF)
+# Auto-detect prebuilt Phase 5/6 ARM64 backends by default (overridable via -DDW8_ENABLE_*=ON/OFF)
 set(_DW8_DEFAULT_SDL2 OFF)
 if(EXISTS "${DW8_SDL2_DIR}/lib/libSDL2.so" AND EXISTS "${DW8_SDL2_DIR}/include/SDL2/SDL.h")
     set(_DW8_DEFAULT_SDL2 ON)
@@ -43,14 +45,22 @@ if(EXISTS "${DW8_DXVK_DIR}/lib/libdxvk_d3d9.so" AND EXISTS "${DW8_DXVK_DIR}/incl
     set(_DW8_DEFAULT_DXVK ON)
 endif()
 
+set(_DW8_DEFAULT_FFMPEG OFF)
+if(EXISTS "${DW8_FFMPEG_DIR}/lib/libavcodec.a" AND EXISTS "${DW8_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+    set(_DW8_DEFAULT_FFMPEG ON)
+endif()
+
 option(DW8_ENABLE_SDL2         "Link Android ARM64 SDL2 (AAudio/OpenSLES/Gamepad/WSI)" ${_DW8_DEFAULT_SDL2})
 option(DW8_ENABLE_FAUDIO       "Link Android ARM64 FAudio XAudio2/XAPO backend (NEON)" ${_DW8_DEFAULT_FAUDIO})
 option(DW8_ENABLE_DXVK_NATIVE  "Link Android ARM64 dxvk-native D3D9-over-Vulkan backend" ${_DW8_DEFAULT_DXVK})
+option(DW8_ENABLE_FFMPEG       "Link Android ARM64 static FFmpeg decoder (WMV3/VC-1 + WMAv2 + ASF)" ${_DW8_DEFAULT_FFMPEG})
 option(DW8_LINK_LIFTED_ARCHIVE "Link prebuilt build/android_arm64/libdw8_lifted_arm64.a" ON)
 option(DW8_LINK_RUNTIME        "Compile and link dw8-recomp runtime C/C++ shims" ON)
 option(DW8_ENABLE_THINLTO      "Enable Clang ThinLTO across runtime and lifted archive" OFF)
 
-set(DW8_ARM64_ISA_FLAGS "-march=armv8.2-a+crypto+fp16+dotprod+rcpc")
+set(DW8_ARM64_ISA_FLAGS "-march=armv8.5-a+crypto+fp16+dotprod -mtune=cortex-x3"
+    CACHE STRING "ARM64 ISA/tuning flags for Snapdragon 8 Gen 2 (SM8550)")
+separate_arguments(DW8_ARM64_ISA_FLAGS_LIST NATIVE_COMMAND "${DW8_ARM64_ISA_FLAGS}")
 set(DW8_LTO_FLAGS "")
 if(DW8_ENABLE_THINLTO)
     set(DW8_LTO_FLAGS "-flto=thin")
@@ -62,6 +72,7 @@ message(STATUS "  DW8_LINK_LIFTED_ARCHIVE = ${DW8_LINK_LIFTED_ARCHIVE}")
 message(STATUS "  DW8_ENABLE_SDL2         = ${DW8_ENABLE_SDL2} (${DW8_SDL2_DIR})")
 message(STATUS "  DW8_ENABLE_FAUDIO       = ${DW8_ENABLE_FAUDIO} (${DW8_FAUDIO_LIB})")
 message(STATUS "  DW8_ENABLE_DXVK_NATIVE  = ${DW8_ENABLE_DXVK_NATIVE} (${DW8_DXVK_DIR})")
+message(STATUS "  DW8_ENABLE_FFMPEG       = ${DW8_ENABLE_FFMPEG} (${DW8_FFMPEG_DIR})")
 
 # ---------------------------------------------------------------------------
 # 1. Prebuilt Android ARM64 Backend Targets (SDL2, FAudio, dxvk-native)
@@ -109,6 +120,20 @@ if(DW8_ENABLE_DXVK_NATIVE)
     list(APPEND DW8_BUNDLED_SHARED_LIBS "${DW8_DXVK_DIR}/lib/libdxvk_d3d9.so")
 endif()
 
+set(DW8_FFMPEG_LIBS "")
+if(DW8_ENABLE_FFMPEG)
+    if(NOT EXISTS "${DW8_FFMPEG_DIR}/lib/libavcodec.a" OR NOT EXISTS "${DW8_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+        message(FATAL_ERROR "DW8_ENABLE_FFMPEG=ON but ARM64 FFmpeg not found in ${DW8_FFMPEG_DIR}. Run tools/android/build_ffmpeg_arm64.sh.")
+    endif()
+    set(DW8_FFMPEG_LIBS
+        "${DW8_FFMPEG_DIR}/lib/libavformat.a"
+        "${DW8_FFMPEG_DIR}/lib/libavcodec.a"
+        "${DW8_FFMPEG_DIR}/lib/libswresample.a"
+        "${DW8_FFMPEG_DIR}/lib/libswscale.a"
+        "${DW8_FFMPEG_DIR}/lib/libavutil.a"
+    )
+endif()
+
 # ---------------------------------------------------------------------------
 # 2. bylaws/libadrenotools (rootless Adreno 740 Mesa Turnip loader)
 # ---------------------------------------------------------------------------
@@ -140,6 +165,7 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/vcomp/vcomp_shim.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_shim.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_ctab.c"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/rp6_glyphs.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_math.cpp"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_c_bridge.cpp"
         "${DW8_RUNTIME_DIR}/audio/xaudio2_shim.c"
@@ -173,7 +199,7 @@ if(DW8_LINK_RUNTIME)
         -fvisibility=hidden
         -ffunction-sections
         -fdata-sections
-        ${DW8_ARM64_ISA_FLAGS}
+        ${DW8_ARM64_ISA_FLAGS_LIST}
         ${DW8_LTO_FLAGS}
         -Wno-unused-parameter
         -Wno-unused-function
@@ -192,6 +218,11 @@ if(DW8_LINK_RUNTIME)
         target_compile_definitions(dw8_runtime PUBLIC DW8_ENABLE_DXVK_NATIVE=1)
         target_link_libraries(dw8_runtime PUBLIC dw8_dxvk_d3d9_arm64)
     endif()
+    if(DW8_ENABLE_FFMPEG)
+        target_compile_definitions(dw8_runtime PUBLIC DW8_ENABLE_FFMPEG=1)
+        target_include_directories(dw8_runtime PUBLIC "${DW8_FFMPEG_DIR}/include")
+        target_link_libraries(dw8_runtime PUBLIC ${DW8_FFMPEG_LIBS})
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -209,7 +240,7 @@ target_compile_options(dw8recomp PRIVATE
     -fvisibility=hidden
     -ffunction-sections
     -fdata-sections
-    ${DW8_ARM64_ISA_FLAGS}
+    ${DW8_ARM64_ISA_FLAGS_LIST}
     ${DW8_LTO_FLAGS}
     -Wall
     -Wextra
@@ -226,8 +257,10 @@ target_link_options(dw8recomp PRIVATE
     "-Wl,--export-dynamic-symbol=dw8_android_is_using_turnip"
     "-Wl,--export-dynamic-symbol=dw8_android_get_native_window"
     "-Wl,--export-dynamic-symbol=dw8_android_get_window_size"
+    "-Wl,--export-dynamic-symbol=dw8_android_get_surface_generation"
     "-Wl,--export-dynamic-symbol=dw8_android_begin_present"
     "-Wl,--export-dynamic-symbol=dw8_android_end_present"
+    "-Wl,--export-dynamic-symbol=dw8_android_is_game_running"
 )
 
 target_link_libraries(dw8recomp PRIVATE
@@ -276,6 +309,11 @@ endif()
 if(DW8_ENABLE_SDL2)
     target_compile_definitions(dw8recomp PRIVATE DW8_ENABLE_SDL2=1)
     target_link_libraries(dw8recomp PRIVATE dw8_sdl2_arm64)
+endif()
+if(DW8_ENABLE_FFMPEG)
+    target_compile_definitions(dw8recomp PRIVATE DW8_ENABLE_FFMPEG=1)
+    target_include_directories(dw8recomp PRIVATE "${DW8_FFMPEG_DIR}/include")
+    target_link_libraries(dw8recomp PRIVATE ${DW8_FFMPEG_LIBS} m)
 endif()
 
 # Stage prebuilt shared backends (libSDL2.so, libdxvk_d3d9.so) alongside libdw8recomp.so

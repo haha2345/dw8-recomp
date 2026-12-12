@@ -45,6 +45,7 @@ void dispatch_jmp(CPU *c, uint32_t target_va);
 /* Direct-callable native CRT overrides (also registered in dispatch table for indirect calls) */
 void dw8_crt_native_memmove(CPU *c);
 void dw8_crt_native_memset(CPU *c);
+void dw8_key_config_format_override(CPU *c);
 
 /* Import shim registration & resolution */
 uint32_t dw8_register_import(const char *dll, const char *name, dw8_shim_fn fn);

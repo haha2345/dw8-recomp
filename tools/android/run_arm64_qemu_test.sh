@@ -101,7 +101,7 @@ echo "  [OK] Zero bionic/Android-specific symbols in libdw8_lifted_arm64.a"
 echo ""
 
 echo "[2/5] Cross-compiling headless runtime/ for aarch64-linux-gnu..."
-CFLAGS="-std=c11 -O3 -g -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32"
+CFLAGS="-std=c11 -O3 -g -Wall -Wextra -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge"
 CXXFLAGS="-std=c++20 -O3 -g -Wall -Wextra -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 
 C_SOURCES=(
@@ -115,6 +115,7 @@ C_SOURCES=(
     "runtime/vcomp/vcomp_shim.c"
     "runtime/d3d9_bridge/d3d9_ctab.c"
     "runtime/d3d9_bridge/d3d9_shim.c"
+    "runtime/d3d9_bridge/rp6_glyphs.c"
     "runtime/audio/xaudio2_shim.c"
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"

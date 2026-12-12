@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -32,17 +34,49 @@ android {
                         "-DDW8_ENABLE_DXVK_NATIVE=ON",
                         "-DDW8_ENABLE_FAUDIO=ON",
                         "-DDW8_ENABLE_SDL2=ON",
+                        "-DDW8_ENABLE_FFMPEG=ON",
+                        "-DDW8_ENABLE_THINLTO=ON",
                         "-DDW8_LINK_LIFTED_ARCHIVE=ON"
                     )
-                    cFlags("-O2", "-march=armv8.2-a+crypto+fp16")
-                    cppFlags("-O2", "-std=c++20", "-march=armv8.2-a+crypto+fp16")
+                    cFlags("-O3", "-march=armv8.5-a+crypto+fp16+dotprod", "-mtune=cortex-x3")
+                    cppFlags("-O3", "-std=c++20", "-march=armv8.5-a+crypto+fp16+dotprod", "-mtune=cortex-x3")
                 }
+            }
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPropsFile = rootProject.file("keystore.properties")
+            val ksProps = Properties()
+            if (ksPropsFile.exists()) {
+                ksPropsFile.inputStream().use { ksProps.load(it) }
+            }
+            val ksPath = System.getenv("DW8_KEYSTORE_PATH")
+                ?: ksProps.getProperty("storeFile")
+                ?: rootProject.file("keystore/dw8_rp6_release.jks").absolutePath
+            val ksFile = file(ksPath)
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("DW8_KEYSTORE_PASS")
+                    ?: ksProps.getProperty("storePassword")
+                    ?: "dw8recomp_rp6_release"
+                keyAlias = System.getenv("DW8_KEY_ALIAS")
+                    ?: ksProps.getProperty("keyAlias")
+                    ?: "dw8rp6"
+                keyPassword = System.getenv("DW8_KEY_PASS")
+                    ?: ksProps.getProperty("keyPassword")
+                    ?: storePassword
             }
         }
     }
 
     buildTypes {
         release {
+            val relSign = signingConfigs.findByName("release")
+            if (relSign?.storeFile != null) {
+                signingConfig = relSign
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

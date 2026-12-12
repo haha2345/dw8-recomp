@@ -8,6 +8,7 @@
 #ifdef DW8_ENABLE_DXVK_NATIVE
 
 #include "dxvk_backend.h"
+#include "rp6_glyphs.h"
 #include "../core/mem.h"
 #include "../win32/dw8_window_bridge.h"
 
@@ -15,19 +16,23 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #ifdef __ANDROID__
 extern "C" {
-__attribute__((weak)) int  dw8_android_begin_present(void);
-__attribute__((weak)) void dw8_android_end_present(void);
+__attribute__((weak)) int      dw8_android_begin_present(void);
+__attribute__((weak)) void     dw8_android_end_present(void);
+__attribute__((weak)) uint32_t dw8_android_get_surface_generation(void);
+__attribute__((weak)) int      dw8_android_wait_for_surface(uint32_t timeout_ms);
 }
 #endif
 
@@ -43,6 +48,9 @@ static_assert(sizeof(D3DINDEXBUFFER_DESC) == 20, "D3DINDEXBUFFER_DESC layout mis
 static_assert(sizeof(D3DVERTEXELEMENT9) == 8, "D3DVERTEXELEMENT9 layout mismatch");
 static_assert(sizeof(D3DMATRIX) == 64, "D3DMATRIX layout mismatch");
 static_assert(sizeof(D3DCAPS9) == 304, "D3DCAPS9 layout mismatch");
+static_assert(sizeof(D3DVOLUME_DESC) == 28, "D3DVOLUME_DESC layout mismatch");
+static_assert(sizeof(D3DBOX) == 24, "D3DBOX layout mismatch");
+static_assert(sizeof(D3DGAMMARAMP) == 1536, "D3DGAMMARAMP layout mismatch");
 
 namespace {
 
@@ -53,6 +61,7 @@ struct ObjEntry {
     uint32_t            format = 0;
     uint32_t            width = 0;
     uint32_t            height = 0;
+    uint32_t            depth = 0;
     uint32_t            usage = 0;
     uint32_t            guest_focus_hwnd = 0;
     uint32_t            slot_idx = 0;
@@ -103,6 +112,8 @@ struct LockShadow {
     void    *real_ptr = nullptr;
     uint32_t pitch = 0;
     uint32_t rows = 0;
+    uint32_t slice_pitch = 0;
+    uint32_t slices = 0;
     uint32_t copy_row_bytes = 0;
     uint32_t linear_size = 0; /* non-zero for overflow VB/IB linear lock */
     uint32_t flags = 0;
@@ -111,6 +122,20 @@ struct LockShadow {
     bool     locked = false;
 };
 
+/* Lock ordering invariant: g_mtx -> g_slot_stripes -> g_extra_locks_mtx */
+static constexpr uint32_t kSlotStripes = 256u;
+std::recursive_mutex g_slot_stripes[kSlotStripes];
+
+struct ExtraBufLock {
+    void    *real_ptr = nullptr;
+    uint32_t shadow_va = 0;
+    uint32_t lock_va = 0;
+    uint32_t linear_size = 0;
+    uint32_t flags = 0;
+};
+std::mutex g_extra_locks_mtx;
+std::unordered_map<uint32_t, std::vector<ExtraBufLock>> g_extra_buf_locks;
+
 std::recursive_mutex g_mtx;
 std::unordered_map<uint32_t, ObjEntry>              g_guest_to_obj;
 std::unordered_map<IUnknown *, uint32_t>            g_real_to_guest;
@@ -118,6 +143,7 @@ std::unordered_map<uint64_t, LockShadow>            g_shadows;
 std::unordered_map<uint32_t, std::vector<uint64_t>> g_obj_shadow_keys;
 std::unordered_map<uint32_t, std::vector<uint32_t>> g_parent_children;
 uint32_t                                            g_stale_evict_logs = 0;
+std::atomic<uint32_t>                               g_extra_buf_lock_count{0};
 
 static void free_shadows_for_object_locked(uint32_t guest_obj);
 
@@ -125,6 +151,124 @@ std::atomic<IDirect3DDevice9 *> g_active_device{nullptr};
 std::atomic<uint32_t>           g_active_device_va{0};
 std::atomic<bool>               g_backend_active{false};
 std::atomic<bool>               g_has_dump_frames{false};
+std::atomic<uint32_t>           g_in_present{0};
+std::atomic<uint32_t>           g_android_surface_gen{0};
+
+/* DXVK ID3D9VkInteropDevice (2eaa4b89-0107-4bdb-87f7-0f541c493ce0) exposes DXVK's internal
+ * D3D9Multithread ScopedDeviceLock so bridge Create/Lock/Unlock/Release pairs stay serialized
+ * with concurrent background streaming threads using the same lock as Draw/Present. */
+struct DW8DxvkInteropDevice : public IUnknown {
+    virtual void STDMETHODCALLTYPE GetVulkanHandles(void *pInstance, void *pPhysDev, void *pDevice) = 0;
+    virtual void STDMETHODCALLTYPE GetSubmissionQueue(void *pQueue, uint32_t *pQueueIndex, uint32_t *pQueueFamilyIndex) = 0;
+    virtual void STDMETHODCALLTYPE TransitionTextureLayout(void *pTexture, const void *pSubresources, uint32_t OldLayout, uint32_t NewLayout) = 0;
+    virtual void STDMETHODCALLTYPE FlushRenderingCommands() = 0;
+    virtual void STDMETHODCALLTYPE LockSubmissionQueue() = 0;
+    virtual void STDMETHODCALLTYPE ReleaseSubmissionQueue() = 0;
+    virtual void STDMETHODCALLTYPE LockDevice() = 0;
+    virtual void STDMETHODCALLTYPE UnlockDevice() = 0;
+    virtual bool STDMETHODCALLTYPE WaitForResource(IDirect3DResource9 *pResource, DWORD MapFlags) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateImage(const void *desc, IDirect3DResource9 **ppResult) = 0;
+};
+
+static constexpr GUID kIID_ID3D9VkInteropDevice = {
+    0x2eaa4b89u, 0x0107u, 0x4bdbu, { 0x87u, 0xf7u, 0x0fu, 0x54u, 0x1cu, 0x49u, 0x3cu, 0xe0u }
+};
+
+std::atomic<DW8DxvkInteropDevice *> g_active_ext_dev{nullptr};
+std::recursive_timed_mutex            g_dxvk_scene_mtx;
+std::atomic<uint64_t>                 g_render_thread_token{0u};
+std::atomic<uint64_t>                 g_next_thread_token{1u};
+std::atomic<bool>                     g_bg_streaming_dirty{false};
+thread_local uint64_t                 t_thread_token = 0u;
+thread_local uint32_t                 g_tls_scene_lock_depth = 0u;
+thread_local uint32_t                 g_tls_frame_scene_held = 0u;
+thread_local uint32_t                 g_tls_nested_begin_scene = 0u;
+thread_local bool                     g_tls_frame_had_bg_dirty = false;
+
+static inline uint64_t get_thread_token() {
+    uint64_t tok = t_thread_token;
+    if (__builtin_expect(tok == 0u, 0)) {
+        tok = g_next_thread_token.fetch_add(1u, std::memory_order_relaxed);
+        if (tok == 0u) tok = g_next_thread_token.fetch_add(1u, std::memory_order_relaxed);
+        t_thread_token = tok;
+    }
+    return tok;
+}
+
+static inline void note_render_thread(bool force_claim) {
+    const uint64_t tok = get_thread_token();
+    if (force_claim) {
+        if (g_render_thread_token.load(std::memory_order_relaxed) != tok) {
+            g_render_thread_token.store(tok, std::memory_order_release);
+        }
+    } else {
+        uint64_t expected = 0u;
+        if (g_render_thread_token.load(std::memory_order_relaxed) == 0u) {
+            g_render_thread_token.compare_exchange_strong(expected, tok, std::memory_order_acq_rel);
+        }
+    }
+}
+
+/* Always acquire BEFORE g_mtx / g_slot_stripes to preserve strict lock hierarchy:
+ * g_dxvk_scene_mtx -> g_mtx -> g_slot_stripes -> g_extra_locks_mtx. */
+struct DxvkDeviceLockGuard {
+    bool locked = false;
+    explicit DxvkDeviceLockGuard(bool acquire = true) {
+        if (!acquire) return;
+        const uint64_t tok = get_thread_token();
+        const uint64_t rtok = g_render_thread_token.load(std::memory_order_acquire);
+        const bool is_bg = (rtok != 0u && tok != rtok);
+        if (is_bg) {
+            g_bg_streaming_dirty.store(true, std::memory_order_release);
+        }
+        if (g_tls_scene_lock_depth == 0u && g_tls_frame_scene_held == 0u) {
+            if (is_bg) {
+                locked = g_dxvk_scene_mtx.try_lock_for(std::chrono::milliseconds(25));
+            } else {
+                g_dxvk_scene_mtx.lock();
+                locked = true;
+            }
+        }
+        ++g_tls_scene_lock_depth;
+    }
+    ~DxvkDeviceLockGuard() {
+        if (g_tls_scene_lock_depth > 0u) {
+            --g_tls_scene_lock_depth;
+        }
+        if (locked) {
+            g_dxvk_scene_mtx.unlock();
+        }
+    }
+    DxvkDeviceLockGuard(const DxvkDeviceLockGuard &) = delete;
+    DxvkDeviceLockGuard &operator=(const DxvkDeviceLockGuard &) = delete;
+};
+
+static inline void enter_render_frame_gate(bool force_claim_render_thread) {
+    note_render_thread(force_claim_render_thread);
+    const uint64_t tok = get_thread_token();
+    if (g_render_thread_token.load(std::memory_order_acquire) != tok) {
+        return;
+    }
+    if (g_tls_frame_scene_held == 0u) {
+        g_dxvk_scene_mtx.lock();
+        g_tls_frame_scene_held = 1u;
+    }
+    if (__builtin_expect(g_bg_streaming_dirty.exchange(false, std::memory_order_acq_rel), 0)) {
+        g_tls_frame_had_bg_dirty = true;
+    }
+}
+
+static inline void leave_render_frame_gate(bool flush_if_bg_dirty) {
+    (void)flush_if_bg_dirty;
+    if (g_tls_frame_scene_held > 0u) {
+        g_tls_frame_had_bg_dirty = false;
+        g_tls_frame_scene_held = 0u;
+        g_dxvk_scene_mtx.unlock();
+    } else {
+        g_tls_frame_had_bg_dirty = false;
+    }
+    g_tls_nested_begin_scene = 0u;
+}
 
 struct DumpEntry {
     uint32_t    frame_num = 0;
@@ -213,22 +357,35 @@ static void slot_release_locked(uint32_t guest_va, uint32_t slot_idx) {
     if (is_valid_guest_com_va(guest_va)) {
         __atomic_store_n(reinterpret_cast<uint32_t *>(DW8_PTR(guest_va + 0x18u)), 0u, __ATOMIC_RELEASE);
     }
-    if (slot_idx == 0u || slot_idx >= kObjSlotCap) return;
-    ObjSlot &s = g_obj_slots[slot_idx];
-    s.tag.store(0u, std::memory_order_release);
-    s.ptr.store(nullptr, std::memory_order_relaxed);
-    s.va.store(0u, std::memory_order_relaxed);
-    if (s.buf_shadow_va != 0u) {
-        dw8_heap_free(s.buf_shadow_va);
+    if (slot_idx != 0u && slot_idx < kObjSlotCap) {
+        std::lock_guard<std::recursive_mutex> slk(g_slot_stripes[slot_idx & (kSlotStripes - 1u)]);
+        ObjSlot &s = g_obj_slots[slot_idx];
+        s.tag.store(0u, std::memory_order_release);
+        s.ptr.store(nullptr, std::memory_order_relaxed);
+        s.va.store(0u, std::memory_order_relaxed);
+        if (s.buf_shadow_va != 0u) {
+            dw8_heap_free(s.buf_shadow_va);
+        }
+        s.buf_real_ptr      = nullptr;
+        s.buf_shadow_va     = 0u;
+        s.buf_shadow_cap    = 0u;
+        s.buf_lock_va       = 0u;
+        s.buf_linear_size   = 0u;
+        s.buf_locked        = 0u;
+        s.buf_ever_unlocked = 0u;
+        g_slot_freelist[g_slot_free_cnt++] = static_cast<uint16_t>(slot_idx);
     }
-    s.buf_real_ptr      = nullptr;
-    s.buf_shadow_va     = 0u;
-    s.buf_shadow_cap    = 0u;
-    s.buf_lock_va       = 0u;
-    s.buf_linear_size   = 0u;
-    s.buf_locked        = 0u;
-    s.buf_ever_unlocked = 0u;
-    g_slot_freelist[g_slot_free_cnt++] = static_cast<uint16_t>(slot_idx);
+    {
+        std::lock_guard<std::mutex> elk(g_extra_locks_mtx);
+        auto eit = g_extra_buf_locks.find(guest_va);
+        if (eit != g_extra_buf_locks.end()) {
+            for (const ExtraBufLock &el : eit->second) {
+                if (el.shadow_va) dw8_heap_free(el.shadow_va);
+            }
+            g_extra_buf_lock_count.fetch_sub(static_cast<uint32_t>(eit->second.size()), std::memory_order_relaxed);
+            g_extra_buf_locks.erase(eit);
+        }
+    }
 }
 
 /* Always called while holding g_mtx. Allocates an O(1) ObjSlot and writes tag at guest_va + 0x18. */
@@ -288,6 +445,7 @@ static void evict_guest_obj_locked(uint32_t guest_va, bool cascade_parent,
 
     slot_release_locked(guest_va, slot_idx);
     if (u && u == static_cast<IUnknown *>(g_active_device.load(std::memory_order_relaxed))) {
+        g_active_ext_dev.store(nullptr, std::memory_order_release);
         g_active_device_va.store(0u, std::memory_order_release);
         g_active_device.store(nullptr, std::memory_order_release);
     }
@@ -363,7 +521,7 @@ static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                               uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
                               uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
                               uint32_t usage = 0, bool is_new = false,
-                              uint32_t parent_va = 0) {
+                              uint32_t parent_va = 0, uint32_t depth = 0) {
     if (!ptr) return 0u;
     std::vector<uint32_t> evicted;
     uint32_t va = 0u;
@@ -404,6 +562,7 @@ static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
             e.kind = kind;
             e.width = w;
             e.height = h;
+            e.depth = depth;
             e.format = fmt;
             e.length_bytes = len_bytes;
             e.usage = usage;
@@ -426,8 +585,8 @@ static uint32_t wrap_real_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
 static inline uint32_t wrap_new_obj(IUnknown *ptr, dw8_d3d9_obj_kind_t kind,
                                     uint32_t w = 0, uint32_t h = 0, uint32_t fmt = 0,
                                     uint32_t len_bytes = 0, uint32_t focus_hwnd = 0,
-                                    uint32_t usage = 0) {
-    return wrap_real_obj(ptr, kind, w, h, fmt, len_bytes, focus_hwnd, usage, true, 0u);
+                                    uint32_t usage = 0, uint32_t depth = 0) {
+    return wrap_real_obj(ptr, kind, w, h, fmt, len_bytes, focus_hwnd, usage, true, 0u, depth);
 }
 
 template <typename T>
@@ -497,7 +656,7 @@ static uint32_t ensure_shadow_buf(LockShadow &ls, uint32_t needed_bytes) {
             ls.shadow_va = 0;
             ls.shadow_cap = 0;
         }
-        uint32_t va = dw8_heap_alloc(needed_bytes, 0);
+        uint32_t va = dw8_heap_alloc(needed_bytes, 1);
         if (!va) return 0u;
         ls.shadow_va = va;
         ls.shadow_cap = needed_bytes;
@@ -743,6 +902,9 @@ static uint32_t bridge_lock_2d(uint32_t guest_obj, uint16_t subres_key,
                             copy_row);
             }
         }
+    } else if (flags & D3DLOCK_DISCARD) {
+        /* Avoid uploading stale guest shadow bytes for unwritten texels/padding */
+        std::memset(DW8_PTR(sva), 0, total_sz);
     }
 
     if (guest_lr_va) {
@@ -760,6 +922,9 @@ static void bridge_unlock_2d_commit(uint32_t guest_obj, uint16_t subres_key) {
     uint32_t copy_row_bytes = 0;
     bool     has_subrect = false;
     bool     do_copy = false;
+    uint32_t glyph_tex_va = 0;
+    uint32_t glyph_w = 0;
+    uint32_t glyph_h = 0;
     {
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
         auto it = g_shadows.find(make_lock_key(guest_obj, subres_key));
@@ -774,12 +939,46 @@ static void bridge_unlock_2d_commit(uint32_t guest_obj, uint16_t subres_key) {
                 copy_row_bytes = ls.copy_row_bytes;
                 has_subrect    = ls.has_subrect;
                 do_copy        = true;
+                if (subres_key == 0u && !has_subrect) {
+                    auto oit = g_guest_to_obj.find(guest_obj);
+                    if (oit != g_guest_to_obj.end()) {
+                        if (oit->second.kind == DW8_D3D9_KIND_TEXTURE &&
+                            oit->second.format == static_cast<uint32_t>(D3DFMT_A8R8G8B8) &&
+                            oit->second.width > 0u && oit->second.width <= 128u &&
+                            oit->second.height > 0u && oit->second.height <= 64u) {
+                            glyph_tex_va = guest_obj;
+                            glyph_w      = oit->second.width;
+                            glyph_h      = oit->second.height;
+                        } else if (oit->second.kind == DW8_D3D9_KIND_SURFACE &&
+                                   oit->second.parent_va != 0u &&
+                                   oit->second.format == static_cast<uint32_t>(D3DFMT_A8R8G8B8)) {
+                            auto pit = g_guest_to_obj.find(oit->second.parent_va);
+                            if (pit != g_guest_to_obj.end() &&
+                                pit->second.kind == DW8_D3D9_KIND_TEXTURE &&
+                                pit->second.format == static_cast<uint32_t>(D3DFMT_A8R8G8B8) &&
+                                oit->second.width == pit->second.width &&
+                                oit->second.height == pit->second.height &&
+                                pit->second.width > 0u && pit->second.width <= 128u &&
+                                pit->second.height > 0u && pit->second.height <= 64u) {
+                                glyph_tex_va = oit->second.parent_va;
+                                glyph_w      = pit->second.width;
+                                glyph_h      = pit->second.height;
+                            }
+                        }
+                    }
+                }
             }
             ls.locked = false;
             ls.real_ptr = nullptr;
         }
     }
     if (do_copy) {
+        if (glyph_tex_va != 0u && is_valid_guest_com_va(glyph_tex_va)) {
+            int spr = dw8_rp6_identify_pack7_tex(glyph_w, glyph_h, pitch, DW8_PTR(shadow_va));
+            __atomic_store_n(reinterpret_cast<uint32_t *>(DW8_PTR(glyph_tex_va + 0x1Cu)),
+                             static_cast<uint32_t>(static_cast<int32_t>(spr)),
+                             __ATOMIC_RELEASE);
+        }
         uint8_t *dst = static_cast<uint8_t *>(real_ptr);
         const uint8_t *src = static_cast<const uint8_t *>(DW8_PTR(shadow_va));
         if (!has_subrect) {
@@ -789,6 +988,133 @@ static void bridge_unlock_2d_commit(uint32_t guest_obj, uint16_t subres_key) {
                 std::memcpy(dst + static_cast<size_t>(r) * pitch,
                             src + static_cast<size_t>(r) * pitch,
                             copy_row_bytes);
+            }
+        }
+    }
+}
+
+static uint32_t bridge_lock_3d(uint32_t guest_obj, uint16_t subres_key,
+                               const D3DVOLUME_DESC &desc,
+                               const D3DLOCKED_BOX &real_lb,
+                               const D3DBOX *box, DWORD flags,
+                               uint32_t guest_lb_va) {
+    uint32_t lw = desc.Width;
+    uint32_t lh = desc.Height;
+    uint32_t ld = desc.Depth;
+    bool has_subbox = false;
+    if (box) {
+        lw = (box->Right > box->Left) ? (box->Right - box->Left) : 1u;
+        lh = (box->Bottom > box->Top) ? (box->Bottom - box->Top) : 1u;
+        ld = (box->Back > box->Front) ? (box->Back - box->Front) : 1u;
+        has_subbox = true;
+    }
+
+    uint32_t rows = 1, row_bytes = 4;
+    calc_surface_lock_layout(desc.Format, lw, lh, &rows, &row_bytes);
+
+    uint32_t row_pitch = real_lb.RowPitch > 0 ? static_cast<uint32_t>(real_lb.RowPitch) : row_bytes;
+    uint64_t min_slice64 = static_cast<uint64_t>(row_pitch) * static_cast<uint64_t>(rows);
+    uint32_t slice_pitch = (real_lb.SlicePitch > 0 && static_cast<uint64_t>(real_lb.SlicePitch) >= min_slice64)
+        ? static_cast<uint32_t>(real_lb.SlicePitch)
+        : static_cast<uint32_t>(std::min<uint64_t>(min_slice64, 256ULL * 1024ULL * 1024ULL));
+    uint32_t slices = std::max(1u, ld);
+    uint32_t copy_row = std::min(row_bytes, row_pitch);
+    uint64_t total_sz64 = static_cast<uint64_t>(slice_pitch) * static_cast<uint64_t>(slices);
+    if (total_sz64 == 0) total_sz64 = 16;
+    if (total_sz64 > 256ULL * 1024ULL * 1024ULL) total_sz64 = 256ULL * 1024ULL * 1024ULL;
+    uint32_t total_sz = static_cast<uint32_t>(total_sz64);
+
+    uint32_t sva = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        LockShadow &ls = get_or_create_shadow_locked(guest_obj, subres_key);
+        sva = ensure_shadow_buf(ls, total_sz);
+        if (!sva) {
+            return hr_u32(E_OUTOFMEMORY);
+        }
+
+        ls.real_ptr = real_lb.pBits;
+        ls.pitch = row_pitch;
+        ls.rows = rows;
+        ls.slice_pitch = slice_pitch;
+        ls.slices = slices;
+        ls.copy_row_bytes = copy_row;
+        ls.linear_size = 0;
+        ls.flags = flags;
+        ls.has_subrect = has_subbox;
+        ls.locked = true;
+    }
+
+    if (real_lb.pBits && !(flags & D3DLOCK_DISCARD)) {
+        uint8_t *dst = static_cast<uint8_t *>(DW8_PTR(sva));
+        const uint8_t *src = static_cast<const uint8_t *>(real_lb.pBits);
+        if (!has_subbox) {
+            std::memcpy(dst, src, total_sz);
+        } else {
+            for (uint32_t z = 0; z < slices; ++z) {
+                size_t z_off = static_cast<size_t>(z) * slice_pitch;
+                for (uint32_t r = 0; r < rows; ++r) {
+                    size_t off = z_off + static_cast<size_t>(r) * row_pitch;
+                    std::memcpy(dst + off, src + off, copy_row);
+                }
+            }
+        }
+    } else if (flags & D3DLOCK_DISCARD) {
+        std::memset(DW8_PTR(sva), 0, total_sz);
+    }
+
+    if (guest_lb_va) {
+        wr32(guest_lb_va + 0, row_pitch);
+        wr32(guest_lb_va + 4, slice_pitch);
+        wr32(guest_lb_va + 8, sva);
+    }
+    return hr_u32(D3D_OK);
+}
+
+static void bridge_unlock_3d_commit(uint32_t guest_obj, uint16_t subres_key) {
+    void    *real_ptr = nullptr;
+    uint32_t shadow_va = 0;
+    uint32_t row_pitch = 0;
+    uint32_t rows = 0;
+    uint32_t slice_pitch = 0;
+    uint32_t slices = 0;
+    uint32_t copy_row_bytes = 0;
+    bool     has_subbox = false;
+    bool     do_copy = false;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        auto it = g_shadows.find(make_lock_key(guest_obj, subres_key));
+        if (it == g_shadows.end()) return;
+        LockShadow &ls = it->second;
+        if (ls.locked) {
+            if (!(ls.flags & D3DLOCK_READONLY) && ls.real_ptr && ls.shadow_va &&
+                ls.rows > 0 && ls.slices > 0) {
+                real_ptr       = ls.real_ptr;
+                shadow_va      = ls.shadow_va;
+                row_pitch      = ls.pitch;
+                rows           = ls.rows;
+                slice_pitch    = ls.slice_pitch;
+                slices         = ls.slices;
+                copy_row_bytes = ls.copy_row_bytes;
+                has_subbox     = ls.has_subrect;
+                do_copy        = true;
+            }
+            ls.locked = false;
+            ls.real_ptr = nullptr;
+        }
+    }
+    if (do_copy) {
+        uint8_t *dst = static_cast<uint8_t *>(real_ptr);
+        const uint8_t *src = static_cast<const uint8_t *>(DW8_PTR(shadow_va));
+        if (!has_subbox) {
+            std::memcpy(dst, src, static_cast<size_t>(slice_pitch) * slices);
+        } else {
+            for (uint32_t z = 0; z < slices; ++z) {
+                size_t z_off = static_cast<size_t>(z) * slice_pitch;
+                for (uint32_t r = 0; r < rows; ++r) {
+                    size_t off = z_off + static_cast<size_t>(r) * row_pitch;
+                    std::memcpy(dst + off, src + off, copy_row_bytes);
+                }
             }
         }
     }
@@ -899,6 +1225,134 @@ int dw8_dxvk_is_active(void) {
     return g_backend_active.load(std::memory_order_acquire) ? 1 : 0;
 }
 
+void dw8_dxvk_wait_idle_for_surface_loss(void) {
+    if (!g_backend_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
+    if (!dev) {
+        return;
+    }
+    /* Avoid blocking UI thread on D3D9DeviceLock if Present() is still in flight */
+    for (int w = 0; w < 50 && g_in_present.load(std::memory_order_acquire) != 0u; ++w) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (g_in_present.load(std::memory_order_acquire) != 0u) {
+        return;
+    }
+    IDirect3DQuery9 *ev = nullptr;
+    if (SUCCEEDED(dev->CreateQuery(D3DQUERYTYPE_EVENT, &ev)) && ev) {
+        ev->Issue(D3DISSUE_END);
+        BOOL signaled = FALSE;
+        for (int i = 0; i < 250; ++i) {
+            HRESULT hr = ev->GetData(&signaled, sizeof(signaled), D3DGETDATA_FLUSH);
+            if (hr == S_OK || FAILED(hr)) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        ev->Release();
+    }
+}
+
+void dw8_dxvk_notify_surface_changed(uint32_t generation) {
+    if (generation == 0u) {
+#ifdef __ANDROID__
+        if (dw8_android_get_surface_generation) {
+            generation = dw8_android_get_surface_generation();
+        }
+#endif
+    }
+    g_android_surface_gen.store(generation, std::memory_order_release);
+}
+
+void dw8_dxvk_shutdown(void) {
+    leave_render_frame_gate(false);
+    g_render_thread_token.store(0u, std::memory_order_release);
+    g_bg_streaming_dirty.store(false, std::memory_order_release);
+    std::vector<IUnknown *> rel_resources;
+    std::vector<IUnknown *> rel_devices;
+    std::vector<IUnknown *> rel_d3d9;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        g_backend_active.store(false, std::memory_order_release);
+        g_active_ext_dev.store(nullptr, std::memory_order_release);
+        g_active_device.store(nullptr, std::memory_order_release);
+        g_active_device_va.store(0u, std::memory_order_release);
+        g_has_dump_frames.store(false, std::memory_order_release);
+        g_in_present.store(0u, std::memory_order_release);
+        g_android_surface_gen.store(0u, std::memory_order_release);
+
+        rel_resources.reserve(g_guest_to_obj.size());
+        for (const auto &kv : g_guest_to_obj) {
+            IUnknown *u = kv.second.ptr;
+            if (!u) continue;
+            if (kv.second.kind == DW8_D3D9_KIND_D3D9) {
+                rel_d3d9.push_back(u);
+            } else if (kv.second.kind == DW8_D3D9_KIND_DEVICE) {
+                rel_devices.push_back(u);
+            } else {
+                rel_resources.push_back(u);
+            }
+        }
+
+        for (auto &skv : g_shadows) {
+            if (skv.second.shadow_va) {
+                dw8_heap_free(skv.second.shadow_va);
+                skv.second.shadow_va = 0u;
+            }
+        }
+        for (uint32_t i = 0; i < kObjSlotCap; ++i) {
+            ObjSlot &s = g_obj_slots[i];
+            if (s.buf_shadow_va != 0u) {
+                dw8_heap_free(s.buf_shadow_va);
+            }
+            s.tag.store(0u, std::memory_order_relaxed);
+            s.va.store(0u, std::memory_order_relaxed);
+            s.ptr.store(nullptr, std::memory_order_relaxed);
+            s.length_bytes      = 0u;
+            s.format            = 0u;
+            s.width             = 0u;
+            s.height            = 0u;
+            s.usage             = 0u;
+            s.kind              = 0u;
+            s.gen               = 0u;
+            s.buf_locked        = 0u;
+            s.buf_ever_unlocked = 0u;
+            s.buf_real_ptr      = nullptr;
+            s.buf_shadow_va     = 0u;
+            s.buf_shadow_cap    = 0u;
+            s.buf_lock_va       = 0u;
+            s.buf_linear_size   = 0u;
+        }
+        std::memset(g_slot_freelist, 0, sizeof(g_slot_freelist));
+        g_slot_free_cnt    = 0u;
+        g_slot_next        = 1u;
+        g_stale_evict_logs = 0u;
+
+        {
+            std::lock_guard<std::mutex> elk(g_extra_locks_mtx);
+            for (const auto &ekv : g_extra_buf_locks) {
+                for (const ExtraBufLock &el : ekv.second) {
+                    if (el.shadow_va) dw8_heap_free(el.shadow_va);
+                }
+            }
+            g_extra_buf_locks.clear();
+            g_extra_buf_lock_count.store(0u, std::memory_order_release);
+        }
+        g_guest_to_obj.clear();
+        g_real_to_guest.clear();
+        g_shadows.clear();
+        g_obj_shadow_keys.clear();
+        g_parent_children.clear();
+        g_dump_frames.clear();
+    }
+
+    for (IUnknown *u : rel_resources) u->Release();
+    for (IUnknown *u : rel_devices)   u->Release();
+    for (IUnknown *u : rel_d3d9)      u->Release();
+}
+
 void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     g_dump_frames.clear();
@@ -925,19 +1379,30 @@ uint32_t dw8_dxvk_addref(uint32_t guest_obj) {
 uint32_t dw8_dxvk_release(uint32_t guest_obj) {
     std::vector<uint32_t> to_recycle;
     ULONG rc = 1u;
+    const bool is_active_dev = (guest_obj != 0u && guest_obj == g_active_device_va.load(std::memory_order_acquire));
+    DxvkDeviceLockGuard dev_lock(!is_active_dev);
     {
-        /* Hold g_mtx across Release() + map eviction so a freed host IUnknown*
-         * cannot be reallocated by another thread and collide with a stale
-         * g_real_to_guest entry (ABA race). */
+        /* Hold g_dxvk_scene_mtx -> g_mtx across Release() + map eviction so background
+         * streaming resource Release()/Destroy cannot race with DXVK's CS/Render threads
+         * or cause an IUnknown* ABA collision in g_real_to_guest. */
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
         auto it = g_guest_to_obj.find(guest_obj);
         if (__builtin_expect(it == g_guest_to_obj.end() || !it->second.ptr, 0)) {
             return 1u;
         }
         IUnknown *u = it->second.ptr;
-        rc = u->Release();
-        if (__builtin_expect(rc == 0, 0)) {
-            evict_guest_obj_locked(guest_obj, true, to_recycle);
+        uint32_t sidx = it->second.slot_idx;
+        if (sidx != 0u && sidx < kObjSlotCap) {
+            std::lock_guard<std::recursive_mutex> slk(g_slot_stripes[sidx & (kSlotStripes - 1u)]);
+            rc = u->Release();
+            if (__builtin_expect(rc == 0, 0)) {
+                evict_guest_obj_locked(guest_obj, true, to_recycle);
+            }
+        } else {
+            rc = u->Release();
+            if (__builtin_expect(rc == 0, 0)) {
+                evict_guest_obj_locked(guest_obj, true, to_recycle);
+            }
         }
     }
     for (uint32_t va : to_recycle) {
@@ -1081,6 +1546,15 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
     IDirect3D9 *d3d = lookup_as<IDirect3D9>(d3d_va);
     if (!d3d || !pp_va || !out_dev_va) return hr_u32(D3DERR_INVALIDCALL);
 
+#ifdef __ANDROID__
+    if (dw8_android_wait_for_surface) {
+        (void)dw8_android_wait_for_surface(3000u);
+    }
+    if (dw8_android_get_surface_generation) {
+        g_android_surface_gen.store(dw8_android_get_surface_generation(), std::memory_order_release);
+    }
+#endif
+
     D3DPRESENT_PARAMETERS pp{};
     uint32_t guest_dev_hwnd = 0;
     read_guest_pp(pp_va, guest_hwnd, &pp, &guest_dev_hwnd);
@@ -1088,16 +1562,19 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
     HWND focus_win = resolve_guest_hwnd(guest_hwnd, guest_dev_hwnd);
     if (!pp.hDeviceWindow) pp.hDeviceWindow = focus_win;
 
+    /* Always enable D3DCREATE_MULTITHREADED: Launch.exe omits 0x04 even though it spawns
+     * background Win32 asset streaming threads that concurrently create/lock/unlock resources. */
+    const uint32_t mt_flags = behavior_flags | D3DCREATE_MULTITHREADED;
     IDirect3DDevice9 *dev = nullptr;
     HRESULT hr = d3d->CreateDevice(adapter, static_cast<D3DDEVTYPE>(dev_type),
-                                   focus_win, behavior_flags, &pp, &dev);
+                                   focus_win, mt_flags, &pp, &dev);
     if (FAILED(hr) && !pp.Windowed) {
         std::fprintf(stderr, "[d3d9/dxvk] Fullscreen CreateDevice failed (hr=0x%08X); retrying windowed...\n",
                      hr_u32(hr));
         pp.Windowed = TRUE;
         pp.FullScreen_RefreshRateInHz = 0;
         hr = d3d->CreateDevice(adapter, static_cast<D3DDEVTYPE>(dev_type),
-                               focus_win, behavior_flags, &pp, &dev);
+                               focus_win, mt_flags, &pp, &dev);
     }
 
     if (FAILED(hr) || !dev) {
@@ -1105,6 +1582,14 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
                      hr_u32(hr), static_cast<void *>(focus_win), pp.BackBufferWidth, pp.BackBufferHeight);
         *out_dev_va = 0;
         return hr_u32(hr);
+    }
+
+    DW8DxvkInteropDevice *ext_dev = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(kIID_ID3D9VkInteropDevice, reinterpret_cast<void **>(&ext_dev))) && ext_dev) {
+        /* Non-owning pointer: &D3D9DeviceEx::m_d3d9Interop lives as long as dev stays alive. */
+        ext_dev->Release();
+    } else {
+        ext_dev = nullptr;
     }
 
     write_guest_pp(pp_va, pp, guest_dev_hwnd);
@@ -1116,6 +1601,7 @@ uint32_t dw8_dxvk_d3d9_create_device(uint32_t d3d_va, uint32_t adapter, uint32_t
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
         g_active_device.store(dev, std::memory_order_release);
         g_active_device_va.store(dev_va, std::memory_order_release);
+        g_active_ext_dev.store(ext_dev, std::memory_order_release);
     }
     *out_dev_va = dev_va;
     std::fprintf(stderr, "[d3d9/dxvk] IDirect3D9::CreateDevice(guest_hwnd=0x%08X -> native=%p, %ux%u, fmt=%u, win=%d) -> real %p (guest 0x%08X)\n",
@@ -1186,6 +1672,7 @@ uint32_t dw8_dxvk_dev_get_creation_parameters(uint32_t dev_va, uint32_t params_v
 }
 
 uint32_t dw8_dxvk_dev_reset(uint32_t dev_va, uint32_t pp_va) {
+    leave_render_frame_gate(false);
     ObjEntry e;
     if (!lookup_entry(dev_va, &e) || !e.ptr || !pp_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DDevice9 *dev = static_cast<IDirect3DDevice9 *>(e.ptr);
@@ -1204,6 +1691,8 @@ uint32_t dw8_dxvk_dev_reset(uint32_t dev_va, uint32_t pp_va) {
 
 uint32_t dw8_dxvk_dev_present(uint32_t dev_va, uint32_t src_rect_va, uint32_t dst_rect_va,
                               uint32_t override_hwnd, uint32_t dirty_va, uint32_t frame_num) {
+    leave_render_frame_gate(false);
+    note_render_thread(true);
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev) return hr_u32(D3D_OK);
 
@@ -1232,7 +1721,9 @@ uint32_t dw8_dxvk_dev_present(uint32_t dev_va, uint32_t src_rect_va, uint32_t ds
     if (dw8_android_begin_present && !dw8_android_begin_present()) {
         return hr_u32(D3D_OK);
     }
+    g_in_present.fetch_add(1u, std::memory_order_acq_rel);
     HRESULT hr = dev->Present(src_rect, dst_rect, win, dirty);
+    g_in_present.fetch_sub(1u, std::memory_order_acq_rel);
     if (dw8_android_end_present) {
         dw8_android_end_present();
     }
@@ -1258,11 +1749,28 @@ uint32_t dw8_dxvk_dev_get_back_buffer(uint32_t dev_va, uint32_t swapchain, uint3
     return hr_u32(hr);
 }
 
+void dw8_dxvk_dev_set_gamma_ramp(uint32_t dev_va, uint32_t swapchain, uint32_t flags, uint32_t ramp_va) {
+    IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
+    if (!dev || !ramp_va) return;
+    D3DGAMMARAMP ramp{};
+    std::memcpy(&ramp, DW8_PTR(ramp_va), sizeof(ramp));
+    dev->SetGammaRamp(swapchain, flags, &ramp);
+}
+
+void dw8_dxvk_dev_get_gamma_ramp(uint32_t dev_va, uint32_t swapchain, uint32_t ramp_va) {
+    IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
+    if (!dev || !ramp_va) return;
+    D3DGAMMARAMP ramp{};
+    dev->GetGammaRamp(swapchain, &ramp);
+    std::memcpy(DW8_PTR(ramp_va), &ramp, sizeof(ramp));
+}
+
 /* ============================================================================
  * IDirect3DDevice9 resource creation
  * ============================================================================ */
 uint32_t dw8_dxvk_dev_create_texture(uint32_t dev_va, uint32_t w, uint32_t h, uint32_t levels,
                                      uint32_t usage, uint32_t fmt, uint32_t pool, uint32_t *out_tex_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_tex_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DTexture9 *tex = nullptr;
@@ -1279,13 +1787,14 @@ uint32_t dw8_dxvk_dev_create_texture(uint32_t dev_va, uint32_t w, uint32_t h, ui
 uint32_t dw8_dxvk_dev_create_volume_texture(uint32_t dev_va, uint32_t w, uint32_t h, uint32_t depth,
                                             uint32_t levels, uint32_t usage, uint32_t fmt,
                                             uint32_t pool, uint32_t *out_tex_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_tex_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DVolumeTexture9 *tex = nullptr;
     HRESULT hr = dev->CreateVolumeTexture(w, h, depth, levels, usage, static_cast<D3DFORMAT>(fmt),
                                           static_cast<D3DPOOL>(pool), &tex, nullptr);
     if (SUCCEEDED(hr) && tex) {
-        *out_tex_va = wrap_new_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt, 0, 0, usage);
+        *out_tex_va = wrap_new_obj(tex, DW8_D3D9_KIND_VOLTEXTURE, w, h, fmt, 0, 0, usage, depth);
     } else {
         *out_tex_va = 0;
     }
@@ -1294,6 +1803,7 @@ uint32_t dw8_dxvk_dev_create_volume_texture(uint32_t dev_va, uint32_t w, uint32_
 
 uint32_t dw8_dxvk_dev_create_cube_texture(uint32_t dev_va, uint32_t edge, uint32_t levels,
                                           uint32_t usage, uint32_t fmt, uint32_t pool, uint32_t *out_tex_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_tex_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DCubeTexture9 *tex = nullptr;
@@ -1309,6 +1819,7 @@ uint32_t dw8_dxvk_dev_create_cube_texture(uint32_t dev_va, uint32_t edge, uint32
 
 uint32_t dw8_dxvk_dev_create_vertex_buffer(uint32_t dev_va, uint32_t length, uint32_t usage,
                                            uint32_t fvf, uint32_t pool, uint32_t *out_vb_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_vb_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DVertexBuffer9 *vb = nullptr;
@@ -1323,6 +1834,7 @@ uint32_t dw8_dxvk_dev_create_vertex_buffer(uint32_t dev_va, uint32_t length, uin
 
 uint32_t dw8_dxvk_dev_create_index_buffer(uint32_t dev_va, uint32_t length, uint32_t usage,
                                           uint32_t fmt, uint32_t pool, uint32_t *out_ib_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_ib_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DIndexBuffer9 *ib = nullptr;
@@ -1339,6 +1851,7 @@ uint32_t dw8_dxvk_dev_create_index_buffer(uint32_t dev_va, uint32_t length, uint
 uint32_t dw8_dxvk_dev_create_render_target(uint32_t dev_va, uint32_t w, uint32_t h, uint32_t fmt,
                                            uint32_t ms_type, uint32_t ms_qual, uint32_t lockable,
                                            uint32_t *out_surf_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_surf_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *surf = nullptr;
@@ -1356,6 +1869,7 @@ uint32_t dw8_dxvk_dev_create_render_target(uint32_t dev_va, uint32_t w, uint32_t
 uint32_t dw8_dxvk_dev_create_depth_stencil_surface(uint32_t dev_va, uint32_t w, uint32_t h, uint32_t fmt,
                                                    uint32_t ms_type, uint32_t ms_qual, uint32_t discard,
                                                    uint32_t *out_surf_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_surf_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *surf = nullptr;
@@ -1372,6 +1886,7 @@ uint32_t dw8_dxvk_dev_create_depth_stencil_surface(uint32_t dev_va, uint32_t w, 
 
 uint32_t dw8_dxvk_dev_create_offscreen_plain_surface(uint32_t dev_va, uint32_t w, uint32_t h,
                                                      uint32_t fmt, uint32_t pool, uint32_t *out_surf_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !out_surf_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *surf = nullptr;
@@ -1386,6 +1901,7 @@ uint32_t dw8_dxvk_dev_create_offscreen_plain_surface(uint32_t dev_va, uint32_t w
 }
 
 uint32_t dw8_dxvk_dev_create_vertex_declaration(uint32_t dev_va, uint32_t elems_va, uint32_t *out_decl_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !elems_va || !out_decl_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DVertexDeclaration9 *decl = nullptr;
@@ -1400,6 +1916,7 @@ uint32_t dw8_dxvk_dev_create_vertex_declaration(uint32_t dev_va, uint32_t elems_
 }
 
 uint32_t dw8_dxvk_dev_create_vertex_shader(uint32_t dev_va, uint32_t func_va, uint32_t *out_vs_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !func_va || !out_vs_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DVertexShader9 *vs = nullptr;
@@ -1414,6 +1931,7 @@ uint32_t dw8_dxvk_dev_create_vertex_shader(uint32_t dev_va, uint32_t func_va, ui
 }
 
 uint32_t dw8_dxvk_dev_create_pixel_shader(uint32_t dev_va, uint32_t func_va, uint32_t *out_ps_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev || !func_va || !out_ps_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DPixelShader9 *ps = nullptr;
@@ -1470,7 +1988,14 @@ uint32_t dw8_dxvk_dev_update_texture(uint32_t dev_va, uint32_t src_tex, uint32_t
     if (!dev) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DBaseTexture9 *s = lookup_as<IDirect3DBaseTexture9>(src_tex);
     IDirect3DBaseTexture9 *d = lookup_as<IDirect3DBaseTexture9>(dst_tex);
-    return hr_u32(dev->UpdateTexture(s, d));
+    HRESULT hr = dev->UpdateTexture(s, d);
+    if (SUCCEEDED(hr) && is_valid_guest_com_va(src_tex) && is_valid_guest_com_va(dst_tex)) {
+        uint32_t spr = __atomic_load_n(reinterpret_cast<const uint32_t *>(DW8_PTR(src_tex + 0x1Cu)),
+                                       __ATOMIC_RELAXED);
+        __atomic_store_n(reinterpret_cast<uint32_t *>(DW8_PTR(dst_tex + 0x1Cu)),
+                         spr, __ATOMIC_RELEASE);
+    }
+    return hr_u32(hr);
 }
 
 uint32_t dw8_dxvk_dev_get_render_target_data(uint32_t dev_va, uint32_t rt_surf, uint32_t dst_surf) {
@@ -1501,6 +2026,7 @@ uint32_t dw8_dxvk_dev_color_fill(uint32_t dev_va, uint32_t surf, uint32_t rect_v
 }
 
 uint32_t dw8_dxvk_dev_set_render_target(uint32_t dev_va, uint32_t rt_idx, uint32_t surf_va) {
+    enter_render_frame_gate(false);
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *s = lookup_as<IDirect3DSurface9>(surf_va);
@@ -1523,6 +2049,7 @@ uint32_t dw8_dxvk_dev_get_render_target(uint32_t dev_va, uint32_t rt_idx, uint32
 }
 
 uint32_t dw8_dxvk_dev_set_depth_stencil_surface(uint32_t dev_va, uint32_t surf_va) {
+    enter_render_frame_gate(false);
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *s = lookup_as<IDirect3DSurface9>(surf_va);
@@ -1548,17 +2075,34 @@ uint32_t dw8_dxvk_dev_get_depth_stencil_surface(uint32_t dev_va, uint32_t *out_s
  * IDirect3DDevice9 scene, clear, transforms, viewport, scissor
  * ============================================================================ */
 uint32_t dw8_dxvk_dev_begin_scene(uint32_t dev_va) {
+    enter_render_frame_gate(true);
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
-    return dev ? hr_u32(dev->BeginScene()) : hr_u32(D3D_OK);
+    if (!dev) return hr_u32(D3D_OK);
+    const uint64_t tok = get_thread_token();
+    if (g_render_thread_token.load(std::memory_order_acquire) == tok) {
+        ++g_tls_nested_begin_scene;
+    }
+    return hr_u32(dev->BeginScene());
 }
 
 uint32_t dw8_dxvk_dev_end_scene(uint32_t dev_va) {
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
-    return dev ? hr_u32(dev->EndScene()) : hr_u32(D3D_OK);
+    const HRESULT hr = dev ? dev->EndScene() : D3D_OK;
+    const uint64_t tok = get_thread_token();
+    if (g_render_thread_token.load(std::memory_order_acquire) == tok) {
+        if (g_tls_nested_begin_scene > 0u) {
+            --g_tls_nested_begin_scene;
+        }
+        if (g_tls_nested_begin_scene == 0u) {
+            leave_render_frame_gate(true);
+        }
+    }
+    return hr_u32(hr);
 }
 
 uint32_t dw8_dxvk_dev_clear(uint32_t dev_va, uint32_t count, uint32_t rects_va, uint32_t flags,
                             uint32_t color, float z, uint32_t stencil) {
+    enter_render_frame_gate(false);
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
     if (!dev) return hr_u32(D3D_OK);
     const D3DRECT *rects = (count && rects_va) ? static_cast<const D3DRECT *>(DW8_PTR(rects_va)) : nullptr;
@@ -1608,6 +2152,22 @@ uint32_t dw8_dxvk_dev_get_scissor_rect(uint32_t dev_va, uint32_t rect_va) {
     RECT r{};
     HRESULT hr = dev->GetScissorRect(&r);
     if (SUCCEEDED(hr)) std::memcpy(DW8_PTR(rect_va), &r, sizeof(r));
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_dev_set_clip_plane(uint32_t dev_va, uint32_t idx, uint32_t plane_va) {
+    IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
+    if (!dev) return hr_u32(D3D_OK);
+    if (!plane_va) return hr_u32(D3DERR_INVALIDCALL);
+    return hr_u32(dev->SetClipPlane(idx, static_cast<const float *>(DW8_PTR(plane_va))));
+}
+
+uint32_t dw8_dxvk_dev_get_clip_plane(uint32_t dev_va, uint32_t idx, uint32_t plane_va) {
+    IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
+    if (!dev || !plane_va) return hr_u32(D3DERR_INVALIDCALL);
+    float plane[4] = {};
+    HRESULT hr = dev->GetClipPlane(idx, plane);
+    if (SUCCEEDED(hr)) std::memcpy(DW8_PTR(plane_va), plane, sizeof(plane));
     return hr_u32(hr);
 }
 
@@ -1796,6 +2356,28 @@ void dw8_dxvk_set_shader_const_b(int is_ps, uint32_t start_reg, const uint32_t *
     else       dev->SetVertexShaderConstantB(start_reg, reinterpret_cast<const BOOL *>(data), count);
 }
 
+void dw8_dxvk_sync_shader_consts(float *vs_f, int32_t *vs_i, uint32_t *vs_b,
+                                 float *ps_f, int32_t *ps_i, uint32_t *ps_b) {
+    IDirect3DDevice9 *dev = g_active_device.load(std::memory_order_acquire);
+    if (!dev) return;
+    if (vs_f) (void)dev->GetVertexShaderConstantF(0, vs_f, 256);
+    if (vs_i) (void)dev->GetVertexShaderConstantI(0, vs_i, 16);
+    if (vs_b) {
+        BOOL tmp_b[16]{};
+        if (SUCCEEDED(dev->GetVertexShaderConstantB(0, tmp_b, 16))) {
+            for (uint32_t i = 0; i < 16u; ++i) vs_b[i] = tmp_b[i] ? 1u : 0u;
+        }
+    }
+    if (ps_f) (void)dev->GetPixelShaderConstantF(0, ps_f, 224);
+    if (ps_i) (void)dev->GetPixelShaderConstantI(0, ps_i, 16);
+    if (ps_b) {
+        BOOL tmp_b[16]{};
+        if (SUCCEEDED(dev->GetPixelShaderConstantB(0, tmp_b, 16))) {
+            for (uint32_t i = 0; i < 16u; ++i) ps_b[i] = tmp_b[i] ? 1u : 0u;
+        }
+    }
+}
+
 uint32_t dw8_dxvk_dev_set_stream_source(uint32_t dev_va, uint32_t stream, uint32_t vb_va,
                                         uint32_t offset_bytes, uint32_t stride) {
     IDirect3DDevice9 *dev = lookup_as<IDirect3DDevice9>(dev_va);
@@ -1888,6 +2470,7 @@ uint32_t dw8_dxvk_surf_get_desc(uint32_t surf_va, uint32_t desc_va) {
 }
 
 uint32_t dw8_dxvk_surf_lock_rect(uint32_t surf_va, uint32_t lr_va, uint32_t rect_va, uint32_t flags) {
+    DxvkDeviceLockGuard dev_lock;
     ObjEntry e;
     if (!lookup_entry(surf_va, &e) || !e.ptr || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DSurface9 *surf = static_cast<IDirect3DSurface9 *>(e.ptr);
@@ -1909,6 +2492,7 @@ uint32_t dw8_dxvk_surf_lock_rect(uint32_t surf_va, uint32_t lr_va, uint32_t rect
 }
 
 uint32_t dw8_dxvk_surf_unlock_rect(uint32_t surf_va) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DSurface9 *surf = lookup_as<IDirect3DSurface9>(surf_va);
     if (!surf) return hr_u32(D3D_OK);
     bridge_unlock_2d_commit(surf_va, 0);
@@ -1965,6 +2549,7 @@ uint32_t dw8_dxvk_tex_get_surface_level(uint32_t tex_va, uint32_t level, uint32_
 }
 
 uint32_t dw8_dxvk_tex_lock_rect(uint32_t tex_va, uint32_t level, uint32_t lr_va, uint32_t rect_va, uint32_t flags) {
+    DxvkDeviceLockGuard dev_lock;
     ObjEntry e;
     if (!lookup_entry(tex_va, &e) || !e.ptr || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
     IDirect3DTexture9 *tex = static_cast<IDirect3DTexture9 *>(e.ptr);
@@ -1987,6 +2572,7 @@ uint32_t dw8_dxvk_tex_lock_rect(uint32_t tex_va, uint32_t level, uint32_t lr_va,
 }
 
 uint32_t dw8_dxvk_tex_unlock_rect(uint32_t tex_va, uint32_t level) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DTexture9 *tex = lookup_as<IDirect3DTexture9>(tex_va);
     if (!tex) return hr_u32(D3D_OK);
     bridge_unlock_2d_commit(tex_va, static_cast<uint16_t>(level & 0xFFu));
@@ -1998,6 +2584,68 @@ uint32_t dw8_dxvk_tex_add_dirty_rect(uint32_t tex_va, uint32_t rect_va) {
     if (!tex) return hr_u32(D3D_OK);
     const RECT *r = rect_va ? static_cast<const RECT *>(DW8_PTR(rect_va)) : nullptr;
     return hr_u32(tex->AddDirtyRect(r));
+}
+
+static uint32_t tex_upload_bgra_impl(uint32_t tex_va, const uint8_t *bgra_top_down,
+                                     uint32_t width, uint32_t height, uint32_t src_stride,
+                                     bool bottom_up) {
+    if (!dw8_dxvk_is_active() || !bgra_top_down || !width || !height) {
+        return hr_u32(D3DERR_INVALIDCALL);
+    }
+    IDirect3DTexture9 *tex = lookup_as<IDirect3DTexture9>(tex_va);
+    if (!tex) {
+        return hr_u32(D3DERR_INVALIDCALL);
+    }
+
+    D3DSURFACE_DESC desc{};
+    HRESULT hr = tex->GetLevelDesc(0, &desc);
+    if (FAILED(hr)) {
+        return hr_u32(hr);
+    }
+
+    const uint32_t copy_w = std::min(width, static_cast<uint32_t>(desc.Width));
+    const uint32_t copy_h = std::min(height, static_cast<uint32_t>(desc.Height));
+    if (!copy_w || !copy_h) {
+        return hr_u32(D3DERR_INVALIDCALL);
+    }
+
+    RECT sub_rect = { 0, 0, static_cast<LONG>(copy_w), static_cast<LONG>(copy_h) };
+    D3DLOCKED_RECT real_lr{};
+    hr = tex->LockRect(0, &real_lr, &sub_rect, 0);
+    if (FAILED(hr)) {
+        hr = tex->LockRect(0, &real_lr, nullptr, 0);
+        if (FAILED(hr)) {
+            return hr_u32(hr);
+        }
+    }
+
+    if (!real_lr.pBits || real_lr.Pitch <= 0) {
+        tex->UnlockRect(0);
+        return hr_u32(D3DERR_INVALIDCALL);
+    }
+
+    uint8_t *dst_base = static_cast<uint8_t *>(real_lr.pBits);
+    const size_t dst_pitch = static_cast<size_t>(real_lr.Pitch);
+    const size_t row_bytes = static_cast<size_t>(copy_w) * 4u;
+    for (uint32_t y = 0; y < copy_h; ++y) {
+        const uint8_t *src_row = bgra_top_down + static_cast<size_t>(y) * src_stride;
+        const uint32_t dst_y = bottom_up ? (copy_h - 1u - y) : y;
+        uint8_t *dst_row = dst_base + static_cast<size_t>(dst_y) * dst_pitch;
+        std::memcpy(dst_row, src_row, row_bytes);
+    }
+
+    tex->UnlockRect(0);
+    return hr_u32(D3D_OK);
+}
+
+uint32_t dw8_dxvk_tex_upload_bgra_bottom_up(uint32_t tex_va, const uint8_t *bgra_top_down,
+                                            uint32_t width, uint32_t height, uint32_t src_stride) {
+    return tex_upload_bgra_impl(tex_va, bgra_top_down, width, height, src_stride, true);
+}
+
+uint32_t dw8_dxvk_tex_upload_bgra_top_down(uint32_t tex_va, const uint8_t *bgra_top_down,
+                                           uint32_t width, uint32_t height, uint32_t src_stride) {
+    return tex_upload_bgra_impl(tex_va, bgra_top_down, width, height, src_stride, false);
 }
 
 /* ============================================================================
@@ -2031,6 +2679,7 @@ uint32_t dw8_dxvk_cube_get_cubemap_surface(uint32_t cube_va, uint32_t face, uint
 
 uint32_t dw8_dxvk_cube_lock_rect(uint32_t cube_va, uint32_t face, uint32_t level,
                                  uint32_t lr_va, uint32_t rect_va, uint32_t flags) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DCubeTexture9 *cube = lookup_as<IDirect3DCubeTexture9>(cube_va);
     if (!cube || !lr_va) return hr_u32(D3DERR_INVALIDCALL);
     D3DSURFACE_DESC desc{};
@@ -2046,6 +2695,7 @@ uint32_t dw8_dxvk_cube_lock_rect(uint32_t cube_va, uint32_t face, uint32_t level
 }
 
 uint32_t dw8_dxvk_cube_unlock_rect(uint32_t cube_va, uint32_t face, uint32_t level) {
+    DxvkDeviceLockGuard dev_lock;
     IDirect3DCubeTexture9 *cube = lookup_as<IDirect3DCubeTexture9>(cube_va);
     if (!cube) return hr_u32(D3D_OK);
     uint16_t subres = static_cast<uint16_t>(((face & 0xFu) << 8) | (level & 0xFFu));
@@ -2061,100 +2711,266 @@ uint32_t dw8_dxvk_cube_add_dirty_rect(uint32_t cube_va, uint32_t face, uint32_t 
 }
 
 /* ============================================================================
+ * IDirect3DVolumeTexture9 & IDirect3DVolume9
+ * ============================================================================ */
+uint32_t dw8_dxvk_voltex_get_level_desc(uint32_t voltex_va, uint32_t level, uint32_t desc_va) {
+    IDirect3DVolumeTexture9 *voltex = lookup_as<IDirect3DVolumeTexture9>(voltex_va);
+    if (!voltex || !desc_va) return hr_u32(D3DERR_INVALIDCALL);
+    D3DVOLUME_DESC d{};
+    HRESULT hr = voltex->GetLevelDesc(level, &d);
+    if (SUCCEEDED(hr)) std::memcpy(DW8_PTR(desc_va), &d, sizeof(d));
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_voltex_get_volume_level(uint32_t voltex_va, uint32_t level, uint32_t *out_vol_va) {
+    IDirect3DVolumeTexture9 *voltex = lookup_as<IDirect3DVolumeTexture9>(voltex_va);
+    if (!voltex || !out_vol_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DVolume9 *vol = nullptr;
+    HRESULT hr = voltex->GetVolumeLevel(level, &vol);
+    if (SUCCEEDED(hr) && vol) {
+        D3DVOLUME_DESC d{};
+        vol->GetDesc(&d);
+        *out_vol_va = wrap_real_obj(vol, DW8_D3D9_KIND_VOLUME, d.Width, d.Height,
+                                    static_cast<uint32_t>(d.Format), 0, 0, d.Usage,
+                                    false, voltex_va, d.Depth);
+    } else {
+        *out_vol_va = 0;
+    }
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_voltex_lock_box(uint32_t voltex_va, uint32_t level, uint32_t lb_va, uint32_t box_va, uint32_t flags) {
+    DxvkDeviceLockGuard dev_lock;
+    ObjEntry e;
+    if (!lookup_entry(voltex_va, &e) || !e.ptr || !lb_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DVolumeTexture9 *voltex = static_cast<IDirect3DVolumeTexture9 *>(e.ptr);
+    D3DVOLUME_DESC desc{};
+    if (level == 0 && e.width != 0 && e.height != 0 && e.depth != 0 && e.format != 0) {
+        desc.Width  = e.width;
+        desc.Height = e.height;
+        desc.Depth  = e.depth;
+        desc.Format = static_cast<D3DFORMAT>(e.format);
+    } else {
+        voltex->GetLevelDesc(level, &desc);
+    }
+    const D3DBOX *box = box_va ? static_cast<const D3DBOX *>(DW8_PTR(box_va)) : nullptr;
+    D3DLOCKED_BOX real_lb{};
+    HRESULT hr = voltex->LockBox(level, &real_lb, box, flags);
+    if (FAILED(hr)) return hr_u32(hr);
+    uint16_t subres = static_cast<uint16_t>(level & 0xFFu);
+    uint32_t br = bridge_lock_3d(voltex_va, subres, desc, real_lb, box, flags, lb_va);
+    if (br != hr_u32(D3D_OK)) voltex->UnlockBox(level);
+    return br;
+}
+
+uint32_t dw8_dxvk_voltex_unlock_box(uint32_t voltex_va, uint32_t level) {
+    DxvkDeviceLockGuard dev_lock;
+    IDirect3DVolumeTexture9 *voltex = lookup_as<IDirect3DVolumeTexture9>(voltex_va);
+    if (!voltex) return hr_u32(D3D_OK);
+    bridge_unlock_3d_commit(voltex_va, static_cast<uint16_t>(level & 0xFFu));
+    return hr_u32(voltex->UnlockBox(level));
+}
+
+uint32_t dw8_dxvk_voltex_add_dirty_box(uint32_t voltex_va, uint32_t box_va) {
+    IDirect3DVolumeTexture9 *voltex = lookup_as<IDirect3DVolumeTexture9>(voltex_va);
+    if (!voltex) return hr_u32(D3D_OK);
+    const D3DBOX *b = box_va ? static_cast<const D3DBOX *>(DW8_PTR(box_va)) : nullptr;
+    return hr_u32(voltex->AddDirtyBox(b));
+}
+
+uint32_t dw8_dxvk_vol_get_device(uint32_t vol_va, uint32_t *out_dev_va) {
+    IDirect3DVolume9 *vol = lookup_as<IDirect3DVolume9>(vol_va);
+    if (!vol || !out_dev_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DDevice9 *dev = nullptr;
+    HRESULT hr = vol->GetDevice(&dev);
+    *out_dev_va = (SUCCEEDED(hr) && dev) ? wrap_real_obj(dev, DW8_D3D9_KIND_DEVICE) : 0u;
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_vol_get_container(uint32_t vol_va, uint32_t iid_va, uint32_t *out_va) {
+    IDirect3DVolume9 *vol = lookup_as<IDirect3DVolume9>(vol_va);
+    if (!vol || !iid_va || !out_va) return hr_u32(D3DERR_INVALIDCALL);
+    IID iid{};
+    std::memcpy(&iid, DW8_PTR(iid_va), sizeof(iid));
+    void *container = nullptr;
+    HRESULT hr = vol->GetContainer(iid, &container);
+    if (SUCCEEDED(hr) && container) {
+        *out_va = wrap_real_obj(static_cast<IUnknown *>(container), DW8_D3D9_KIND_VOLTEXTURE);
+    } else {
+        *out_va = 0u;
+    }
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_vol_get_desc(uint32_t vol_va, uint32_t desc_va) {
+    IDirect3DVolume9 *vol = lookup_as<IDirect3DVolume9>(vol_va);
+    if (!vol || !desc_va) return hr_u32(D3DERR_INVALIDCALL);
+    D3DVOLUME_DESC d{};
+    HRESULT hr = vol->GetDesc(&d);
+    if (SUCCEEDED(hr)) std::memcpy(DW8_PTR(desc_va), &d, sizeof(d));
+    return hr_u32(hr);
+}
+
+uint32_t dw8_dxvk_vol_lock_box(uint32_t vol_va, uint32_t lb_va, uint32_t box_va, uint32_t flags) {
+    DxvkDeviceLockGuard dev_lock;
+    ObjEntry e;
+    if (!lookup_entry(vol_va, &e) || !e.ptr || !lb_va) return hr_u32(D3DERR_INVALIDCALL);
+    IDirect3DVolume9 *vol = static_cast<IDirect3DVolume9 *>(e.ptr);
+    D3DVOLUME_DESC desc{};
+    if (e.width != 0 && e.height != 0 && e.depth != 0 && e.format != 0) {
+        desc.Width  = e.width;
+        desc.Height = e.height;
+        desc.Depth  = e.depth;
+        desc.Format = static_cast<D3DFORMAT>(e.format);
+    } else {
+        vol->GetDesc(&desc);
+    }
+    const D3DBOX *box = box_va ? static_cast<const D3DBOX *>(DW8_PTR(box_va)) : nullptr;
+    D3DLOCKED_BOX real_lb{};
+    HRESULT hr = vol->LockBox(&real_lb, box, flags);
+    if (FAILED(hr)) return hr_u32(hr);
+    uint32_t br = bridge_lock_3d(vol_va, 0, desc, real_lb, box, flags, lb_va);
+    if (br != hr_u32(D3D_OK)) vol->UnlockBox();
+    return br;
+}
+
+uint32_t dw8_dxvk_vol_unlock_box(uint32_t vol_va) {
+    DxvkDeviceLockGuard dev_lock;
+    IDirect3DVolume9 *vol = lookup_as<IDirect3DVolume9>(vol_va);
+    if (!vol) return hr_u32(D3D_OK);
+    bridge_unlock_3d_commit(vol_va, 0);
+    return hr_u32(vol->UnlockBox());
+}
+
+/* ============================================================================
  * IDirect3DVertexBuffer9 & IDirect3DIndexBuffer9 (32<->64 shadow buffer bridge)
  * ============================================================================ */
 uint32_t dw8_dxvk_buf_lock(uint32_t buf_va, uint32_t offset, uint32_t size,
                            uint32_t ppdata_va, uint32_t flags) {
     if (!ppdata_va) return hr_u32(D3DERR_INVALIDCALL);
+    DxvkDeviceLockGuard dev_lock;
 
-    /* Lock-free fast path via inline ObjSlot shadow state */
+    /* Striped-locked fast path via inline ObjSlot shadow state */
     if (ObjSlot *s = lookup_slot(buf_va)) {
-        IUnknown *u = s->ptr.load(std::memory_order_relaxed);
-        if (!u) return hr_u32(D3DERR_INVALIDCALL);
+        uint32_t slot_idx = static_cast<uint32_t>(s - g_obj_slots);
+        std::lock_guard<std::recursive_mutex> slk(g_slot_stripes[slot_idx & (kSlotStripes - 1u)]);
+        uint32_t cur_gtag = __atomic_load_n(
+            reinterpret_cast<const uint32_t *>(DW8_PTR(buf_va + 0x18u)),
+            __ATOMIC_ACQUIRE);
+        if (__builtin_expect(cur_gtag != 0u &&
+                             s->tag.load(std::memory_order_acquire) == cur_gtag &&
+                             s->va.load(std::memory_order_relaxed) == buf_va, 1)) {
+            IUnknown *u = s->ptr.load(std::memory_order_relaxed);
+            if (!u) return hr_u32(D3DERR_INVALIDCALL);
 
-        void *real_ptr = nullptr;
-        HRESULT hr = D3DERR_INVALIDCALL;
-        uint32_t total_len = s->length_bytes;
-        uint32_t usage     = s->usage;
+            void *real_ptr = nullptr;
+            HRESULT hr = D3DERR_INVALIDCALL;
+            uint32_t total_len = s->length_bytes;
+            uint32_t usage     = s->usage;
 
-        if (s->kind == DW8_D3D9_KIND_VBUFFER) {
-            IDirect3DVertexBuffer9 *vb = static_cast<IDirect3DVertexBuffer9 *>(u);
-            if (__builtin_expect(total_len == 0u, 0)) {
-                D3DVERTEXBUFFER_DESC d{};
-                if (SUCCEEDED(vb->GetDesc(&d))) {
-                    total_len = d.Size;
-                    usage     = d.Usage;
-                    s->length_bytes = total_len;
-                    s->usage        = usage;
+            if (s->kind == DW8_D3D9_KIND_VBUFFER) {
+                IDirect3DVertexBuffer9 *vb = static_cast<IDirect3DVertexBuffer9 *>(u);
+                if (__builtin_expect(total_len == 0u, 0)) {
+                    D3DVERTEXBUFFER_DESC d{};
+                    if (SUCCEEDED(vb->GetDesc(&d))) {
+                        total_len = d.Size;
+                        usage     = d.Usage;
+                        s->length_bytes = total_len;
+                        s->usage        = usage;
+                    }
                 }
-            }
-            hr = vb->Lock(offset, size, &real_ptr, flags);
-        } else if (s->kind == DW8_D3D9_KIND_IBUFFER) {
-            IDirect3DIndexBuffer9 *ib = static_cast<IDirect3DIndexBuffer9 *>(u);
-            if (__builtin_expect(total_len == 0u, 0)) {
-                D3DINDEXBUFFER_DESC d{};
-                if (SUCCEEDED(ib->GetDesc(&d))) {
-                    total_len = d.Size;
-                    usage     = d.Usage;
-                    s->length_bytes = total_len;
-                    s->usage        = usage;
+                hr = vb->Lock(offset, size, &real_ptr, flags);
+            } else if (s->kind == DW8_D3D9_KIND_IBUFFER) {
+                IDirect3DIndexBuffer9 *ib = static_cast<IDirect3DIndexBuffer9 *>(u);
+                if (__builtin_expect(total_len == 0u, 0)) {
+                    D3DINDEXBUFFER_DESC d{};
+                    if (SUCCEEDED(ib->GetDesc(&d))) {
+                        total_len = d.Size;
+                        usage     = d.Usage;
+                        s->length_bytes = total_len;
+                        s->usage        = usage;
+                    }
                 }
+                hr = ib->Lock(offset, size, &real_ptr, flags);
+            } else {
+                return hr_u32(D3DERR_INVALIDCALL);
             }
-            hr = ib->Lock(offset, size, &real_ptr, flags);
-        } else {
-            return hr_u32(D3DERR_INVALIDCALL);
-        }
 
-        if (FAILED(hr)) return hr_u32(hr);
+            if (FAILED(hr)) return hr_u32(hr);
 
-        uint32_t lock_bytes = size;
-        if (lock_bytes == 0u) {
-            lock_bytes = (offset < total_len) ? (total_len - offset) : total_len;
-        }
-        if (lock_bytes == 0u) lock_bytes = 64u;
+            uint32_t lock_bytes = size;
+            if (lock_bytes == 0u) {
+                lock_bytes = (offset < total_len) ? (total_len - offset) : total_len;
+            }
+            if (lock_bytes == 0u) lock_bytes = 64u;
 
-        uint64_t end64 = static_cast<uint64_t>(offset) + static_cast<uint64_t>(lock_bytes);
-        if (__builtin_expect(end64 > 256ULL * 1024ULL * 1024ULL, 0)) {
-            if (s->kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock();
-            else static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock();
-            return hr_u32(D3DERR_INVALIDCALL);
-        }
-        uint32_t needed_cap = std::max(total_len, static_cast<uint32_t>(end64));
-        if (needed_cap == 0u) needed_cap = 64u;
-
-        if (__builtin_expect(s->buf_shadow_va == 0u || s->buf_shadow_cap < needed_cap, 0)) {
-            uint32_t new_va = dw8_heap_alloc(needed_cap, 0);
-            if (!new_va) {
+            uint64_t end64 = static_cast<uint64_t>(offset) + static_cast<uint64_t>(lock_bytes);
+            if (__builtin_expect(end64 > 256ULL * 1024ULL * 1024ULL, 0)) {
                 if (s->kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock();
                 else static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock();
-                return hr_u32(E_OUTOFMEMORY);
+                return hr_u32(D3DERR_INVALIDCALL);
             }
-            if (s->buf_shadow_va != 0u) {
-                if (s->buf_ever_unlocked) {
-                    std::memcpy(DW8_PTR(new_va), DW8_PTR(s->buf_shadow_va), s->buf_shadow_cap);
+            uint32_t needed_cap = std::max(total_len, static_cast<uint32_t>(end64));
+            if (needed_cap == 0u) needed_cap = 64u;
+
+            const bool need_readback =
+                (real_ptr != nullptr &&
+                 s->buf_ever_unlocked != 0u &&
+                 !(flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) &&
+                 !(usage & D3DUSAGE_WRITEONLY));
+
+            if (__builtin_expect(s->buf_locked != 0u, 0)) {
+                uint32_t extra_sva = dw8_heap_alloc(lock_bytes, 1);
+                if (!extra_sva) {
+                    if (s->kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock();
+                    else static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock();
+                    return hr_u32(E_OUTOFMEMORY);
                 }
-                dw8_heap_free(s->buf_shadow_va);
+                if (need_readback) {
+                    std::memcpy(DW8_PTR(extra_sva), real_ptr, lock_bytes);
+                }
+                {
+                    std::lock_guard<std::mutex> elk(g_extra_locks_mtx);
+                    g_extra_buf_locks[buf_va].push_back(ExtraBufLock{
+                        real_ptr, extra_sva, extra_sva, lock_bytes, flags
+                    });
+                    g_extra_buf_lock_count.fetch_add(1u, std::memory_order_relaxed);
+                }
+                wr32(ppdata_va, extra_sva);
+                return hr_u32(D3D_OK);
             }
-            s->buf_shadow_va  = new_va;
-            s->buf_shadow_cap = needed_cap;
+
+            if (__builtin_expect(s->buf_shadow_va == 0u || s->buf_shadow_cap < needed_cap, 0)) {
+                uint32_t new_va = dw8_heap_alloc(needed_cap, 1);
+                if (!new_va) {
+                    if (s->kind == DW8_D3D9_KIND_VBUFFER) static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock();
+                    else static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock();
+                    return hr_u32(E_OUTOFMEMORY);
+                }
+                if (s->buf_shadow_va != 0u) {
+                    if (s->buf_ever_unlocked) {
+                        std::memcpy(DW8_PTR(new_va), DW8_PTR(s->buf_shadow_va), s->buf_shadow_cap);
+                    }
+                    dw8_heap_free(s->buf_shadow_va);
+                }
+                s->buf_shadow_va  = new_va;
+                s->buf_shadow_cap = needed_cap;
+            }
+
+            uint32_t lock_va = s->buf_shadow_va + offset;
+            s->buf_real_ptr    = real_ptr;
+            s->buf_lock_va     = lock_va;
+            s->buf_linear_size = lock_bytes;
+            s->buf_locked      = (flags & D3DLOCK_READONLY) ? 2u : 1u;
+
+            /* Skip uncached/WC mapped VRAM readback on DISCARD, NOOVERWRITE, WRITEONLY, or unwritten buffer */
+            if (__builtin_expect(need_readback, 0)) {
+                std::memcpy(DW8_PTR(lock_va), real_ptr, lock_bytes);
+            }
+
+            wr32(ppdata_va, lock_va);
+            return hr_u32(D3D_OK);
         }
-
-        uint32_t lock_va = s->buf_shadow_va + offset;
-        s->buf_real_ptr    = real_ptr;
-        s->buf_lock_va     = lock_va;
-        s->buf_linear_size = lock_bytes;
-        s->buf_locked      = (flags & D3DLOCK_READONLY) ? 2u : 1u;
-
-        /* Skip uncached/WC mapped VRAM readback on DISCARD, NOOVERWRITE, WRITEONLY, or unwritten buffer */
-        if (__builtin_expect(real_ptr != nullptr &&
-                             s->buf_ever_unlocked != 0u &&
-                             !(flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) &&
-                             !(usage & D3DUSAGE_WRITEONLY), 0)) {
-            std::memcpy(DW8_PTR(lock_va), real_ptr, lock_bytes);
-        }
-
-        wr32(ppdata_va, lock_va);
-        return hr_u32(D3D_OK);
     }
 
     /* Fallback path if >16,383 objects are simultaneously live */
@@ -2227,23 +3043,53 @@ uint32_t dw8_dxvk_buf_lock(uint32_t buf_va, uint32_t offset, uint32_t size,
 }
 
 uint32_t dw8_dxvk_buf_unlock(uint32_t buf_va) {
+    DxvkDeviceLockGuard dev_lock;
     if (ObjSlot *s = lookup_slot(buf_va)) {
-        IUnknown *u = s->ptr.load(std::memory_order_relaxed);
-        if (!u) return hr_u32(D3D_OK);
-        if (s->buf_locked != 0u) {
-            if (s->buf_locked == 1u && s->buf_real_ptr && s->buf_lock_va && s->buf_linear_size > 0u) {
-                std::memcpy(s->buf_real_ptr, DW8_PTR(s->buf_lock_va), s->buf_linear_size);
-                s->buf_ever_unlocked = 1u;
+        uint32_t slot_idx = static_cast<uint32_t>(s - g_obj_slots);
+        std::lock_guard<std::recursive_mutex> slk(g_slot_stripes[slot_idx & (kSlotStripes - 1u)]);
+        uint32_t cur_gtag = __atomic_load_n(
+            reinterpret_cast<const uint32_t *>(DW8_PTR(buf_va + 0x18u)),
+            __ATOMIC_ACQUIRE);
+        if (__builtin_expect(cur_gtag != 0u &&
+                             s->tag.load(std::memory_order_acquire) == cur_gtag &&
+                             s->va.load(std::memory_order_relaxed) == buf_va, 1)) {
+            IUnknown *u = s->ptr.load(std::memory_order_relaxed);
+            if (!u) return hr_u32(D3D_OK);
+
+            bool popped_extra = false;
+            ExtraBufLock el{};
+            if (__builtin_expect(g_extra_buf_lock_count.load(std::memory_order_acquire) != 0u, 0)) {
+                std::lock_guard<std::mutex> elk(g_extra_locks_mtx);
+                auto eit = g_extra_buf_locks.find(buf_va);
+                if (eit != g_extra_buf_locks.end() && !eit->second.empty()) {
+                    el = eit->second.back();
+                    eit->second.pop_back();
+                    if (eit->second.empty()) g_extra_buf_locks.erase(eit);
+                    g_extra_buf_lock_count.fetch_sub(1u, std::memory_order_relaxed);
+                    popped_extra = true;
+                }
             }
-            s->buf_locked   = 0u;
-            s->buf_real_ptr = nullptr;
+            if (__builtin_expect(popped_extra, 0)) {
+                if (!(el.flags & D3DLOCK_READONLY) && el.real_ptr && el.lock_va && el.linear_size > 0u) {
+                    std::memcpy(el.real_ptr, DW8_PTR(el.lock_va), el.linear_size);
+                    s->buf_ever_unlocked = 1u;
+                }
+                if (el.shadow_va) dw8_heap_free(el.shadow_va);
+            } else if (s->buf_locked != 0u) {
+                if (s->buf_locked == 1u && s->buf_real_ptr && s->buf_lock_va && s->buf_linear_size > 0u) {
+                    std::memcpy(s->buf_real_ptr, DW8_PTR(s->buf_lock_va), s->buf_linear_size);
+                    s->buf_ever_unlocked = 1u;
+                }
+                s->buf_locked   = 0u;
+                s->buf_real_ptr = nullptr;
+            }
+            if (s->kind == DW8_D3D9_KIND_VBUFFER) {
+                return hr_u32(static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock());
+            } else if (s->kind == DW8_D3D9_KIND_IBUFFER) {
+                return hr_u32(static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock());
+            }
+            return hr_u32(D3D_OK);
         }
-        if (s->kind == DW8_D3D9_KIND_VBUFFER) {
-            return hr_u32(static_cast<IDirect3DVertexBuffer9 *>(u)->Unlock());
-        } else if (s->kind == DW8_D3D9_KIND_IBUFFER) {
-            return hr_u32(static_cast<IDirect3DIndexBuffer9 *>(u)->Unlock());
-        }
-        return hr_u32(D3D_OK);
     }
 
     ObjEntry e;

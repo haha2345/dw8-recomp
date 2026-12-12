@@ -39,12 +39,38 @@
 #define DW8_USE_ADRENOTOOLS 0
 #endif
 
+extern "C" __attribute__((weak)) int dw8_android_is_game_running(void);
+
 namespace dw8::android {
 
 namespace {
 
 std::mutex g_driver_mutex;
 AdrenoDriverState g_active_state;
+std::string g_active_driver_key;
+bool g_dxvk_in_use = false;
+
+std::string MakeDriverKey(const AdrenoDriverConfig &cfg) {
+    return (cfg.use_custom_driver ? "1|" : "0|") + cfg.driver_zip_path + "|" +
+           cfg.custom_driver_dir + "|" + cfg.custom_driver_name;
+}
+
+void ApplyTurboLocked(bool enable_turbo) {
+#if DW8_USE_ADRENOTOOLS
+    if (g_active_state.using_turnip) {
+        if (enable_turbo != g_active_state.turbo_enabled) {
+            adrenotools_set_turbo(enable_turbo);
+            g_active_state.turbo_enabled = enable_turbo;
+            DW8_DRV_LOGI("Adreno 740 KGSL turbo clocks %s", enable_turbo ? "ENABLED" : "DISABLED");
+        }
+    } else {
+        g_active_state.turbo_enabled = false;
+    }
+#else
+    (void)enable_turbo;
+    g_active_state.turbo_enabled = false;
+#endif
+}
 
 std::string EnsureTrailingSlash(const std::string &path) {
     if (path.empty() || path.back() == '/') {
@@ -512,43 +538,60 @@ void ApplyAdreno740Environment(const AdrenoDriverConfig &cfg) {
     // Mesa Turnip / Freedreno tuning for Snapdragon 8 Gen 2 (Adreno 740)
     SetOrUnsetEnv("TU_DEBUG", cfg.tu_debug);
     SetOrUnsetEnv("FD_DEV_FEATURES", cfg.fd_dev_features);
-
-    // DXVK-Native / Vulkan runtime tuning
-    if (cfg.disable_timeline_semaphores) {
-        setenv("DXVK_DISABLE_TIMELINE_SEMAPHORES", "1", 1);
-    } else {
-        unsetenv("DXVK_DISABLE_TIMELINE_SEMAPHORES");
-    }
     SetOrUnsetEnv("DXVK_HUD", cfg.dxvk_hud);
 
-    // Persist Mesa Turnip & DXVK pipeline caches inside internal_data_dir (filesDir) rather
+    // Persist Mesa Turnip & DXVK 3.2.0 shader caches inside internal_data_dir (filesDir) rather
     // than ephemeral cache_dir so Android storage sweeps do not wipe compiled shaders.
     const std::string &persist_dir = !cfg.internal_data_dir.empty() ? cfg.internal_data_dir : cfg.cache_dir;
     if (!persist_dir.empty()) {
-        const std::string dxvk_cache = EnsureTrailingSlash(persist_dir) + "dxvk_state_cache";
+        const std::string dxvk_cache = EnsureTrailingSlash(persist_dir) + "dxvk_shader_cache";
         const std::string mesa_cache = EnsureTrailingSlash(persist_dir) + "mesa_shader_cache";
         MakeDirsRecursive(dxvk_cache);
         MakeDirsRecursive(mesa_cache);
-        setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
         setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
         setenv("MESA_SHADER_CACHE_DIR", mesa_cache.c_str(), 1);
     }
 
-    DW8_DRV_LOGI("Applied Adreno 740 env: TU_DEBUG='%s' FD_DEV_FEATURES='%s' "
-                 "DXVK_DISABLE_TIMELINE_SEMAPHORES=%d DXVK_HUD='%s'",
+    DW8_DRV_LOGI("Applied Adreno 740 env: TU_DEBUG='%s' FD_DEV_FEATURES='%s' gpu_power=%d DXVK_HUD='%s'",
                  cfg.tu_debug.c_str(),
                  cfg.fd_dev_features.c_str(),
-                 cfg.disable_timeline_semaphores ? 1 : 0,
+                 cfg.gpu_power_mode,
                  cfg.dxvk_hud.c_str());
 }
 
 bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *out_state) {
     std::lock_guard<std::mutex> lock(g_driver_mutex);
 
-    // Release any previously loaded handle cleanly
+    if (dw8_android_is_game_running && dw8_android_is_game_running()) {
+        DW8_DRV_LOGW("LoadAdrenoVulkanDriver blocked while game is running (prevents dlclose crash)");
+        if (out_state) {
+            *out_state = g_active_state;
+            out_state->last_error = "Cannot reload Vulkan driver while game is running";
+        }
+        return false;
+    }
+
+    const std::string req_key = MakeDriverKey(cfg);
+    if (g_active_state.vulkan_handle && (req_key == g_active_driver_key || g_dxvk_in_use)) {
+        ApplyAdreno740Environment(cfg);
+        ApplyTurboLocked(cfg.gpu_power_mode == 2);
+        if (req_key != g_active_driver_key && g_dxvk_in_use) {
+            DW8_DRV_LOGW("Reusing active Vulkan handle across relaunch (restart app to swap driver .so)");
+        } else {
+            DW8_DRV_LOGI("Reusing already-loaded Vulkan handle (%s)", g_active_state.meta.name.c_str());
+        }
+        if (out_state) {
+            *out_state = g_active_state;
+        }
+        return true;
+    }
+
+    // Release any previously loaded handle cleanly (only when DXVK has not bound it yet)
     if (g_active_state.vulkan_handle) {
+        ApplyTurboLocked(false);
         dlclose(g_active_state.vulkan_handle);
         g_active_state.vulkan_handle = nullptr;
+        g_active_driver_key.clear();
     }
 
     AdrenoDriverState state;
@@ -600,10 +643,10 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
                     state.meta.name = "Custom Turnip (" + driver_so + ")";
                     state.meta.library_name = driver_so;
                 }
-                if (cfg.enable_turbo_clocks) {
+                if (cfg.gpu_power_mode == 2) {
                     adrenotools_set_turbo(true);
                     state.turbo_enabled = true;
-                    DW8_DRV_LOGI("Enabled Adreno 740 KGSL turbo clocks (active cooling mode)");
+                    DW8_DRV_LOGI("Enabled Adreno 740 KGSL turbo clocks (Max Turbo mode)");
                 }
                 DW8_DRV_LOGI("Loaded Turnip Vulkan handle=%p (vkGetInstanceProcAddr=%p)",
                              vk_handle, get_proc);
@@ -645,14 +688,32 @@ bool LoadAdrenoVulkanDriver(const AdrenoDriverConfig &cfg, AdrenoDriverState *ou
     }
 
     g_active_state = state;
+    g_active_driver_key = req_key;
     if (out_state) {
         *out_state = state;
     }
     return true;
 }
 
+void SetGpuTurboEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_driver_mutex);
+    ApplyTurboLocked(enabled);
+}
+
+void MarkVulkanInUseByDxvk(void) {
+    std::lock_guard<std::mutex> lock(g_driver_mutex);
+    g_dxvk_in_use = true;
+}
+
 void UnloadAdrenoVulkanDriver(AdrenoDriverState *state) {
     std::lock_guard<std::mutex> lock(g_driver_mutex);
+    if (dw8_android_is_game_running && dw8_android_is_game_running()) {
+        DW8_DRV_LOGW("UnloadAdrenoVulkanDriver blocked while game is running");
+        if (state) {
+            *state = g_active_state;
+        }
+        return;
+    }
 #if DW8_USE_ADRENOTOOLS
     if (g_active_state.turbo_enabled) {
         adrenotools_set_turbo(false);

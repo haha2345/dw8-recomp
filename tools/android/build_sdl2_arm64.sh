@@ -275,6 +275,295 @@ else:
     print(f"[patch] Android no-SDLActivity AAudio guards already present in {path}")
 PY
 
+# Idempotently patch AAudio disconnect recovery & SDL_AudioStream resampling on route changes
+python3 - "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.h" "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.c" <<'PY'
+import sys
+from pathlib import Path
+
+def apply_hunk(path: Path, src: str, name: str, old: str, new: str) -> str:
+    if new in src:
+        return src
+    if old not in src:
+        raise RuntimeError(f"Failed to locate patch hunk '{name}' in {path}")
+    return src.replace(old, new, 1)
+
+h_path = Path(sys.argv[1])
+h_raw = h_path.read_bytes()
+h_nl = "\r\n" if b"\r\n" in h_raw else "\n"
+h_text = h_raw.decode("utf-8").replace("\r\n", "\n")
+
+h_text = apply_hunk(
+    h_path, h_text, "aaudio_header_fields",
+    """    int frame_size;
+    int devid;
+};""",
+    """    int frame_size;
+    int hw_frame_size;
+    int devid;
+    int needs_recover;
+    SDL_AudioStream *resample_stream;
+    Uint8 *resample_buf;
+    int resample_buf_cap;
+};""",
+)
+
+h_out = h_text.replace("\n", h_nl).encode("utf-8")
+if h_out != h_raw:
+    h_path.write_bytes(h_out)
+    print(f"[patch] Applied AAudio reconnect fields to {h_path}")
+
+c_path = Path(sys.argv[2])
+c_raw = c_path.read_bytes()
+c_nl = "\r\n" if b"\r\n" in c_raw else "\n"
+c_text = c_raw.decode("utf-8").replace("\r\n", "\n")
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_error_callback",
+    """void aaudio_errorCallback(AAudioStream *stream, void *userData, aaudio_result_t error)
+{
+    LOGI("SDL aaudio_errorCallback: %d - %s", error, ctx.AAudio_convertResultToText(error));
+}""",
+    """void aaudio_errorCallback(AAudioStream *stream, void *userData, aaudio_result_t error)
+{
+    struct SDL_PrivateAudioData *private = (struct SDL_PrivateAudioData *)userData;
+    (void)stream;
+    LOGI("SDL aaudio_errorCallback: %d - %s", error, ctx.AAudio_convertResultToText(error));
+    if (private && (error == AAUDIO_ERROR_DISCONNECTED ||
+                    error == AAUDIO_ERROR_NO_SERVICE ||
+                    error == AAUDIO_ERROR_INVALID_STATE)) {
+        __atomic_store_n(&private->needs_recover, 1, __ATOMIC_RELEASE);
+    }
+}""",
+)
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_open_hw_frame_size",
+    """    private->frame_size = this->spec.channels * (SDL_AUDIO_BITSIZE(this->spec.format) / 8);
+
+    res = ctx.AAudioStream_requestStart(private->stream);""",
+    """    private->frame_size = this->spec.channels * (SDL_AUDIO_BITSIZE(this->spec.format) / 8);
+    private->hw_frame_size = private->frame_size;
+
+    res = ctx.AAudioStream_requestStart(private->stream);""",
+)
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_close_free_resample",
+    """static void aaudio_CloseDevice(_THIS)
+{
+    struct SDL_PrivateAudioData *private = this->hidden;
+    aaudio_result_t res;
+    LOGI(__func__);
+
+    if (private->stream) {""",
+    """static void aaudio_CloseDevice(_THIS)
+{
+    struct SDL_PrivateAudioData *private = this->hidden;
+    aaudio_result_t res;
+    LOGI(__func__);
+
+    if (private->resample_stream) {
+        SDL_FreeAudioStream(private->resample_stream);
+        private->resample_stream = NULL;
+    }
+    if (private->resample_buf) {
+        SDL_free(private->resample_buf);
+        private->resample_buf = NULL;
+        private->resample_buf_cap = 0;
+    }
+
+    if (private->stream) {""",
+)
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_rebuild_resample",
+    """    {
+        const aaudio_format_t fmt = ctx.AAudioStream_getFormat(hidden->stream);
+        SDL_AudioFormat sdlfmt = (SDL_AudioFormat) 0;
+        if (fmt == AAUDIO_FORMAT_PCM_I16) {
+            sdlfmt = AUDIO_S16SYS;
+        } else if (fmt == AAUDIO_FORMAT_PCM_FLOAT) {
+            sdlfmt = AUDIO_F32SYS;
+        }
+
+        /* We handle this better in SDL3, but this _needs_ to match the previous stream for SDL2. */
+        if ( (device->spec.freq != ctx.AAudioStream_getSampleRate(hidden->stream)) ||
+             (device->spec.channels != ctx.AAudioStream_getChannelCount(hidden->stream)) ||
+             (device->spec.format != sdlfmt) ) {
+            LOGI("Didn't get an identical spec from AAudioStream during reopen!");
+            ctx.AAudioStream_close(hidden->stream);
+            hidden->stream = NULL;
+            return SDL_SetError("Didn't get an identical spec from AAudioStream during reopen!");
+        }
+    }""",
+    """    {
+        const aaudio_format_t fmt = ctx.AAudioStream_getFormat(hidden->stream);
+        const int hw_freq = ctx.AAudioStream_getSampleRate(hidden->stream);
+        const int hw_ch = ctx.AAudioStream_getChannelCount(hidden->stream);
+        SDL_AudioFormat sdlfmt = (SDL_AudioFormat) 0;
+        if (fmt == AAUDIO_FORMAT_PCM_I16) {
+            sdlfmt = AUDIO_S16SYS;
+        } else if (fmt == AAUDIO_FORMAT_PCM_FLOAT) {
+            sdlfmt = AUDIO_F32SYS;
+        }
+        if (sdlfmt == (SDL_AudioFormat) 0) {
+            sdlfmt = device->spec.format;
+        }
+
+        if (hidden->resample_stream) {
+            SDL_FreeAudioStream(hidden->resample_stream);
+            hidden->resample_stream = NULL;
+        }
+
+        if ( (device->spec.freq != hw_freq) ||
+             (device->spec.channels != hw_ch) ||
+             (device->spec.format != sdlfmt) ) {
+            LOGI("AAudio reopen spec changed (%uHz %uch -> %dHz %dch); enabling SDL_AudioStream resampler",
+                 device->spec.freq, device->spec.channels, hw_freq, hw_ch);
+            hidden->resample_stream = SDL_NewAudioStream(
+                device->spec.format, device->spec.channels, device->spec.freq,
+                sdlfmt, (Uint8)hw_ch, hw_freq);
+            if (!hidden->resample_stream) {
+                ctx.AAudioStream_close(hidden->stream);
+                hidden->stream = NULL;
+                return -1;
+            }
+            hidden->hw_frame_size = hw_ch * (SDL_AUDIO_BITSIZE(sdlfmt) / 8);
+        } else {
+            hidden->hw_frame_size = hidden->frame_size;
+        }
+    }""",
+)
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_recover_reset_devid",
+    """static int RecoverAAudioDevice(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    AAudioStream *stream = hidden->stream;
+
+    /* attempt to build a new stream, in case there's a new default device. */
+    hidden->stream = NULL;
+    ctx.AAudioStream_requestStop(stream);
+    ctx.AAudioStream_close(stream);
+
+    if (RebuildAAudioStream(device) < 0) {
+        return -1;  // oh well, we tried.
+    }
+
+    return 0;
+}
+
+
+static void aaudio_PlayDevice(_THIS)
+{
+    struct SDL_PrivateAudioData *private = this->hidden;
+    aaudio_result_t res;
+    int64_t timeoutNanoseconds = 1 * 1000 * 1000; /* 8 ms */
+    res = ctx.AAudioStream_write(private->stream, private->mixbuf, private->mixlen / private->frame_size, timeoutNanoseconds);
+    if (res < 0) {
+        LOGI("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+        if (RecoverAAudioDevice(this) < 0) {
+            return;  /* oh well, we went down hard. */
+        }
+    } else {
+        LOGI("SDL AAudio play: %d frames, wanted:%d frames", (int)res, private->mixlen / private->frame_size);
+    }""",
+    """static int RecoverAAudioDevice(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    AAudioStream *stream = hidden->stream;
+
+    /* Reset devid=0 (AAUDIO_UNSPECIFIED) so unplugged wired/BT headphones route to current default */
+    hidden->stream = NULL;
+    hidden->devid = 0;
+    __atomic_store_n(&hidden->needs_recover, 0, __ATOMIC_RELEASE);
+    if (stream) {
+        ctx.AAudioStream_requestStop(stream);
+        ctx.AAudioStream_close(stream);
+    }
+
+    if (RebuildAAudioStream(device) < 0) {
+        return -1;  // oh well, we tried.
+    }
+
+    return 0;
+}
+
+
+static void aaudio_PlayDevice(_THIS)
+{
+    struct SDL_PrivateAudioData *private = this->hidden;
+    aaudio_result_t res = 0;
+    int64_t timeoutNanoseconds = 1 * 1000 * 1000; /* 8 ms */
+
+    if (__atomic_exchange_n(&private->needs_recover, 0, __ATOMIC_ACQ_REL) != 0 || !private->stream) {
+        if (RecoverAAudioDevice(this) < 0) {
+            return;
+        }
+    }
+
+    if (private->resample_stream && private->hw_frame_size > 0) {
+        SDL_AudioStreamPut(private->resample_stream, private->mixbuf, private->mixlen);
+        int avail = SDL_AudioStreamAvailable(private->resample_stream);
+        if (avail >= private->hw_frame_size) {
+            if (avail > private->resample_buf_cap) {
+                Uint8 *nb = (Uint8 *)SDL_realloc(private->resample_buf, (size_t)avail);
+                if (!nb) {
+                    return;
+                }
+                private->resample_buf = nb;
+                private->resample_buf_cap = avail;
+            }
+            int got = SDL_AudioStreamGet(private->resample_stream, private->resample_buf, avail);
+            if (got >= private->hw_frame_size) {
+                res = ctx.AAudioStream_write(private->stream, private->resample_buf,
+                                             got / private->hw_frame_size, timeoutNanoseconds);
+            }
+        }
+    } else {
+        res = ctx.AAudioStream_write(private->stream, private->mixbuf,
+                                     private->mixlen / private->frame_size, timeoutNanoseconds);
+    }
+    if (res < 0) {
+        LOGI("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+        if (RecoverAAudioDevice(this) < 0) {
+            return;  /* oh well, we went down hard. */
+        }
+    } else {
+        LOGI("SDL AAudio play: %d frames, wanted:%d frames", (int)res, private->mixlen / private->frame_size);
+    }""",
+)
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_resume_flag_recover",
+    """        if (private->stream) {
+            aaudio_result_t res = ctx.AAudioStream_requestStart(private->stream);
+            if (res != AAUDIO_OK) {
+                LOGI("SDL Failed AAudioStream_requestStart %d", res);
+                SDL_SetError("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+            }
+        }
+        SDL_UnlockMutex(audioDevice->mixer_lock);""",
+    """        if (private->stream) {
+            aaudio_result_t res = ctx.AAudioStream_requestStart(private->stream);
+            if (res != AAUDIO_OK) {
+                LOGI("SDL Failed AAudioStream_requestStart %d", res);
+                SDL_SetError("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+                __atomic_store_n(&private->needs_recover, 1, __ATOMIC_RELEASE);
+            }
+        }
+        SDL_UnlockMutex(audioDevice->mixer_lock);""",
+)
+
+c_out = c_text.replace("\n", c_nl).encode("utf-8")
+if c_out != c_raw:
+    c_path.write_bytes(c_out)
+    print(f"[patch] Applied AAudio disconnect recovery & resampling patch to {c_path}")
+else:
+    print(f"[patch] AAudio disconnect recovery patch already present in {c_path}")
+PY
+
 rm -rf "$BUILD_DIR" "$INSTALL_PREFIX"
 mkdir -p "$BUILD_DIR" "$INSTALL_PREFIX"
 
@@ -287,7 +576,7 @@ cmake -G Ninja \
     -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
-    -DCMAKE_C_FLAGS="-O2 -march=armv8.2-a+crypto+fp16" \
+    -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+crypto+fp16" \
     -DSDL_SHARED=ON \
     -DSDL_STATIC=ON \
     -DSDL_TEST=OFF \

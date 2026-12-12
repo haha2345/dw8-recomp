@@ -80,6 +80,14 @@ if ($Mode -eq "Minimal") {
     Write-Host "  Pushing full RES/ (10,909 files, ~17.4 GB) via adb push..."
     & adb push "$ResDir\." "$DeviceDir/RES/"
     if ($LASTEXITCODE -ne 0) { throw "adb push failed for RES/" }
+
+    $ResEmpDir = Join-Path $GameDir "RES_EMP"
+    if (Test-Path $ResEmpDir) {
+        Write-Host "  Pushing RES_EMP/ via adb push..."
+        & adb shell "mkdir -p '$DeviceDir/RES_EMP'"
+        & adb push "$ResEmpDir\." "$DeviceDir/RES_EMP/"
+        if ($LASTEXITCODE -ne 0) { throw "adb push failed for RES_EMP/" }
+    }
     Write-Host "`n[OK] Full DW8 package ready on RP6 (~24.1 GB)!" -ForegroundColor Green
 }
 

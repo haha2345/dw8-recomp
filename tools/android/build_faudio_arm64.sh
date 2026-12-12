@@ -129,7 +129,7 @@ cmake -G Ninja \
     -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_FLAGS="-O2 -fPIC -march=armv8.2-a+crypto+fp16" \
+    -DCMAKE_C_FLAGS="-O3 -fPIC -march=armv8.2-a+crypto+fp16" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_SDL3=OFF \
     -DBUILD_TESTS=OFF \
