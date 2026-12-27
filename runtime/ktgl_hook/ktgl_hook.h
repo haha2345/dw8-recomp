@@ -104,6 +104,7 @@ void dw8_ktgl_const_set_vs_i(uint32_t start, const int32_t *data, uint32_t count
 void dw8_ktgl_const_set_ps_i(uint32_t start, const int32_t *data, uint32_t count);
 void dw8_ktgl_const_set_vs_b(uint32_t start, const int32_t *data, uint32_t count);
 void dw8_ktgl_const_set_ps_b(uint32_t start, const int32_t *data, uint32_t count);
+void dw8_ktgl_reset_constants(void);
 
 const dw8_ktgl_const_state_t *dw8_ktgl_get_const_state(void);
 

@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.2`/`M2.6a` ✅，`4/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.2`/`M2.6a`–`b` ✅，`5/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -68,9 +68,9 @@
   - **改动**：新 `d3d9_fmt_table.{h,c}`、`tests/host_d3d9_bc_test.cpp`；改 `d3d9_shim.c`、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m2` 三方注册表（`synced=33`）。
   - **实测 PASS**：57 格式统一（`G16R16F=4B`/`R16F=2B`/`RG32F=8B`），32B COM 头冻结（`smoke_test` PASS）+`g_subres_parent` 偏移/Volume `level>0`；原生 BC1–5（`ATI2 {G,R,1,1}`）vs 软解 `52.52–61.95 dB`（`DEVICE_LOST` `99.00 dB`）、显存/阴影 **`-81.25%`**；顺修 `VUID-00922`；`--mode vvl` `VUID=0`/`sim_viol=0`，`--phase-a` `32/32`、`M2.0..2.6a` `18/18`、`test_phase_b_gates` `29/29` PASS。
 
-- [ ] **`M2.6b`：StateBlock/Gamma/Reset、2P Clear、`"D8V2"` 双面模板与收口（`WP-B5b` | `P1-10/11`, `P2-04`, `NEW-B06/07`）**
-  - **改动**：新 `tests/host_d3d9_state_test.cpp`；改 `d3d9_shim.c`、`d3d9_ctab.c:920`、`vk_adreno_{internal.h,core.cpp,ops.cpp}`（含 `ENC_OP_CLEAR`/`ENC_OP_DRAW` dispatch）、`ktgl_hook.cpp`。
-  - **DoD**：StateBlock 扩至 21 采样器/16 流/全状态（300 轮 `0` 失配），补 `GetViewport`/`GetScissorRect`/`IBUFFER vtbl`（`P2-04`）与 6 处 `1920×1200` 回退收口（`P1-10`），`dev_Reset` 清 `g_vk_live`+KTGL 常量，超分后挂 `256×3` Gamma LUT；`dw8_vk_clear` 交集+DRS `sx/sy` `VkClearRect[]`（修 2P 分屏）、动态 `BLEND_CONSTANTS`/因子 `12,13`/模板掩码；双面模板 `17 bit` 复用 `PsoKey::depth_stencil_key[6..22]` 保 `64B` `"D8V2"` 兼容；惰性 RT 快照、`D32F/D16` 偏移及 `ctab_SetIntArray` 零填充+16 钳制（ASan PASS、2P `VUID==0`、`host_d3d9_state_test` 离线合成 Lavapipe vs CPU + 静态 `dxvk_ref_3040x1904.ppm` **`PSNR>=35 dB`**）。
+- [x] **`M2.6b`：StateBlock/Gamma/Reset、2P Clear、`"D8V2"` 双面模板与收口（`WP-B5b` | `P1-10/11`, `P2-04`, `NEW-B06/07`）**
+  - **改动**：新 `tests/host_d3d9_state_test.cpp`；改 `d3d9_shim.c`、`d3d9_ctab.c`、`vk_adreno_{backend.h,internal.h,core.cpp,ops.cpp}`、`ktgl_hook.{h,cpp}`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
+  - **实测 PASS**：StateBlock 21 采样器/16 流 300 轮 `0` 失配，补 `GetViewport`/`GetScissorRect`/`IBUFFER` 与 6 处 `1920×1200` 收口，`dev_Reset` 清 `g_vk_live`+KTGL；2P DRS `VkClearRect[]`、冻结 `64B` `"D8V2"` `depth_stencil_key[6..22]` 双面模板、超分后 `256×3` Gamma（`fp16=0`）、惰性 RT 快照、`D16/D24/D32F` 偏移、`ctab_SetIntArray` ASan 全绿；离线合成 **`58.06 dB`** + `dxvk_ref` **`50.32 dB`**；`--mode vvl` `103.18s` `VUID=0`/`sim_viol=0`；`--phase-a` `32/32`、`M2.0..2.6b` `21/21`、`test_phase_b` `32/32` PASS。
 
 - [ ] **`M2.7`：电源治理、FDM 解耦、纯 C 虚拟 `120Hz` 节奏与帧步器（`WP-B6` | `P1-12/13`, `D-13/17`, `NEW-B01/02/03/10`）**
   - **改动**：新 `dw8_{present_pacer,frame_step_gov}.{h,c}`、`{DisplayMode,Power}Policy.kt`、`tests/host_pacer_power_test.c`、`DisplayModePolicyJvmTests.kt`；改 `dw8_telemetry.c`、`vk_adreno_core.cpp:585,2722-2729,3034`、`vk_adreno_ops.cpp`、`misc_win32_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`；同步 `m4` 三方注册表与 `SRC_FILES`。

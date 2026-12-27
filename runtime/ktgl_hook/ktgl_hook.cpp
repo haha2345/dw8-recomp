@@ -710,6 +710,16 @@ void dw8_ktgl_const_set_ps_b(uint32_t start, const int32_t *data, uint32_t count
     g_ktgl.stats.const_raw_calls++;
 }
 
+void dw8_ktgl_reset_constants(void) {
+    uint32_t next_vs_gen = g_ktgl.consts.vs_generation + 1u;
+    uint32_t next_ps_gen = g_ktgl.consts.ps_generation + 1u;
+    std::memset(&g_ktgl.consts, 0, sizeof(g_ktgl.consts));
+    g_ktgl.consts.vs_generation = next_vs_gen ? next_vs_gen : 1u;
+    g_ktgl.consts.ps_generation = next_ps_gen ? next_ps_gen : 1u;
+    g_ktgl.consts.vs_aux_dirty  = 1u;
+    g_ktgl.consts.ps_aux_dirty  = 1u;
+}
+
 const dw8_ktgl_const_state_t *dw8_ktgl_get_const_state(void) {
     return &g_ktgl.consts;
 }

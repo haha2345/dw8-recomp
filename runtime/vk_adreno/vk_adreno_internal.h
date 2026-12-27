@@ -271,6 +271,9 @@ struct VkDispatch {
     PFN_vkCmdClearAttachments pfn_vkCmdClearAttachments = nullptr;
     PFN_vkCmdSetDepthBias pfn_vkCmdSetDepthBias = nullptr;
     PFN_vkCmdSetStencilReference pfn_vkCmdSetStencilReference = nullptr;
+    PFN_vkCmdSetBlendConstants pfn_vkCmdSetBlendConstants = nullptr;
+    PFN_vkCmdSetStencilCompareMask pfn_vkCmdSetStencilCompareMask = nullptr;
+    PFN_vkCmdSetStencilWriteMask pfn_vkCmdSetStencilWriteMask = nullptr;
     PFN_vkCmdFillBuffer pfn_vkCmdFillBuffer = nullptr;
     PFN_vkCmdBindTileMemoryQCOM pfn_vkCmdBindTileMemoryQCOM = nullptr;
     PFN_vkGetDeviceFaultInfoEXT pfn_vkGetDeviceFaultInfoEXT = nullptr;
@@ -313,17 +316,33 @@ enum EncOp : uint16_t {
     ENC_OP_FLUSH = 10,
     ENC_OP_SHUTDOWN = 11,
     ENC_OP_COPY_IMAGE = 12,
+    ENC_OP_COPY_BUF_TO_IMG = 13,
 };
 
 struct EncCopyImagePayload {
     uint32_t frame_idx;
     uint32_t aspect;
+    int32_t  src_x;
+    int32_t  src_y;
+    int32_t  dst_x;
+    int32_t  dst_y;
     uint32_t w;
     uint32_t h;
     uint32_t src_layout;
     uint32_t dst_layout;
     uint64_t src_img_u64;
     uint64_t dst_img_u64;
+};
+
+struct EncCopyBufToImgPayload {
+    uint32_t frame_idx;
+    uint32_t buf_off;
+    uint32_t w;
+    uint32_t h;
+    uint32_t dst_layout;
+    uint32_t _pad;
+    uint64_t buf_u64;
+    uint64_t img_u64;
 };
 
 struct EncBeginFramePayload {
@@ -372,7 +391,8 @@ struct EncBeginRenderingPayload {
     int      clear_depth;
     uint8_t  discard_depth_store;
     uint8_t  has_bcr;
-    uint8_t  _pad_br[6];
+    uint8_t  has_stencil;
+    uint8_t  _pad_br[5];
     uint64_t color_view_u64[4];
     uint64_t depth_view_u64;
     uint32_t bcr_slot_idx;
@@ -391,13 +411,18 @@ struct EncEndRenderingPayload {
     uint32_t bcr_ps_or_draws;
 };
 
+constexpr uint32_t kEncMaxClearRects = 16u;
+constexpr uint32_t kEncMaxPacketBytes = 2048u;
+
 struct EncClearPayload {
     uint32_t frame_idx;
     uint32_t att_cnt;
-    uint32_t w;
-    uint32_t h;
+    uint32_t rect_cnt;
+    uint32_t _pad_clr;
     VkClearAttachment atts[5];
+    VkClearRect rects[kEncMaxClearRects];
 };
+static_assert(sizeof(EncClearPayload) <= kEncMaxPacketBytes, "EncClearPayload must fit in enc worker packet buffer");
 
 struct EncDrawPayload {
     uint32_t frame_idx;
@@ -424,7 +449,11 @@ struct EncDrawPayload {
     float    depth_bias_slope;
     float    depth_bias_clamp;
     uint32_t stencil_ref;
+    float    blend_consts[4];
+    uint32_t stencil_compare_mask;
+    uint32_t stencil_write_mask;
 };
+static_assert(sizeof(EncDrawPayload) <= kEncMaxPacketBytes, "EncDrawPayload must fit in enc worker packet buffer");
 
 struct EncCopyImgToBufPayload {
     uint32_t frame_idx;
@@ -581,6 +610,19 @@ struct TextureObj {
     uint32_t depth_copy_h = 0;
     uint8_t  depth_copy_dirty = 1;
     uint8_t  _pad_dcopy[3] = {};
+    VkImage  color_copy_img = VK_NULL_HANDLE; /* lazy DRS-scaled snapshot for active color RT sampling */
+    VkDeviceMemory color_copy_mem = VK_NULL_HANDLE;
+    VkImageView color_copy_view = VK_NULL_HANDLE;
+    VkImageView color_copy_view_srgb = VK_NULL_HANDLE;
+    VkImageLayout color_copy_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    uint32_t color_copy_w = 0;
+    uint32_t color_copy_h = 0;
+    int32_t  color_dirty_x0 = 0;
+    int32_t  color_dirty_y0 = 0;
+    int32_t  color_dirty_x1 = 0;
+    int32_t  color_dirty_y1 = 0;
+    uint8_t  color_copy_dirty = 1;
+    uint8_t  _pad_ccopy[3] = {};
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     int      is_rt = 0;
     int      is_depth = 0;
@@ -692,6 +734,13 @@ struct FrameSync {
     std::vector<OverflowDynBuf> overflow_geoms;
     VkDescriptorPool desc_pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> overflow_desc_pools;
+    VkDescriptorSet cached_set0 = VK_NULL_HANDLE;
+    VkBuffer cached_set0_ub0 = VK_NULL_HANDLE;
+    VkBuffer cached_set0_ub1 = VK_NULL_HANDLE;
+    VkDescriptorSet cached_set1 = VK_NULL_HANDLE;
+    VkDescriptorImageInfo cached_set1_imgs[kMaxSamplers]{};
+    VkDescriptorSet cached_set2 = VK_NULL_HANDLE;
+    VkDescriptorImageInfo cached_set2_lrs[5]{};
     std::vector<VkImageView> deferred_views;
     std::vector<VkImage> deferred_images;
     std::vector<VkBuffer> deferred_buffers;
@@ -764,10 +813,17 @@ struct AdrenoBackend {
     uint32_t depth_d3d_fmt = 75;   /* D3DFMT_D24S8 */
     VkFormat depth_vk_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
 
-    /* Offscreen 3D scene RT + Depth + optional 32x32 FDM map + UI/Composite RT + 1x1 white dummy */
+    /* Offscreen 3D scene RT + Depth + optional 32x32 FDM map + UI/Composite RT + Gamma LUT/Out + 1x1 white dummy */
     TextureObj scene_rt{};
     TextureObj scene_depth{};
     TextureObj composite_rt{};
+    TextureObj gamma_out_rt{};
+    TextureObj gamma_lut_tex{};
+    VkSampler gamma_lut_sampler = VK_NULL_HANDLE;
+    uint16_t gamma_ramp[3][256]{};
+    int gamma_is_identity = 1;
+    int gamma_lut_dirty = 1;
+    std::vector<uint32_t> gamma_lut_spv_words;
     TextureObj fdm_map{};
     TextureObj dummy_white_tex{};
     int scene_touched_this_frame = 0;
@@ -836,6 +892,7 @@ struct AdrenoBackend {
     VkShaderModule builtin_ps_sgsr2_up = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_cas = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_spatial_cr_cas = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_gamma_lut = VK_NULL_HANDLE;
 
     /* DRS 0..4 state & cooldown hysteresis */
     int drs_level = 0;
@@ -868,10 +925,12 @@ struct AdrenoBackend {
     uint32_t bound_vdecl = 0;
     uint32_t bound_fvf = 0;
     uint32_t bound_ib = 0;
-    uint32_t bound_vb[4] = {};
-    uint32_t bound_vb_off[4] = {};
-    uint32_t bound_vb_stride[4] = {};
+    uint32_t bound_vb[16] = {};
+    uint32_t bound_vb_off[16] = {};
+    uint32_t bound_vb_stride[16] = {};
     uint32_t bound_tex[kMaxSamplers] = {};
+    uint32_t bound_dmap_tex = 0;
+    uint32_t dmap_sampler_states[16] = {};
     uint32_t bound_rt[4] = {};
     uint32_t bound_ds = 0;
     uint32_t render_states[256] = {};
@@ -951,6 +1010,18 @@ void emit_breadcrumb_fill(AdrenoBackend &b, VkCommandBuffer cmd, uint32_t slot_i
                           uint32_t vs_hash32, uint32_t ps_or_draws);
 void dump_device_fault_and_breadcrumbs(AdrenoBackend &b, const char *reason);
 void reset_depth_copy_meta(TextureObj &t);
+void reset_gamma_ramp_identity(AdrenoBackend &b);
+inline bool vk_format_has_stencil(VkFormat fmt) {
+    return fmt == VK_FORMAT_D24_UNORM_S8_UINT ||
+           fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           fmt == VK_FORMAT_D16_UNORM_S8_UINT ||
+           fmt == VK_FORMAT_S8_UINT;
+}
+inline VkImageAspectFlags vk_depth_aspect_for_format(VkFormat fmt) {
+    return vk_format_has_stencil(fmt)
+               ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+               : VK_IMAGE_ASPECT_DEPTH_BIT;
+}
 void apply_drs_resize_now(AdrenoBackend &b, int target_level, int want_drs, bool force_recreate_rt);
 bool spv_strict_options_enabled();
 dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32 = nullptr);

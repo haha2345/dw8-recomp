@@ -924,10 +924,18 @@ static void ctab_SetIntArray(CPU *c) {
     if (pn && cnt > 0 && ctab_resolve_node_copy(DW8_ARG(c, 0), DW8_ARG(c, 2), &is_ps, &node)) {
         const ctab_node_t *n = &node;
         __atomic_fetch_add(&g_ctab_stat_sets, 1u, __ATOMIC_RELAXED);
-        uint32_t regs = (cnt + 3u) / 4u;
-        if (regs > n->reg_count) regs = n->reg_count;
-        if (n->reg_set == DW8_D3DXRS_INT4) {
-            dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, (const int32_t *)DW8_PTR(pn), regs);
+        if (n->reg_set == DW8_D3DXRS_INT4 && n->reg_index < 16u) {
+            uint32_t max_regs = 16u - n->reg_index;
+            uint32_t regs = (cnt + 3u) / 4u;
+            if (regs > n->reg_count) regs = n->reg_count;
+            if (regs > max_regs) regs = max_regs;
+            if (regs > 0u) {
+                int32_t staging[64] = {0};
+                uint32_t copy_ints = regs * 4u;
+                if (cnt < copy_ints) copy_ints = cnt;
+                memcpy(staging, DW8_PTR(pn), (size_t)copy_ints * sizeof(int32_t));
+                dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, staging, regs);
+            }
         }
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);

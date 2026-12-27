@@ -1426,6 +1426,220 @@ class TestM26aGatesDoubleBlind(unittest.TestCase):
             self.assertIn("VUID-00922", r7["detail"])
 
 
+class TestM26bGatesDoubleBlind(unittest.TestCase):
+    def _stage_m26b_fixture(self, root: Path) -> None:
+        for rel in (
+            "runtime/d3d9_bridge/d3d9_shim.c",
+            "runtime/d3d9_bridge/d3d9_ctab.c",
+            "runtime/ktgl_hook/ktgl_hook.h",
+            "runtime/ktgl_hook/ktgl_hook.cpp",
+            "runtime/vk_adreno/vk_adreno_internal.h",
+            "runtime/vk_adreno/vk_adreno_core.cpp",
+            "runtime/vk_adreno/vk_adreno_ops.cpp",
+        ):
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def _valid_state_report(self, **overrides: object) -> dict:
+        rep: dict = {
+            "status": "PASS",
+            "sizeof_pso_key": 64,
+            "prewarm_magic_hex": "0x32563844",
+            "gamma_spv_fp16_types": 0,
+            "stateblock_rounds": 300,
+            "stateblock_mismatches": 0,
+            "split_screen_2p_clear_isolated": True,
+            "two_sided_stencil_d8v2_64b": True,
+            "post_cas_gamma_lut_256x3": True,
+            "lazy_color_rt_snapshot": True,
+            "depth_bias_d16_d24_d32f": True,
+            "ctab_set_int_array_asan_guard": True,
+            "synthetic_psnr_db": 52.30,
+            "dxvk_ref_psnr_db": 46.80,
+            "vuid_errors": 0,
+            "sim_violations": 0,
+        }
+        rep.update(overrides)
+        return rep
+
+    def test_stateblock_1920_ibuffer_and_ctab_double_blind(self) -> None:
+        real_res = pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(REPO_ROOT)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m26b_fixture(root)
+            self.assertEqual(pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(root)["status"], "PASS")
+
+            shim_p = root / "runtime" / "d3d9_bridge" / "d3d9_shim.c"
+            orig_shim = shim_p.read_text(encoding="utf-8")
+
+            # Fault 1: re-introduce hardcoded 1920 / 1200 fallback inside dev_GetDisplayMode -> MUST FAIL
+            shim_p.write_text(
+                orig_shim.replace(
+                    "d3d9_get_active_bb_dims(self, &w, &h);",
+                    "w = 1920u; h = 1200u;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r1 = pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(root)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("1920", r1["detail"])
+
+            # Fault 2: revert DW8_D3D9_KIND_IBUFFER back to get_buffer_vtbl() -> MUST FAIL
+            shim_p.write_text(
+                orig_shim.replace(
+                    "vtbl = get_ibuffer_vtbl(fmt == 102u);",
+                    "vtbl = get_buffer_vtbl();",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r2 = pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(root)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("DW8_D3D9_KIND_IBUFFER", r2["detail"])
+
+            # Fault 3: drop dw8_ktgl_reset_constants() from dev_Reset -> MUST FAIL
+            shim_p.write_text(
+                orig_shim.replace("dw8_ktgl_reset_constants();", "/* dropped */", 2),
+                encoding="utf-8",
+            )
+            r3 = pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(root)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("dw8_ktgl_reset_constants", r3["detail"])
+            shim_p.write_text(orig_shim, encoding="utf-8")
+
+            # Fault 4: revert ctab_SetIntArray to pass raw unpadded DW8_PTR(pn) -> MUST FAIL
+            ctab_p = root / "runtime" / "d3d9_bridge" / "d3d9_ctab.c"
+            orig_ctab = ctab_p.read_text(encoding="utf-8")
+            ctab_p.write_text(
+                orig_ctab.replace(
+                    "dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, staging, regs);",
+                    "dw8_d3d9_set_shader_const_i((int)is_ps, n->reg_index, (const int32_t *)DW8_PTR(pn), regs);",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r4 = pb.check_m26b_stateblock_1920_ibuffer_and_ctab_guard(root)
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("DW8_PTR(pn)", r4["detail"])
+
+    def test_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias_double_blind(self) -> None:
+        real_res = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(REPO_ROOT)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m26b_fixture(root)
+            self.assertEqual(pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)["status"], "PASS")
+
+            vk_h = root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+            orig_h = vk_h.read_text(encoding="utf-8")
+
+            # Fault 1: bump prewarm magic to "D8V3" (0x33563844u) -> MUST FAIL
+            vk_h.write_text(orig_h.replace("0x32563844u", "0x33563844u", 1), encoding="utf-8")
+            r1 = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("kPrewarmMagicDw8Vk", r1["detail"])
+
+            # Fault 2: add extra field to PsoKey breaking frozen 64B layout -> MUST FAIL
+            vk_h.write_text(
+                orig_h.replace("uint32_t _pad = 0;", "uint32_t _pad = 0;\n    uint32_t extra_back_stencil = 0;", 1),
+                encoding="utf-8",
+            )
+            r2 = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("64B", r2["detail"])
+            vk_h.write_text(orig_h, encoding="utf-8")
+
+            # Fault 3: inject forbidden VK_EXT_attachment_feedback_loop_layout or OpTypeFloat 16 -> MUST FAIL
+            vk_core = root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+            orig_core = vk_core.read_text(encoding="utf-8")
+            vk_core.write_text(
+                orig_core + '\nconst char *kBadExt = "VK_EXT_attachment_feedback_loop_layout";\n',
+                encoding="utf-8",
+            )
+            r3 = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("VK_EXT_attachment_feedback_loop_layout", r3["detail"])
+
+            vk_core.write_text(
+                orig_core.replace("opw(22u /* OpTypeFloat */, 3u), 8u, 32u,", "opw(22u, 3u), 8u, 16u,", 1),
+                encoding="utf-8",
+            )
+            r4 = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("OpTypeFloat", r4["detail"])
+            vk_core.write_text(orig_core, encoding="utf-8")
+
+            # Fault 4: hardcode stencil_compare_mask = 0xFFu in prepare_draw_packet -> MUST FAIL
+            vk_ops = root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+            orig_ops = vk_ops.read_text(encoding="utf-8")
+            vk_ops.write_text(
+                orig_ops.replace("pkt.stencil_compare_mask = b.render_states[58];", "pkt.stencil_compare_mask = 0xFFu;", 1),
+                encoding="utf-8",
+            )
+            r5 = pb.check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(root)
+            self.assertEqual(r5["status"], "FAIL")
+            self.assertIn("stencil", r5["detail"])
+            vk_ops.write_text(orig_ops, encoding="utf-8")
+
+    def test_live_state_psnr_and_vvl_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rep_p = root / "m26b_report.json"
+            vvl_p = root / "vvl_summary.json"
+            rep_p.write_text(json.dumps(self._valid_state_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "pass": True, "vuid_errors": 0, "sim_violations": 0}]}),
+                encoding="utf-8",
+            )
+
+            # Positive control
+            ok_res = pb.check_m26b_live_state_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False
+            )
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: stateblock_mismatches > 0 -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_state_report(stateblock_mismatches=1)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 2: sizeof_pso_key != 64 or prewarm_magic_hex != 0x32563844 -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_state_report(sizeof_pso_key=68)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+            rep_p.write_text(json.dumps(self._valid_state_report(prewarm_magic_hex="0x33563844")), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 3: synthetic_psnr_db < 35.0 or dxvk_ref_psnr_db < 35.0 -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_state_report(synthetic_psnr_db=31.5)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+            rep_p.write_text(json.dumps(self._valid_state_report(dxvk_ref_psnr_db=34.8)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 4: vuid_errors > 0 -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_state_report(vuid_errors=1)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m26b_live_state_psnr_and_vvl(root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_state_test=False)["status"],
+                "FAIL",
+            )
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:

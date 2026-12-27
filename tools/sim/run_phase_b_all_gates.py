@@ -2569,8 +2569,439 @@ def check_m26a_native_bc_swizzle_psnr_and_vvl(
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.6a active)
+# M2.6b Checks: StateBlock/Gamma/Reset, 2P Clear, Frozen 64B D8V2 Two-Sided
+#               Stencil, Lazy Color RT Snapshot, Depth Bias & ctab ASan Fix
 # ---------------------------------------------------------------------------
+
+M26B_MIN_PSNR_DB = 35.0
+M26B_MIN_SB_ROUNDS = 300
+M26B_FORBIDDEN_VK_EXTS = (
+    "VK_EXT_shader_object",
+    "VK_KHR_swapchain_maintenance1",
+    "VK_EXT_present_timing",
+    "VK_KHR_present_wait",
+    "VK_KHR_present_wait2",
+    "VK_EXT_extended_dynamic_state3",
+    "VK_KHR_maintenance8",
+    "VK_EXT_attachment_feedback_loop_layout",
+    "VK_KHR_unified_image_layouts",
+    "VK_AMD_buffer_marker",
+)
+
+
+def check_m26b_stateblock_1920_ibuffer_and_ctab_guard(repo_root: Path) -> dict:
+    errs: List[str] = []
+    shim_c = repo_root / "runtime" / "d3d9_bridge" / "d3d9_shim.c"
+    ctab_c = repo_root / "runtime" / "d3d9_bridge" / "d3d9_ctab.c"
+    ktgl_h = repo_root / "runtime" / "ktgl_hook" / "ktgl_hook.h"
+    ktgl_cpp = repo_root / "runtime" / "ktgl_hook" / "ktgl_hook.cpp"
+
+    for p in (shim_c, ctab_c, ktgl_h, ktgl_cpp):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.6b", "stateblock_1920_ibuffer_and_ctab_guard", False, detail="; ".join(errs), scope_tier="core")
+
+    shim_clean = _strip_c_comments_m26a(shim_c.read_text(encoding="utf-8", errors="replace"))
+    ctab_clean = _strip_c_comments_m26a(ctab_c.read_text(encoding="utf-8", errors="replace"))
+    kh_clean = _strip_c_comments_m26a(ktgl_h.read_text(encoding="utf-8", errors="replace"))
+    kcpp_clean = _strip_c_comments_m26a(ktgl_cpp.read_text(encoding="utf-8", errors="replace"))
+
+    # 1. 6x hardcoded 1920x1200 fallback convergence (outside kShimStdModes mode table)
+    if "d3d9_get_active_bb_dims" not in shim_clean:
+        errs.append("d3d9_shim.c missing d3d9_get_active_bb_dims helper")
+    shim_no_modes = re.sub(r"kShimStdModes\s*\[[^\]]*\]\s*=\s*\{[\s\S]*?\}\s*;", "", shim_clean)
+    if re.search(r"\b1920u?\b[\s\S]{0,120}?\b1200u?\b", shim_no_modes):
+        errs.append("d3d9_shim.c still contains hardcoded 1920x1200 fallback outside kShimStdModes")
+    for fn_name in (
+        "vk_reset_surface_singletons",
+        "dev_GetDisplayMode",
+        "dev_Reset",
+        "dev_GetViewport",
+        "d3d9_GetAdapterDisplayMode",
+        "d3d9_CreateDevice",
+    ):
+        fb = _extract_c_func_body_m26a(shim_clean, fn_name)
+        if not fb:
+            errs.append(f"d3d9_shim.c missing {fn_name}")
+        elif re.search(r"\b(?:1920|1200)u?\b", fb):
+            errs.append(f"{fn_name} still contains hardcoded 1920/1200 literal")
+
+    # 2. Expanded StateBlock (21 samplers, 16 vertex streams, dynamic slots, GetViewport/GetScissorRect)
+    if not re.search(r"#\s*define\s+DW8_SC_MAX_SAMPLERS\s+21u?\b", shim_clean):
+        errs.append("d3d9_shim.c DW8_SC_MAX_SAMPLERS != 21")
+    for tok in (
+        "ss_val[DW8_SC_MAX_SAMPLERS][16]",
+        "tex_va[DW8_SC_MAX_SAMPLERS]",
+        "stream_vb[16]",
+        "stream_freq[16]",
+        "vk_sb_alloc_slot",
+        "vk_sb_release_slot",
+        "vk_sb_shutdown_all",
+        "dev_GetViewport",
+        "dev_GetScissorRect",
+        "dev_GetStreamSourceFreq",
+    ):
+        if tok not in shim_clean:
+            errs.append(f"d3d9_shim.c missing M2.6b StateBlock/getter token: {tok}")
+
+    # 3. DW8_D3D9_KIND_IBUFFER vtbl fix (GAP-P2-04)
+    alloc_obj_body = _extract_c_func_body_m26a(shim_clean, "dw8_d3d9_alloc_guest_obj") or ""
+    if not alloc_obj_body:
+        errs.append("d3d9_shim.c missing dw8_d3d9_alloc_guest_obj")
+    else:
+        ib_m = re.search(r"case\s+DW8_D3D9_KIND_IBUFFER\s*:([\s\S]{0,320}?)(?:case\s+DW8_D3D9_KIND_|default\s*:)", alloc_obj_body)
+        ib_seg = ib_m.group(1) if ib_m else ""
+        if "get_ibuffer_vtbl" not in ib_seg or "get_buffer_vtbl" in ib_seg:
+            errs.append("DW8_D3D9_KIND_IBUFFER in dw8_d3d9_alloc_guest_obj does not bind get_ibuffer_vtbl")
+
+    # 4. dev_Reset resets g_vk_live + KTGL cached constants + Gamma ramp
+    reset_body = _extract_c_func_body_m26a(shim_clean, "dev_Reset") or ""
+    for rtok in ("vk_sb_seed_defaults", "dw8_ktgl_reset_constants", "dw8_vk_set_gamma_ramp"):
+        if rtok not in reset_body:
+            errs.append(f"dev_Reset missing {rtok}")
+    if "dw8_ktgl_reset_constants" not in kh_clean or "dw8_ktgl_reset_constants" not in kcpp_clean:
+        errs.append("ktgl_hook missing dw8_ktgl_reset_constants declaration/implementation")
+
+    # 5. ctab_SetIntArray ASan & tail zero-padding fix
+    ctab_body = _extract_c_func_body_m26a(ctab_clean, "ctab_SetIntArray") or ""
+    if not ctab_body:
+        errs.append("d3d9_ctab.c missing ctab_SetIntArray")
+    else:
+        if not re.search(r"int32_t\s+staging\s*\[\s*64\s*\]\s*=\s*\{\s*0\s*\}", ctab_body):
+            errs.append("ctab_SetIntArray missing zero-initialized int32_t staging[64] = {0}")
+        if "16u - n->reg_index" not in ctab_body or "n->reg_index < 16u" not in ctab_body:
+            errs.append("ctab_SetIntArray missing 16 int4 register clamp")
+        if re.search(r"dw8_d3d9_set_shader_const_i\s*\([^;]*DW8_PTR\s*\(\s*pn\s*\)", ctab_body):
+            errs.append("ctab_SetIntArray still passes unpadded DW8_PTR(pn) directly to dw8_d3d9_set_shader_const_i")
+
+    ok = len(errs) == 0
+    detail = (
+        "sb=21samp_16streams_dyn 1920x1200_converged=6_of_6 ibuffer_vtbl=ok reset_ktgl=ok ctab_staging64=ok"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.6b", "stateblock_1920_ibuffer_and_ctab_guard", ok, detail=detail, scope_tier="core")
+
+
+def check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(repo_root: Path) -> dict:
+    errs: List[str] = []
+    vk_h = repo_root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+    vk_core = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+
+    for p in (vk_h, vk_core, vk_ops):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.6b", "frozen_d8v2_64b_clear_gamma_rtsnap_depthbias", False, detail="; ".join(errs), scope_tier="core")
+
+    h_clean = _strip_c_comments_m26a(vk_h.read_text(encoding="utf-8", errors="replace"))
+    c_clean = _strip_c_comments_m26a(vk_core.read_text(encoding="utf-8", errors="replace"))
+    o_clean = _strip_c_comments_m26a(vk_ops.read_text(encoding="utf-8", errors="replace"))
+
+    # 1. Zero forbidden Vulkan extensions across vk_adreno (excluding kForbiddenExts denylist guard table)
+    c_no_denylist = re.sub(r"kForbiddenExts\s*\[[^\]]*\]\s*=\s*\{[\s\S]*?\}\s*;", "", c_clean)
+    for label, txt in (("vk_adreno_internal.h", h_clean), ("vk_adreno_core.cpp", c_no_denylist), ("vk_adreno_ops.cpp", o_clean)):
+        for ext in M26B_FORBIDDEN_VK_EXTS:
+            if re.search(rf"\b{re.escape(ext)}\b", txt):
+                errs.append(f"forbidden Vulkan extension {ext} referenced in {label}")
+
+    # 2. Frozen sizeof(PsoKey) == 64 & kPrewarmMagicDw8Vk == 0x32563844u ("D8V2")
+    if not re.search(r"static_assert\s*\(\s*sizeof\s*\(\s*PsoKey\s*\)\s*==\s*64\b", h_clean):
+        errs.append("vk_adreno_internal.h missing static_assert(sizeof(PsoKey) == 64)")
+    pso_m = re.search(r"struct\s+PsoKey\s*\{([\s\S]*?)bool\s+operator==", h_clean)
+    if not pso_m:
+        errs.append("vk_adreno_internal.h missing struct PsoKey")
+    else:
+        pso_fields_part = pso_m.group(1)
+        u64_cnt = len(re.findall(r"\buint64_t\s+[A-Za-z_][A-Za-z0-9_]*", pso_fields_part))
+        u32_arr3 = len(re.findall(r"\buint32_t\s+[A-Za-z_][A-Za-z0-9_]*\s*\[\s*3\s*\]", pso_fields_part))
+        u32_all = len(re.findall(r"\buint32_t\s+[A-Za-z_][A-Za-z0-9_]*", pso_fields_part))
+        u32_scalars = u32_all - u32_arr3
+        other_types = re.findall(r"\b(?:uint8_t|uint16_t|int32_t|int64_t|float|double)\s+[A-Za-z_]", pso_fields_part)
+        calc_bytes = u64_cnt * 8 + u32_arr3 * 12 + u32_scalars * 4
+        if calc_bytes != 64 or other_types:
+            errs.append(f"PsoKey layout mutated from frozen 64B (calc_bytes={calc_bytes}, extra={other_types})")
+    if not re.search(r"kPrewarmMagicDw8Vk\s*=\s*0x32563844u?\b", h_clean) or "0x33563844" in h_clean or "D8V3" in h_clean:
+        errs.append("kPrewarmMagicDw8Vk mutated away from frozen 0x32563844u (\"D8V2\")")
+
+    # 3. Async encoder payloads & dispatch + zero OpTypeFloat 16 in spv_gamma
+    if "VkClearRect rects[" not in h_clean or "blend_consts[4]" not in h_clean or "stencil_compare_mask" not in h_clean:
+        errs.append("vk_adreno_internal.h missing updated EncClearPayload / EncDrawPayload fields")
+    enc_body = _extract_c_func_body_m26a(c_clean, "enc_execute_packet") or ""
+    if "p->rect_cnt" not in enc_body or "p->rects)" not in enc_body:
+        errs.append("enc_execute_packet ENC_OP_CLEAR does not dispatch p->rect_cnt / p->rects")
+    for fn_tok in ("pfn_vkCmdSetBlendConstants", "pfn_vkCmdSetStencilCompareMask", "pfn_vkCmdSetStencilWriteMask"):
+        if fn_tok not in enc_body:
+            errs.append(f"enc_execute_packet ENC_OP_DRAW missing {fn_tok}")
+    spv_gamma_m = re.search(r"spv_gamma\s*\[\s*\]\s*=\s*\{([\s\S]*?)\};", c_clean)
+    if not spv_gamma_m:
+        errs.append("vk_adreno_core.cpp missing spv_gamma[] builtin shader")
+    else:
+        spv_body = spv_gamma_m.group(1)
+        if re.search(r"opw\s*\(\s*22u?\s*,\s*3u?\s*\)\s*,\s*\d+u?\s*,\s*16u?\b", spv_body):
+            errs.append("spv_gamma[] contains forbidden OpTypeFloat 16")
+        if not re.search(r"opw\s*\(\s*22u?\s*,\s*3u?\s*\)\s*,\s*\d+u?\s*,\s*32u?\b", spv_body):
+            errs.append("spv_gamma[] missing pure FP32 OpTypeFloat 32")
+
+    # 4. Two-sided stencil in depth_stencil_key[6..22], dynamic blend/stencil masks, 2P Clear, Gamma LUT, RT snapshot, depth bias
+    pso_ex_body = _extract_c_func_body_m26a(o_clean, "get_or_build_pso_ex") or ""
+    if "two_sided_bits" not in pso_ex_body or "(1u << 6)" not in pso_ex_body or "b.render_states[189]" not in pso_ex_body:
+        errs.append("get_or_build_pso_ex missing 17-bit two-sided stencil packing in depth_stencil_key[6..22]")
+    build_pipe_body = _extract_c_func_body_m26a(o_clean, "build_pipeline_from_attrs") or ""
+    for dtok in (
+        "VK_DYNAMIC_STATE_BLEND_CONSTANTS",
+        "VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK",
+        "VK_DYNAMIC_STATE_STENCIL_WRITE_MASK",
+        "dss.back",
+    ):
+        if dtok not in build_pipe_body:
+            errs.append(f"build_pipeline_from_attrs missing {dtok}")
+    if "VK_BLEND_FACTOR_CONSTANT_COLOR" not in o_clean or "resolve_d3d_both_blend_pair" not in o_clean:
+        errs.append("vk_adreno_ops.cpp missing D3D9 blend factor 12/13/14/15 mapping")
+    prep_body = _extract_c_func_body_m26a(o_clean, "prepare_draw_packet") or ""
+    if "b.render_states[58]" not in prep_body or "b.render_states[59]" not in prep_body:
+        errs.append("prepare_draw_packet does not wire dynamic stencil masks RS[58]/RS[59]")
+    if re.search(r"pkt\.stencil_compare_mask\s*=\s*0x[Ff]{2}u?\b", prep_body):
+        errs.append("prepare_draw_packet hardcodes stencil_compare_mask to 0xFF")
+
+    clear_body = _extract_c_func_body_m26a(o_clean, "dw8_vk_clear") or ""
+    if "clear_rects" not in clear_body or "* sx" not in clear_body or "* sy" not in clear_body or "b.scissor_enable" not in clear_body:
+        errs.append("dw8_vk_clear missing DRS (sx,sy) + viewport + scissor local VkClearRect[] intersection")
+
+    pres_body = _extract_c_func_body_m26a(o_clean, "dw8_vk_present_frame") or ""
+    pos_res = pres_body.find("resolve_scene_to_composite")
+    pos_gam = pres_body.find("apply_post_upscale_gamma_lut")
+    if pos_res < 0 or pos_gam < 0 or pos_gam < pos_res:
+        errs.append("dw8_vk_present_frame must execute apply_post_upscale_gamma_lut strictly AFTER resolve_scene_to_composite")
+    if '"DW8_VK_GAMMA_LUT"' not in o_clean or "!b.gamma_is_identity" not in pres_body:
+        errs.append("dw8_vk_present_frame missing DW8_VK_GAMMA_LUT toggle or identity ramp bypass")
+
+    snap_body = _extract_c_func_body_m26a(o_clean, "ensure_color_rt_snapshot_ready") or ""
+    if not snap_body or '"DW8_VK_RT_SNAPSHOT"' not in o_clean or "* sx" not in snap_body or "* sy" not in snap_body:
+        errs.append("ensure_color_rt_snapshot_ready missing DW8_VK_RT_SNAPSHOT or DRS (sx,sy) region scaling")
+
+    db_body = _extract_c_func_body_m26a(o_clean, "dw8_vk_depth_bias_scale_for_format") or ""
+    for scale_lit in ("65536.0f", "8388608.0f", "16777216.0f"):
+        if scale_lit not in db_body:
+            errs.append(f"dw8_vk_depth_bias_scale_for_format missing {scale_lit}")
+
+    ok = len(errs) == 0
+    detail = (
+        "PsoKey=64B_D8V2_frozen ds_bits_6_22=ok 2P_clear_drs=ok gamma_post_cas=ok rt_snapshot_drs=ok depth_bias_3fmt=ok"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.6b", "frozen_d8v2_64b_clear_gamma_rtsnap_depthbias", ok, detail=detail, scope_tier="core")
+
+
+def check_m26b_live_state_psnr_and_vvl(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    state_test_bin: Optional[Path] = None,
+    report_json_path: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+    run_live_state_test: bool = True,
+) -> dict:
+    errs: List[str] = []
+
+    # 1. Calibrated VVL summary audit (if present)
+    vvl_note = "no_vvl_summary"
+    cand_summaries: List[Path] = []
+    if vvl_summary_path is not None:
+        cand_summaries.append(vvl_summary_path)
+    else:
+        cand_summaries.extend([
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ])
+    for sp in cand_summaries:
+        if not sp.is_file():
+            continue
+        try:
+            sdata = json.loads(sp.read_text(encoding="utf-8"))
+            if "results" in sdata and isinstance(sdata["results"], list):
+                vvl_rows = [r for r in sdata["results"] if isinstance(r, dict) and "LavapipeVVL" in str(r.get("id", ""))]
+                if vvl_rows:
+                    r0 = vvl_rows[0]
+                    vuids = int(
+                        r0["vuid"] if "vuid" in r0 and r0["vuid"] is not None
+                        else (r0["vuid_errors"] if "vuid_errors" in r0 and r0["vuid_errors"] is not None else r0.get("max_vuid", 0))
+                    )
+                    viol = int(
+                        r0["sim_viol"] if "sim_viol" in r0 and r0["sim_viol"] is not None
+                        else (r0.get("sim_violations", 0) or 0)
+                    )
+                    rc_ok = (r0.get("rc", 0) == 0)
+                    pass_ok = (r0.get("pass", True) is not False) and (r0.get("status", "PASS") == "PASS")
+                    if not rc_ok or not pass_ok or sdata.get("overall_pass", True) is False or vuids != 0 or viol != 0:
+                        errs.append(f"VVL summary {sp} failed: status={r0.get('status')} vuids={vuids} sim_viol={viol}")
+                    else:
+                        vvl_note = f"vvl_sim=PASS(vuid={vuids},viol={viol})"
+                        break
+            elif "fast_track" in sdata:
+                fast = {r["id"]: r for r in sdata.get("fast_track", []) if isinstance(r, dict) and "id" in r}
+                ent = fast.get(EXPECTED_VVL_MATRIX_SCENARIO_ID)
+                if ent:
+                    mv = int((ent.get("parsed") or {}).get("max_vuid", 1))
+                    if ent.get("status") != "PASS" or mv != 0:
+                        errs.append(f"{EXPECTED_VVL_MATRIX_SCENARIO_ID} status={ent.get('status')} max_vuid={mv}")
+                    else:
+                        vvl_note = "matrix_vvl=PASS(vuid=0)"
+                        break
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {sp}: {exc}")
+
+    # 2. Live Lavapipe + Khronos VVL host_d3d9_state_test execution & quantitative report audit
+    eff_report = report_json_path if report_json_path is not None else (
+        repo_root / "build" / "host_pc" / "y700_matrix_out" / "m26b_d3d9_state_report.json"
+    )
+    eff_sk = sim_kit if sim_kit is not None else DEFAULT_SIM_KIT
+
+    if run_live_state_test:
+        if state_test_bin is not None:
+            if not state_test_bin.is_file():
+                errs.append(f"missing state_test_bin: {state_test_bin}")
+            else:
+                eff_report.parent.mkdir(parents=True, exist_ok=True)
+                rr = subprocess.run([str(state_test_bin), "--json-out", str(eff_report)], capture_output=True, text=True, timeout=120, check=False)
+                if rr.returncode != 0:
+                    errs.append(f"host_d3d9_state_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
+        elif sys.platform.startswith("linux"):
+            rt_a = repo_root / "build" / "host_pc" / "libdw8_runtime.a"
+            dbg_a = repo_root / "build" / "host_pc" / "libdw8_debug_obs.a"
+            test_cpp = repo_root / "tests" / "host_d3d9_state_test.cpp"
+            bin_out = repo_root / "build" / "host_pc" / "host_d3d9_state_test"
+            sk_a = eff_sk / "build" / "liby700_sim.a" if eff_sk is not None else None
+            lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+            if not lvp_icd.is_file():
+                lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+            if not (rt_a.is_file() and dbg_a.is_file() and test_cpp.is_file() and lvp_icd.is_file()):
+                errs.append("missing Linux host build or Lavapipe ICD for live host_d3d9_state_test")
+            else:
+                need_build = (
+                    not bin_out.is_file()
+                    or test_cpp.stat().st_mtime > bin_out.stat().st_mtime
+                    or rt_a.stat().st_mtime > bin_out.stat().st_mtime
+                )
+                if need_build:
+                    cxx = shutil.which("clang++") or "/usr/bin/clang++"
+                    cmd = [cxx, "-std=c++20", "-O2", "-DDW8_ENABLE_VK_ADRENO=1", "-DDW8_ENABLE_KTGL_HOOK=1"]
+                    if sk_a is not None and sk_a.is_file():
+                        cmd.extend(["-DDW8_USE_Y700_SIM_KIT=1", f"-I{eff_sk / 'include'}"])
+                    cmd.extend([
+                        f"-I{repo_root / 'runtime' / 'd3d9_bridge'}",
+                        f"-I{repo_root / 'runtime' / 'd3d9_bridge' / 'sal_compat'}",
+                        f"-I{repo_root / 'runtime' / 'vk_adreno'}",
+                        f"-I{repo_root / 'runtime' / 'ktgl_hook'}",
+                        f"-I{repo_root / 'runtime' / 'core'}",
+                        f"-I{repo_root / 'runtime' / 'hooks'}",
+                        f"-I{repo_root / 'runtime' / 'sim'}",
+                        f"-I{repo_root / 'runtime' / 'win32'}",
+                        f"-I{repo_root / 'runtime' / 'debug'}",
+                        f"-I{repo_root / 'tools' / 'shader_lift'}",
+                        f"-I{repo_root / 'third_party' / 'DirectXMath' / 'Inc'}",
+                        "-Wl,--gc-sections",
+                        "-Wl,-u,dw8_atomic_write_file",
+                        str(test_cpp),
+                        str(rt_a),
+                        str(dbg_a),
+                    ])
+                    if sk_a is not None and sk_a.is_file():
+                        cmd.append(str(sk_a))
+                    cmd.extend(["-lstdc++", "-lpthread", "-lm", "-ldl", "-lz", "-o", str(bin_out)])
+                    cr = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                    if cr.returncode != 0:
+                        errs.append(f"failed to compile host_d3d9_state_test: {cr.stderr.strip()[-240:]}")
+                if not errs and bin_out.is_file():
+                    eff_report.parent.mkdir(parents=True, exist_ok=True)
+                    penv = os.environ.copy()
+                    penv.pop("DISPLAY", None)
+                    penv["VK_ICD_FILENAMES"] = str(lvp_icd)
+                    penv["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+                    penv["DW8_VK_VALIDATION"] = "1"
+                    penv["DW8_Y700_SIM"] = "1"
+                    penv["Y700_SIM"] = "1"
+                    if eff_sk is not None and (eff_sk / "device_profile" / "y700_vk_allowlist.txt").is_file():
+                        al = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
+                        penv["DW8_Y700_ALLOWLIST"] = al
+                        penv["Y700_SIM_ALLOWLIST"] = al
+                    rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=120, check=False)
+                    if rr.returncode != 0:
+                        errs.append(f"live host_d3d9_state_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
+
+    st_note = "no_state_report"
+    must_have_report = (report_json_path is not None) or (state_test_bin is not None) or (run_live_state_test and sys.platform.startswith("linux"))
+    if must_have_report and not eff_report.is_file():
+        errs.append(f"missing M2.6b state quantitative report JSON: {eff_report}")
+    elif eff_report.is_file():
+        try:
+            rep = json.loads(eff_report.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errs.append(f"invalid M2.6b state report JSON {eff_report}: {exc}")
+            rep = None
+        if isinstance(rep, dict):
+            if rep.get("status") != "PASS":
+                errs.append(f"state report status={rep.get('status')!r} != 'PASS'")
+            if int(rep.get("sizeof_pso_key", 0)) != 64:
+                errs.append(f"sizeof_pso_key={rep.get('sizeof_pso_key')} != 64")
+            if str(rep.get("prewarm_magic_hex", "")).upper() != "0X32563844":
+                errs.append(f"prewarm_magic_hex={rep.get('prewarm_magic_hex')!r} != '0x32563844'")
+            if int(rep.get("gamma_spv_fp16_types", 1)) != 0:
+                errs.append(f"gamma_spv_fp16_types={rep.get('gamma_spv_fp16_types')} != 0")
+            sb_rounds = int(rep.get("stateblock_rounds", 0))
+            sb_mis = int(rep.get("stateblock_mismatches", 1))
+            if sb_rounds < M26B_MIN_SB_ROUNDS or sb_mis != 0:
+                errs.append(f"stateblock rounds={sb_rounds} mismatches={sb_mis} (expected >={M26B_MIN_SB_ROUNDS}, 0)")
+            for bflag in (
+                "split_screen_2p_clear_isolated",
+                "two_sided_stencil_d8v2_64b",
+                "post_cas_gamma_lut_256x3",
+                "lazy_color_rt_snapshot",
+                "depth_bias_d16_d24_d32f",
+                "ctab_set_int_array_asan_guard",
+            ):
+                if rep.get(bflag) is not True:
+                    errs.append(f"{bflag}={rep.get(bflag)!r} != True")
+            syn_psnr = rep.get("synthetic_psnr_db")
+            ref_psnr = rep.get("dxvk_ref_psnr_db")
+            if not _is_finite_number(syn_psnr) or float(syn_psnr) < M26B_MIN_PSNR_DB:
+                errs.append(f"synthetic_psnr_db={syn_psnr!r} < {M26B_MIN_PSNR_DB}")
+            if not _is_finite_number(ref_psnr) or float(ref_psnr) < M26B_MIN_PSNR_DB:
+                errs.append(f"dxvk_ref_psnr_db={ref_psnr!r} < {M26B_MIN_PSNR_DB}")
+            if int(rep.get("vuid_errors", 1)) != 0:
+                errs.append(f"state report vuid_errors={rep.get('vuid_errors')} != 0")
+            if int(rep.get("sim_violations", 1)) != 0:
+                errs.append(f"state report sim_violations={rep.get('sim_violations')} != 0")
+            if not errs:
+                st_note = (
+                    f"sb={sb_rounds}/0mis syn_psnr={float(syn_psnr):.2f}dB "
+                    f"dxvk_ref_psnr={float(ref_psnr):.2f}dB PsoKey=64B_D8V2 vuid=0"
+                )
+
+    ok = len(errs) == 0
+    detail = f"{st_note} | {vvl_note}" if ok else "; ".join(errs)
+    return make_check("M2.6b", "live_d3d9_state_psnr_and_vvl", ok, detail=detail, scope_tier="core")
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.6a, M2.6b active)
+# ---------------------------------------------------------------------------
+
+def _run_m2_6b_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m26b_stateblock_1920_ibuffer_and_ctab_guard(repo_root),
+        check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(repo_root),
+        check_m26b_live_state_psnr_and_vvl(
+            repo_root,
+            sim_kit=ctx.get("sim_kit"),
+            vvl_summary_path=ctx.get("vvl_summary"),
+        ),
+    ]
+
 
 def _run_m2_6a_checks(ctx: dict) -> List[dict]:
     repo_root: Path = ctx["repo_root"]
@@ -2631,6 +3062,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.1": _run_m2_1_checks,
     "M2.2": _run_m2_2_checks,
     "M2.6a": _run_m2_6a_checks,
+    "M2.6b": _run_m2_6b_checks,
 }
 
 

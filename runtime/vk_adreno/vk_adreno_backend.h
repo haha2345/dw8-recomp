@@ -116,6 +116,8 @@ int dw8_vk_set_render_state(uint32_t state, uint32_t value);
 int dw8_vk_set_texture_stage_state(uint32_t stage, uint32_t type, uint32_t value);
 int dw8_vk_set_sampler_state(uint32_t stage, uint32_t type, uint32_t value);
 int dw8_vk_set_transform(uint32_t state_type, const float *mat4x4);
+int dw8_vk_set_gamma_ramp(uint32_t flags, const uint16_t *ramp_3x256);
+float dw8_vk_depth_bias_scale_for_format(uint32_t vk_depth_format);
 
 /* Textures & surfaces */
 int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t levels,
