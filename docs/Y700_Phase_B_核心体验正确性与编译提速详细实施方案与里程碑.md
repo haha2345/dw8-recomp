@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.2`/`M2.6a`–`b` ✅，`5/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`b` ✅，`6/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -52,9 +52,9 @@
   - **改动**：改 `tools/shader_lift/{sm3_spv_emit.{h,cpp},sm3_ir.{h,cpp},dw8_shader_lift_cli.cpp}`、[m3.sh:17-20](../host_pc/modules.d/m3.sh#L17-L20)、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`、`build_apk.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
   - **实测 PASS**：冻结 v2 `16B+64B`（`0x56505338`，`opt_hash=0x35B791AB`）；5 类污点自测全绿，`950/950` `spirv-val` 100%、`OpTypeFloat 16=0`、`options_hash32==0` 为 `0`、`68/68` cube PS `0` `RelaxedPrecision`；篡改回退 JIT 与 `--mode vvl` 均 `VUID=0`；`--phase-a` `32/32`、`M2.0–2.2` `15/15`、`test_phase_b_gates.py` `26/26` PASS。
 
-- [ ] **`M2.3`：`LINKDATA` 大块流式与 `RES/DLC` / `DPK` 全量着色器提取（`WP-B2b` | `P1-06`）**
-  - **改动**：新 `tools/shader_lift/test_extractor.py`；改 `extract_dw8_shaders.py`（复用 `tools/pack_dlc.py` `DW8DPK01` TOC）。
-  - **DoD**：`>16 MiB` `LINKDATA` 流式 `zlib`+`64 KiB` 滑动窗口，补松散 `RES/DLC` 与 4 `.dpk` 解压溯源；`test_extractor.py` 双盲 PASS、`LINKDATA0..3 skipped==0`、`12,137` DLC 全扫、提取 `>=950`、`spirv-val` 100%、RSS **`<=2.0 GiB`**。
+- [x] **`M2.3`：`LINKDATA` 大块流式与 `RES/DLC` / `DPK` 全量着色器提取（`WP-B2b` | `P1-06`）**
+  - **改动**：新 `tools/shader_lift/test_extractor.py`；改 `extract_dw8_shaders.py`（复用 `tools/pack_dlc.py` `DW8DPK01` TOC）、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
+  - **实测 PASS**：`LINKDATA0..3` `102` 块 `>16 MiB` 流式 `zlib`+`64 KiB` 窗口 **`skipped=0`**、`corrupt_chunks=0`；4 `.dpk` 全扫 **`12,137`** DLC；提取 **`1,037`** 唯一着色器（`+87` 新增，`1.09×`）；M2.2 `spirv-val` **`1037/1037`**（`OpTypeFloat 16=0`、`cube_ps=68 relaxed=0`）；峰值 RSS **`40.83 MiB`**；`test_extractor` `10/10`、`M2.0..2.3` `24/24`、`--phase-a` `32/32` PASS。
 
 - [ ] **`M2.4`：驱动 `.cache` 六维指纹、锁外多线程预编与 `user_learned`（`WP-B3` | `P1-07`）**
   - **改动**：新 `runtime/vk_adreno/vk_pso_prewarm.{h,cpp}`；改 `vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`；同步 `m3` 三方注册表（`gen_pso_recipes.py` 归 Stretch）。

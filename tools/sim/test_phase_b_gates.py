@@ -1640,6 +1640,115 @@ class TestM26bGatesDoubleBlind(unittest.TestCase):
             )
 
 
+class TestM23GatesDoubleBlind(unittest.TestCase):
+    def _stage_m23_fixture(self, root: Path) -> None:
+        for rel in (
+            "tools/shader_lift/extract_dw8_shaders.py",
+            "tools/shader_lift/test_extractor.py",
+            "tools/pack_dlc.py",
+        ):
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def _valid_m23_report(self, **overrides: object) -> dict:
+        rep: dict = {
+            "schema_version": "dw8-m23-extractor-report/v1",
+            "timestamp_utc": "2026-12-27T19:25:00Z",
+            "status": "PASS",
+            "unique_shaders": 1037,
+            "vs_count": 380,
+            "ps_count": 657,
+            "explosion_ratio_vs_950": 1.0916,
+            "false_positives_rejected": 251076,
+            "truncated_rejected": 5,
+            "corrupt_chunks": 0,
+            "dpk_errors": [],
+            "linkdata_entries_total": 40827,
+            "linkdata_entries_scanned": 10144,
+            "linkdata_large_entries_scanned": 102,
+            "linkdata_skipped": 0,
+            "linkdata_empty_slots": 30683,
+            "linkdata_per_bin_skipped": {"0": 0, "1": 0, "2": 0, "3": 0},
+            "dpk_archives_scanned": 4,
+            "dpk_entries_scanned": 12137,
+            "dpk_koei_decompressed": 0,
+            "loose_files_scanned": 0,
+            "loose_koei_decompressed": 0,
+            "peak_rss_bytes": 42749952,
+            "peak_rss_mib": 40.77,
+            "spirv_val_total": 1037,
+            "spirv_val_ok": 1037,
+            "spirv_val_errors": 0,
+            "total_insns": 49188,
+            "fp16_relaxed_insns": 11266,
+            "fp32_exempt_insns": 13931,
+            "op_type_float16": 0,
+        }
+        rep.update(overrides)
+        return rep
+
+    def test_streaming_dpk_static_guard_double_blind(self) -> None:
+        self.assertEqual(pb.check_m23_streaming_dpk_static_guard(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m23_fixture(root)
+            self.assertEqual(pb.check_m23_streaming_dpk_static_guard(root)["status"], "PASS")
+
+            ex_p = root / "tools" / "shader_lift" / "extract_dw8_shaders.py"
+            orig = ex_p.read_text(encoding="utf-8")
+
+            # Fault 1: drop zlib.decompressobj streaming
+            ex_p.write_text(orig.replace("zlib.decompressobj(", "zlib.decompress("), encoding="utf-8")
+            self.assertEqual(pb.check_m23_streaming_dpk_static_guard(root)["status"], "FAIL")
+
+            # Fault 2: shrink sliding window below 64 KiB
+            ex_p.write_text(orig.replace("WINDOW_OVERLAP = 65536", "WINDOW_OVERLAP = 4096"), encoding="utf-8")
+            self.assertEqual(pb.check_m23_streaming_dpk_static_guard(root)["status"], "FAIL")
+
+            # Fault 3: re-introduce 16 MiB default cap
+            ex_p.write_text(orig.replace("default=0,", "default=16,"), encoding="utf-8")
+            self.assertEqual(pb.check_m23_streaming_dpk_static_guard(root)["status"], "FAIL")
+
+            # Fault 4: drop pack_dlc reuse
+            ex_p.write_text(orig.replace("import pack_dlc", "# removed"), encoding="utf-8")
+            self.assertEqual(pb.check_m23_streaming_dpk_static_guard(root)["status"], "FAIL")
+
+    def test_extractor_double_blind_suite_guard(self) -> None:
+        real_res = pb.check_m23_extractor_double_blind_suite(REPO_ROOT)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            t_p = root / "tools" / "shader_lift" / "test_extractor.py"
+            t_p.parent.mkdir(parents=True, exist_ok=True)
+            t_p.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+            self.assertEqual(pb.check_m23_extractor_double_blind_suite(root)["status"], "FAIL")
+
+    def test_canonical_report_and_spirv_val_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rep_p = Path(td) / "m23_extractor_report.json"
+            rep_p.write_text(json.dumps(self._valid_m23_report()), encoding="utf-8")
+            ok_res = pb.check_m23_canonical_report_and_spirv_val(REPO_ROOT, report_json_path=rep_p)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            fault_cases = [
+                {"linkdata_skipped": 1},
+                {"linkdata_per_bin_skipped": {"0": 0, "1": 1, "2": 0, "3": 0}},
+                {"linkdata_large_entries_scanned": 50},
+                {"dpk_entries_scanned": 12000},
+                {"dpk_errors": ["DW8_DLC_00.dpk: bad magic"]},
+                {"corrupt_chunks": 1},
+                {"unique_shaders": 900, "spirv_val_ok": 900},
+                {"unique_shaders": 5000, "spirv_val_ok": 5000},
+                {"spirv_val_errors": 1, "spirv_val_ok": 1036},
+                {"op_type_float16": 2},
+                {"peak_rss_mib": 2100.0},
+                {"false_positives_rejected": 0},
+            ]
+            for patch in fault_cases:
+                rep_p.write_text(json.dumps(self._valid_m23_report(**patch)), encoding="utf-8")
+                res = pb.check_m23_canonical_report_and_spirv_val(REPO_ROOT, report_json_path=rep_p)
+                self.assertEqual(res["status"], "FAIL", f"Expected FAIL for {patch}, got {res}")
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:

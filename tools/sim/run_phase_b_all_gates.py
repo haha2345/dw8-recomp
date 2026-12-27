@@ -2987,8 +2987,181 @@ def check_m26b_live_state_psnr_and_vvl(
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.6a, M2.6b active)
+# M2.3 Checks: Streaming LINKDATA (>16 MiB, 64 KiB window), loose RES/DLC +
+#              4x DW8DPK01 (12,137 entries), M2.2 spirv-val & double-blind suite
 # ---------------------------------------------------------------------------
+
+M23_MIN_UNIQUE_SHADERS = 950
+M23_MAX_EXPLOSION_RATIO = 5.0
+M23_EXPECTED_DPK_ARCHIVES = 4
+M23_EXPECTED_DPK_ENTRIES = 12137
+M23_MIN_LARGE_LINKDATA_ENTRIES = 102
+M23_MAX_PEAK_RSS_MIB = 2048.0
+
+
+def check_m23_streaming_dpk_static_guard(repo_root: Path) -> dict:
+    errs: List[str] = []
+    ex_py = repo_root / "tools" / "shader_lift" / "extract_dw8_shaders.py"
+    test_py = repo_root / "tools" / "shader_lift" / "test_extractor.py"
+    pack_py = repo_root / "tools" / "pack_dlc.py"
+
+    for p in (ex_py, test_py, pack_py):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.3", "streaming_dpk_static_guard", False, detail="; ".join(errs), scope_tier="core")
+
+    txt = ex_py.read_text(encoding="utf-8", errors="replace")
+    required_tokens = (
+        ("import pack_dlc", "missing pack_dlc DW8DPK01 parser reuse"),
+        ("pack_dlc.DPK_MAGIC", "missing pack_dlc.DPK_MAGIC validation"),
+        ("pack_dlc.DPK_HEADER_FMT", "missing pack_dlc.DPK_HEADER_FMT reuse"),
+        ("pack_dlc.DPK_TOC_FMT", "missing pack_dlc.DPK_TOC_FMT reuse"),
+        ("pack_dlc.align_up", "missing pack_dlc.align_up reuse"),
+        ("zlib.decompressobj(", "missing incremental zlib.decompressobj() streaming decompression"),
+        ("class SlidingShaderScanner", "missing SlidingShaderScanner"),
+        ("false_positives_rejected", "missing false_positives_rejected tracking"),
+        ("truncated_rejected", "missing truncated_rejected tracking"),
+        ("linkdata_skipped", "missing linkdata_skipped tracking"),
+        ("dpk_entries_scanned", "missing dpk_entries_scanned tracking"),
+        ("peak_rss_mib", "missing peak_rss_mib tracking"),
+        ("cs == expected_uncomp", "missing Koei uncompressed trailing-chunk handling"),
+    )
+    for tok, msg in required_tokens:
+        if tok not in txt:
+            errs.append(msg)
+
+    if not re.search(r"(?m)^\s*WINDOW_OVERLAP\s*=\s*65536\b", txt):
+        errs.append("WINDOW_OVERLAP != 65536 (64 KiB sliding window required)")
+    if not re.search(r'"--max-entry-mb"\s*,\s*type=int\s*,\s*default=0\b', txt, flags=re.DOTALL):
+        errs.append("--max-entry-mb default is not 0 (unlimited streaming required)")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.3",
+        "streaming_dpk_static_guard",
+        ok,
+        detail="zlib_stream=ok window=65536 pack_dlc_reuse=ok max_entry_mb=0 provenance=ok" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m23_extractor_double_blind_suite(repo_root: Path) -> dict:
+    test_py = repo_root / "tools" / "shader_lift" / "test_extractor.py"
+    if not test_py.is_file():
+        return make_check("M2.3", "extractor_double_blind_suite", False, detail=f"missing {test_py}", scope_tier="core")
+    rr = subprocess.run(
+        [sys.executable, str(test_py)],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    combined = (rr.stdout or "") + "\n" + (rr.stderr or "")
+    ran_m = re.search(r"Ran\s+(\d+)\s+tests?\b", combined)
+    ran_n = int(ran_m.group(1)) if ran_m else 0
+    ok = (rr.returncode == 0) and (ran_n >= 10) and ("OK" in combined)
+    detail = f"tests_passed={ran_n}/{ran_n}" if ok else f"rc={rr.returncode} ran={ran_n}: {combined.strip()[-240:]}"
+    return make_check("M2.3", "extractor_double_blind_suite", ok, detail=detail, scope_tier="core")
+
+
+def check_m23_canonical_report_and_spirv_val(
+    repo_root: Path,
+    report_json_path: Optional[Path] = None,
+    min_dpk_entries: int = M23_EXPECTED_DPK_ENTRIES,
+    min_large_entries: int = M23_MIN_LARGE_LINKDATA_ENTRIES,
+) -> dict:
+    eff_report = report_json_path if report_json_path is not None else (
+        repo_root / "build" / "host_pc" / "y700_matrix_out" / "m23_extractor_report.json"
+    )
+    if not eff_report.is_file():
+        return make_check("M2.3", "canonical_report_and_spirv_val", False, detail=f"missing {eff_report}", scope_tier="core")
+
+    try:
+        rep = json.loads(eff_report.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return make_check("M2.3", "canonical_report_and_spirv_val", False, detail=f"invalid JSON {eff_report}: {exc}", scope_tier="core")
+
+    errs: List[str] = []
+    if rep.get("status") != "PASS":
+        errs.append(f"status={rep.get('status')!r} != 'PASS'")
+    if rep.get("schema_version") != "dw8-m23-extractor-report/v1":
+        errs.append(f"schema_version={rep.get('schema_version')!r}")
+
+    ld_skip = int(rep.get("linkdata_skipped", -1))
+    if ld_skip != 0:
+        errs.append(f"linkdata_skipped={ld_skip} != 0")
+    per_bin = rep.get("linkdata_per_bin_skipped")
+    if not isinstance(per_bin, dict) or not per_bin:
+        errs.append("linkdata_per_bin_skipped missing or empty")
+    else:
+        bad_bins = {k: v for k, v in per_bin.items() if int(v) != 0}
+        if bad_bins:
+            errs.append(f"linkdata_per_bin_skipped non-zero: {bad_bins}")
+
+    ld_large = int(rep.get("linkdata_large_entries_scanned", 0))
+    if ld_large < min_large_entries:
+        errs.append(f"linkdata_large_entries_scanned={ld_large} < {min_large_entries}")
+
+    dpk_arch = int(rep.get("dpk_archives_scanned", 0))
+    if dpk_arch < M23_EXPECTED_DPK_ARCHIVES:
+        errs.append(f"dpk_archives_scanned={dpk_arch} < {M23_EXPECTED_DPK_ARCHIVES}")
+    dpk_ent = int(rep.get("dpk_entries_scanned", 0))
+    if dpk_ent != min_dpk_entries:
+        errs.append(f"dpk_entries_scanned={dpk_ent} != {min_dpk_entries}")
+    dpk_errs = rep.get("dpk_errors")
+    if not isinstance(dpk_errs, list) or len(dpk_errs) != 0:
+        errs.append(f"dpk_errors={dpk_errs!r}")
+
+    corrupt = int(rep.get("corrupt_chunks", -1))
+    if corrupt != 0:
+        errs.append(f"corrupt_chunks={corrupt} != 0")
+
+    uniq = int(rep.get("unique_shaders", 0))
+    if uniq < M23_MIN_UNIQUE_SHADERS:
+        errs.append(f"unique_shaders={uniq} < {M23_MIN_UNIQUE_SHADERS}")
+    if uniq > int(M23_MIN_UNIQUE_SHADERS * M23_MAX_EXPLOSION_RATIO):
+        errs.append(f"unique_shaders={uniq} exceeds R-B03 5x ceiling ({int(M23_MIN_UNIQUE_SHADERS * M23_MAX_EXPLOSION_RATIO)})")
+
+    fp_rej = int(rep.get("false_positives_rejected", 0))
+    if fp_rej <= 0:
+        errs.append(f"false_positives_rejected={fp_rej} <= 0")
+
+    sv_ok = int(rep.get("spirv_val_ok", -1))
+    sv_err = int(rep.get("spirv_val_errors", -1))
+    f16_t = int(rep.get("op_type_float16", -1))
+    if sv_ok != uniq or sv_err != 0:
+        errs.append(f"spirv_val ok={sv_ok}/{uniq} errors={sv_err}")
+    if f16_t != 0:
+        errs.append(f"op_type_float16={f16_t} != 0")
+
+    rss = rep.get("peak_rss_mib")
+    if not _is_finite_number(rss) or float(rss) <= 0.0 or float(rss) > M23_MAX_PEAK_RSS_MIB:
+        errs.append(f"peak_rss_mib={rss!r} out of (0, {M23_MAX_PEAK_RSS_MIB}]")
+
+    ok = len(errs) == 0
+    detail = (
+        f"shaders={uniq}(VS={rep.get('vs_count')},PS={rep.get('ps_count')}) "
+        f"ld_skip=0 ld_large={ld_large} dpk={dpk_ent} fp_rej={fp_rej} "
+        f"spirv_val={sv_ok}/{uniq} fp16_types=0 rss={float(rss):.1f}MiB"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.3", "canonical_report_and_spirv_val", ok, detail=detail, scope_tier="core")
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b active)
+# ---------------------------------------------------------------------------
+
+def _run_m2_3_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m23_streaming_dpk_static_guard(repo_root),
+        check_m23_extractor_double_blind_suite(repo_root),
+        check_m23_canonical_report_and_spirv_val(repo_root),
+    ]
 
 def _run_m2_6b_checks(ctx: dict) -> List[dict]:
     repo_root: Path = ctx["repo_root"]
@@ -3061,6 +3234,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
     "M2.2": _run_m2_2_checks,
+    "M2.3": _run_m2_3_checks,
     "M2.6a": _run_m2_6a_checks,
     "M2.6b": _run_m2_6b_checks,
 }
