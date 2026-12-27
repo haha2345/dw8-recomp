@@ -11,6 +11,8 @@ if(ANDROID)
     return()
 endif()
 
+set(DW8_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+
 option(DW8_BUILD_HOST_PC      "Build desktop PC host and smoke_test targets" ON)
 option(DW8_LINK_LIFTED        "Link prebuilt build/lifted/libdw8_lifted.a into dw8_host" ON)
 option(DW8_ENABLE_FULL_BACKEND "Auto-enable dxvk-native + FAudio + SDL2 when prebuilt libs exist" ON)
@@ -19,62 +21,137 @@ set(DW8_RUNTIME_C_SOURCES
     runtime/core/mem.c
     runtime/core/dispatch.c
     runtime/core/pe_loader.c
+    runtime/hooks/dw8_hooks.c
     runtime/win32/kernel32_shim.c
+    runtime/win32/archive_vfs.c
     runtime/win32/user32_gdi32_shim.c
     runtime/win32/misc_win32_shim.c
     runtime/win32/steam_api_shim.c
     runtime/vcomp/vcomp_shim.c
     runtime/d3d9_bridge/d3d9_ctab.c
     runtime/d3d9_bridge/d3d9_shim.c
-    runtime/d3d9_bridge/rp6_glyphs.c
+    runtime/d3d9_bridge/y700_glyphs.c
     runtime/audio/xaudio2_shim.c
     runtime/video/dshow_shim.c
     runtime/input/dinput8_shim.c
 )
+
+# Host/WSL2 builds link unified y700-sim-kit when available; Android ARM64 keeps runtime/sim/y700_sim.c (-ffixed-x28).
+set(Y700_SIM_KIT_DIR "" CACHE PATH "Path to unified y700-sim-kit root")
+set(_DW8_SIM_KIT_FOUND OFF)
+set(_DW8_SIM_KIT_CANDIDATES
+    "${Y700_SIM_KIT_DIR}"
+    "$ENV{Y700_SIM_KIT_DIR}"
+    "$ENV{HOME}/workspace/y700-sim-kit"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../y700-sim-kit"
+    "/mnt/d/BaiduNetdiskDownload/y700_universal_sim_kit_bundle/y700-sim-kit"
+)
+foreach(_cand ${_DW8_SIM_KIT_CANDIDATES})
+    if(NOT _DW8_SIM_KIT_FOUND AND _cand AND
+       EXISTS "${_cand}/include/y700_sim.h" AND
+       EXISTS "${_cand}/build/liby700_sim.a")
+        set(DW8_Y700_SIM_KIT_ROOT "${_cand}")
+        set(_DW8_SIM_KIT_FOUND ON)
+    endif()
+endforeach()
+
+set(DW8_SIM_KIT_INCLUDES "")
+set(DW8_SIM_KIT_DEFS "")
+set(DW8_SIM_KIT_LIBS "")
+if(_DW8_SIM_KIT_FOUND)
+    message(STATUS "Linking unified y700-sim-kit from: ${DW8_Y700_SIM_KIT_ROOT}")
+    set(DW8_SIM_KIT_INCLUDES "${DW8_Y700_SIM_KIT_ROOT}/include")
+    set(DW8_SIM_KIT_DEFS "DW8_USE_Y700_SIM_KIT=1")
+    set(DW8_SIM_KIT_LIBS "${DW8_Y700_SIM_KIT_ROOT}/build/liby700_sim.a")
+else()
+    message(STATUS "y700-sim-kit not found; falling back to bundled runtime/sim/y700_sim.c")
+    list(APPEND DW8_RUNTIME_C_SOURCES runtime/sim/y700_sim.c)
+endif()
 
 set(DW8_RUNTIME_CXX_SOURCES
     runtime/d3d9_bridge/d3dx9_math.cpp
     runtime/d3d9_bridge/d3dx9_c_bridge.cpp
 )
 
+# Optional per-milestone modular fragments (M1..M4 register additional sources/includes/libs)
+set(DW8_MOD_RUNTIME_SOURCES "")
+set(DW8_MOD_INCLUDE_DIRS "")
+set(DW8_MOD_COMPILE_DEFS "")
+set(DW8_MOD_LINK_LIBS "")
+foreach(_m_idx 1 2 3 4)
+    if(EXISTS "${DW8_REPO_ROOT}/cmake/m${_m_idx}_sources.cmake")
+        include("${DW8_REPO_ROOT}/cmake/m${_m_idx}_sources.cmake")
+    endif()
+endforeach()
+
+if(EXISTS "${DW8_REPO_ROOT}/tools/shader_lift/CMakeLists.txt")
+    add_subdirectory("${DW8_REPO_ROOT}/tools/shader_lift" "${CMAKE_CURRENT_BINARY_DIR}/tools_shader_lift")
+endif()
+
 add_library(dw8_runtime STATIC
     ${DW8_RUNTIME_C_SOURCES}
     ${DW8_RUNTIME_CXX_SOURCES}
+    ${DW8_MOD_RUNTIME_SOURCES}
 )
 
 target_include_directories(dw8_runtime PUBLIC
+    ${DW8_SIM_KIT_INCLUDES}
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DirectXMath/Inc"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/audio"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/input"
+    ${DW8_MOD_INCLUDE_DIRS}
 )
+
+target_compile_definitions(dw8_runtime PUBLIC
+    ${DW8_SIM_KIT_DEFS}
+    ${DW8_MOD_COMPILE_DEFS}
+)
+
+set(DW8_TARGET_ARCH_FLAGS "")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(DW8_TARGET_ARCH_FLAGS
+        -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve
+        -mtune=cortex-x4
+        -ffixed-x28
+    )
+endif()
 
 target_compile_options(dw8_runtime PRIVATE
     -O3
     -g
     -ffunction-sections
     -fdata-sections
+    ${DW8_TARGET_ARCH_FLAGS}
     -Wall
     -Wextra
     -Wno-unused-parameter
 )
 
 find_package(Threads REQUIRED)
-target_link_libraries(dw8_runtime PUBLIC Threads::Threads m dl)
+find_package(ZLIB REQUIRED)
+target_link_libraries(dw8_runtime PUBLIC ${DW8_SIM_KIT_LIBS} Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
 
 if(DW8_BUILD_HOST_PC)
     add_executable(smoke_test host_pc/smoke_test.c)
-    target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections -Wall -Wextra)
+    target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(smoke_test PRIVATE "-Wl,--gc-sections")
     target_link_libraries(smoke_test PRIVATE dw8_runtime)
+
+    add_executable(y700_twin_selftest tools/sim/y700_twin_selftest.c)
+    target_compile_options(y700_twin_selftest PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
+    target_link_options(y700_twin_selftest PRIVATE "-Wl,--gc-sections")
+    target_link_libraries(y700_twin_selftest PRIVATE dw8_runtime)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
         add_executable(dw8_host host_pc/main.c)
-        target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections -Wall -Wextra)
+        target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
         target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic")
         target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime)
 
@@ -86,6 +163,7 @@ if(DW8_BUILD_HOST_PC)
             pkg_check_modules(SDL2 QUIET sdl2)
         endif()
 
+        # Offline x86-64 pixel-reference baseline only (dxvk-native is strictly host-side)
         if(DW8_ENABLE_FULL_BACKEND AND SDL2_FOUND AND
            EXISTS "${DW8_DXVK_X64_DIR}/lib/libdxvk_d3d9.so" AND
            EXISTS "${DW8_FAUDIO_X64_LIB}")
@@ -108,6 +186,7 @@ if(DW8_BUILD_HOST_PC)
                 host_pc/main.c
                 ${DW8_RUNTIME_C_SOURCES}
                 ${DW8_RUNTIME_CXX_SOURCES}
+                ${DW8_MOD_RUNTIME_SOURCES}
                 runtime/audio/faudio_backend.c
                 runtime/input/sdl_input_backend.c
                 runtime/d3d9_bridge/dxvk_backend.cpp
@@ -116,10 +195,15 @@ if(DW8_BUILD_HOST_PC)
                 DW8_ENABLE_DXVK_NATIVE=1
                 DW8_ENABLE_FAUDIO=1
                 DW8_ENABLE_SDL2=1
+                ${DW8_SIM_KIT_DEFS}
                 ${_DW8_HOST_FFMPEG_DEFS}
+                ${DW8_MOD_COMPILE_DEFS}
             )
             target_include_directories(dw8_host_full PRIVATE
+                ${DW8_SIM_KIT_INCLUDES}
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"
@@ -130,16 +214,67 @@ if(DW8_BUILD_HOST_PC)
                 "${DW8_DXVK_X64_DIR}/include/dxvk"
                 ${_DW8_HOST_FFMPEG_INCS}
                 ${SDL2_INCLUDE_DIRS}
+                ${DW8_MOD_INCLUDE_DIRS}
             )
-            target_compile_options(dw8_host_full PRIVATE -O3 -g -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter)
+            target_compile_options(dw8_host_full PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
             target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib")
             target_link_libraries(dw8_host_full PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
                 "${DW8_FAUDIO_X64_LIB}"
                 "${DW8_DXVK_X64_DIR}/lib/libdxvk_d3d9.so"
+                ${DW8_SIM_KIT_LIBS}
                 ${_DW8_HOST_FFMPEG_LIBS}
                 ${SDL2_LIBRARIES}
+                ${DW8_MOD_LINK_LIBS}
                 Threads::Threads
+                ZLIB::ZLIB
+                m
+                dl
+            )
+
+            # Y700 production-stack simulator (vk_adreno + ktgl_hook + FAudio + SDL2 + FFmpeg, NO dxvk-native)
+            add_executable(dw8_host_y700
+                host_pc/main.c
+                ${DW8_RUNTIME_C_SOURCES}
+                ${DW8_RUNTIME_CXX_SOURCES}
+                ${DW8_MOD_RUNTIME_SOURCES}
+                runtime/audio/faudio_backend.c
+                runtime/input/sdl_input_backend.c
+            )
+            target_compile_definitions(dw8_host_y700 PRIVATE
+                DW8_ENABLE_FAUDIO=1
+                DW8_ENABLE_SDL2=1
+                ${DW8_SIM_KIT_DEFS}
+                ${_DW8_HOST_FFMPEG_DEFS}
+                ${DW8_MOD_COMPILE_DEFS}
+            )
+            target_include_directories(dw8_host_y700 PRIVATE
+                ${DW8_SIM_KIT_INCLUDES}
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DirectXMath/Inc"
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/FAudio/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/audio"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/input"
+                ${_DW8_HOST_FFMPEG_INCS}
+                ${SDL2_INCLUDE_DIRS}
+                ${DW8_MOD_INCLUDE_DIRS}
+            )
+            target_compile_options(dw8_host_y700 PRIVATE -O3 -g -funsigned-char -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+            target_link_options(dw8_host_y700 PRIVATE "-Wl,--gc-sections" "-rdynamic")
+            target_link_libraries(dw8_host_y700 PRIVATE
+                "${DW8_LIFTED_ARCHIVE}"
+                "${DW8_FAUDIO_X64_LIB}"
+                ${DW8_SIM_KIT_LIBS}
+                ${_DW8_HOST_FFMPEG_LIBS}
+                ${SDL2_LIBRARIES}
+                ${DW8_MOD_LINK_LIBS}
+                Threads::Threads
+                ZLIB::ZLIB
                 m
                 dl
             )

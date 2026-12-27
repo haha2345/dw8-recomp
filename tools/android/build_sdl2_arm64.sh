@@ -2,7 +2,7 @@
 # tools/android/build_sdl2_arm64.sh
 #
 # Cross-compiles SDL2 (third_party/SDL2) for Android arm64-v8a (android-29)
-# targeting Retroid Pocket 6 (Snapdragon 8 Gen 2 / Adreno 740) using Android NDK r27c.
+# targeting Lenovo Legion Y700 Gen 5 (SM8850P / Oryon 2+6 / Adreno 840) using Android NDK 28.2.13676358.
 #
 # Output prefix:
 #   build/android_arm64/sdl2/
@@ -15,7 +15,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-NDK_HOME="${ANDROID_NDK_HOME:-/opt/android-ndk/current}"
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
+    NDK_HOME="${ANDROID_NDK_HOME}"
+elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
+    NDK_HOME="${SDK_HOME}/ndk/28.2.13676358"
+else
+    NDK_HOME="/opt/android-ndk/current"
+fi
+if [[ ! -f "$NDK_HOME/source.properties" ]] || ! grep -q "28.2.13676358" "$NDK_HOME/source.properties"; then
+    echo "[ERR] Expected Android NDK 28.2.13676358 at $NDK_HOME"
+    exit 1
+fi
 TOOLCHAIN_CMAKE="$NDK_HOME/build/cmake/android.toolchain.cmake"
 READELF_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
@@ -275,8 +286,8 @@ else:
     print(f"[patch] Android no-SDLActivity AAudio guards already present in {path}")
 PY
 
-# Idempotently patch AAudio disconnect recovery & SDL_AudioStream resampling on route changes
-python3 - "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.h" "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.c" <<'PY'
+# Idempotently patch AAudio disconnect recovery, low-latency game usage & SDL_AudioStream resampling
+python3 - "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.h" "$SDL2_SRC/src/audio/aaudio/SDL_aaudio.c" "$SDL2_SRC/src/audio/aaudio/SDL_aaudiofuncs.h" <<'PY'
 import sys
 from pathlib import Path
 
@@ -316,6 +327,27 @@ c_path = Path(sys.argv[2])
 c_raw = c_path.read_bytes()
 c_nl = "\r\n" if b"\r\n" in c_raw else "\n"
 c_text = c_raw.decode("utf-8").replace("\r\n", "\n")
+
+c_text = apply_hunk(
+    c_path, c_text, "aaudio_low_latency_game_mode",
+    """    {
+        const aaudio_format_t format = (this->spec.format == AUDIO_S16SYS) ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT;
+        ctx.AAudioStreamBuilder_setFormat(ctx.builder, format);
+    }
+
+    ctx.AAudioStreamBuilder_setErrorCallback(ctx.builder, aaudio_errorCallback, private);""",
+    """    {
+        const aaudio_format_t format = (this->spec.format == AUDIO_S16SYS) ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT;
+        ctx.AAudioStreamBuilder_setFormat(ctx.builder, format);
+    }
+
+    if (!iscapture) {
+        ctx.AAudioStreamBuilder_setPerformanceMode(ctx.builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        ctx.AAudioStreamBuilder_setUsage(ctx.builder, AAUDIO_USAGE_GAME);
+    }
+
+    ctx.AAudioStreamBuilder_setErrorCallback(ctx.builder, aaudio_errorCallback, private);""",
+)
 
 c_text = apply_hunk(
     c_path, c_text, "aaudio_error_callback",
@@ -562,6 +594,24 @@ if c_out != c_raw:
     print(f"[patch] Applied AAudio disconnect recovery & resampling patch to {c_path}")
 else:
     print(f"[patch] AAudio disconnect recovery patch already present in {c_path}")
+
+f_path = Path(sys.argv[3])
+f_raw = f_path.read_bytes()
+f_nl = "\r\n" if b"\r\n" in f_raw else "\n"
+f_text = f_raw.decode("utf-8").replace("\r\n", "\n")
+
+f_text = apply_hunk(
+    f_path, f_text, "aaudio_funcs_perf_and_usage",
+    """SDL_PROC_UNUSED(void, AAudioStreamBuilder_setPerformanceMode, (AAudioStreamBuilder * builder, aaudio_performance_mode_t mode))
+SDL_PROC_UNUSED(void, AAudioStreamBuilder_setUsage, (AAudioStreamBuilder * builder, aaudio_usage_t usage))""",
+    """SDL_PROC(void, AAudioStreamBuilder_setPerformanceMode, (AAudioStreamBuilder * builder, aaudio_performance_mode_t mode))
+SDL_PROC(void, AAudioStreamBuilder_setUsage, (AAudioStreamBuilder * builder, aaudio_usage_t usage))""",
+)
+
+f_out = f_text.replace("\n", f_nl).encode("utf-8")
+if f_out != f_raw:
+    f_path.write_bytes(f_out)
+    print(f"[patch] Enabled AAudio performanceMode/usage bindings in {f_path}")
 PY
 
 rm -rf "$BUILD_DIR" "$INSTALL_PREFIX"
@@ -576,7 +626,7 @@ cmake -G Ninja \
     -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" \
-    -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+crypto+fp16" \
+    -DCMAKE_C_FLAGS="-O3 -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4" \
     -DSDL_SHARED=ON \
     -DSDL_STATIC=ON \
     -DSDL_TEST=OFF \
@@ -627,6 +677,10 @@ echo ""
 echo "=== Verifying pkg-config (sdl2) ==="
 PKG_CONFIG_LIBDIR="$INSTALL_PREFIX/lib/pkgconfig" pkg-config --modversion sdl2
 PKG_CONFIG_LIBDIR="$INSTALL_PREFIX/lib/pkgconfig" pkg-config --cflags --libs sdl2
+
+echo ""
+echo "=== Running ARM64 ISA Gate (Zero SVE/MOPS/CSSC) ==="
+DW8_REQUIRE_NDK_28=1 ANDROID_NDK_HOME="$NDK_HOME" bash "$SCRIPT_DIR/check_arm64_isa.sh" "$SDL2_SO" "$SDL2_A"
 
 echo ""
 echo "[OK] SDL2 Android arm64-v8a build succeeded:"

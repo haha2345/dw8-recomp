@@ -54,6 +54,26 @@ typedef struct {
     uint32_t timestamp_ms;
 } dw8_input_edge_ev_t;
 
+/* Y700 Tablet Touch vs Physical Gamepad mode & Pack-7 glyph auto-sync */
+#define DW8_INPUT_MODE_TOUCH   0
+#define DW8_INPUT_MODE_GAMEPAD 1
+
+/* XInput-compatible bitmasks used by TouchOverlayView.kt -> JNI -> Touch Lane */
+#define DW8_XBTN_DPAD_UP        0x0001u
+#define DW8_XBTN_DPAD_DOWN      0x0002u
+#define DW8_XBTN_DPAD_LEFT      0x0004u
+#define DW8_XBTN_DPAD_RIGHT     0x0008u
+#define DW8_XBTN_START          0x0010u
+#define DW8_XBTN_BACK           0x0020u
+#define DW8_XBTN_LEFT_THUMB     0x0040u
+#define DW8_XBTN_RIGHT_THUMB    0x0080u
+#define DW8_XBTN_LEFT_SHOULDER  0x0100u
+#define DW8_XBTN_RIGHT_SHOULDER 0x0200u
+#define DW8_XBTN_A              0x1000u
+#define DW8_XBTN_B              0x2000u
+#define DW8_XBTN_X              0x4000u
+#define DW8_XBTN_Y              0x8000u
+
 /* Automated testing input injection hooks (always available) */
 void dw8_input_inject_key(uint8_t dik_code, int down);
 void dw8_input_inject_button(int btn_idx, int down);
@@ -62,7 +82,15 @@ void dw8_input_inject_pov(uint32_t pov_hundredths_deg);  /* 0xFFFFFFFF = centere
 void dw8_input_clear_injected(void);
 int  dw8_input_has_injected_gamepad(void);
 
-/* Contract B: 2P-aware pad injection, hotplug, & force-feedback rumble callback */
+/* Touch overlay & physical gamepad hot-plug auto-switch + Pack-7 glyph sync */
+void dw8_input_set_touch_active(int active);
+void dw8_input_set_touch_state(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt);
+void dw8_input_set_physical_pad_active(int active);
+int  dw8_input_get_active_mode(void);
+void dw8_input_set_auto_glyph_sync(int enabled);
+int  dw8_input_get_auto_glyph_sync(void);
+
+/* 2P-aware pad injection, hotplug, & force-feedback rumble callback */
 void dw8_input_inject_pad_button(int pad_idx, int btn, int pressed);
 void dw8_input_inject_pad_axis(int pad_idx, int axis, float value); /* axes: 0=LX, 1=LY, 2=RX, 3=RY, 4=LT(0..1), 5=RT(0..1) */
 void dw8_input_inject_pad_pov(int pad_idx, int pov_deg_x100);       /* -1 = centered, else 0..31500 */

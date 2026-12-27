@@ -28,6 +28,9 @@ Optimizations:
 Output:
   - Filters to real .text functions (default 0x00401000 <= va < 0x009D3000),
     skipping dead .bind functions (va >= 0x00D88000) and non-.text false hits.
+    .bind is a pure-data section (Koei bind table): its VAs are reported as
+    pure data and excluded from the lift closure explicitly, so they can never
+    enter pending_targets even if --text-end is widened past them.
   - Emits chunked C files: generated/chunks/dw8_chunk_000.c .. dw8_chunk_NNN.c
   - Emits forward decls:   generated/chunks/dw8_lifted_decls.h
   - Emits dispatch table:  generated/chunks/dw8_lifted_table.c
@@ -62,8 +65,29 @@ from lift32_cpu import (
 DEFAULT_PE = "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8/Launch.exe"
 DEFAULT_FUNCS = str(REPO_ROOT / "analysis" / "Launch_funcs.txt")
 DEFAULT_OUT_DIR = str(REPO_ROOT / "generated" / "chunks")
+DEFAULT_XREFS = str(REPO_ROOT / "analysis" / "dw8_xref_report.txt")
 DEFAULT_TEXT_START = 0x00401000
 DEFAULT_TEXT_END = 0x009D3000
+# .bind: pure-data section (Koei bind table) at VA 0xD88000, 0x24000 bytes (144 KiB),
+# verified against Launch.exe PE header.
+DEFAULT_BIND_VA = 0x00D88000
+DEFAULT_BIND_SIZE = 0x24000
+
+LIFT_DIR = Path(__file__).resolve().parent
+if str(LIFT_DIR) not in sys.path:
+    sys.path.insert(0, str(LIFT_DIR))
+
+from dw8_ir import parse_pgo_weights, parse_xref_report
+from dw8_opt_pass import (
+    apply_hot_abi_opt,
+    apply_tbaa_domains,
+    cluster_call_graph,
+    emit_switch_lowering,
+    find_ucomiss_fusions,
+    promote_local_ssa,
+    rewrite_indirect_inline_caches,
+    solve_interproc_eflags_scc,
+)
 
 # ---- EFLAGS bitmask constants ----
 F_CF = 1 << 0
@@ -140,7 +164,7 @@ FPU_FLAG_WRITERS = frozenset(("fcomi", "fucomi", "fcomip", "fucomip", "fcompi", 
 
 # Native C overrides for MSVC asm CRT memcpy/memmove/memset (which have inline .text jump tables)
 CRT_DIRECT_OVERRIDES = {
-    0x005B1DD0: "dw8_crt_native_memmove",  # memcpy
+    0x005B1DD0: "dw8_crt_native_memcpy",   # memcpy
     0x005B3A90: "dw8_crt_native_memmove",  # memmove
     0x005B3910: "dw8_crt_native_memset",   # memset
 }
@@ -159,10 +183,29 @@ class DW8Lifter(Lifter):
     """Lifter subclass covering every remaining opcode in Launch.exe (.text)
     with sound CFG backward EFLAGS liveness DCE."""
 
-    def __init__(self, pe_path, image_base, image_size, read_va=None):
+    def __init__(
+        self,
+        pe_path,
+        image_base,
+        image_size,
+        read_va=None,
+        enable_peephole=True,
+        enable_tbaa=True,
+        enable_ssa=True,
+        enable_switch=True,
+        enable_hot_abi=False,
+        x87_strict=False,
+    ):
         super().__init__(pe_path, image_size, read_va)
         self.image_lo = image_base
         self.image_hi = image_base + image_size
+        self.enable_peephole = enable_peephole
+        self.enable_tbaa = enable_tbaa
+        self.enable_ssa = enable_ssa
+        self.enable_switch = enable_switch
+        self.enable_hot_abi = enable_hot_abi
+        self.x87_strict = x87_strict
+        self.hot_vas = set()
         # Optimization telemetry
         self.stat_dead_flags = 0
         self.stat_minimal_flags = 0
@@ -170,6 +213,25 @@ class DW8Lifter(Lifter):
         self.stat_dead_cmp_test = 0
         self.stat_zero_xor = 0
         self.stat_logic_cf_zf = 0
+        self.opt_stats = collections.Counter()
+
+    def resolve_jumptable(self, table_va):
+        targets = []
+        if not self.read_va:
+            return targets
+        for i in range(1024):
+            try:
+                raw = self.read_va(table_va + 4 * i, 4)
+            except Exception:
+                break
+            if len(raw) < 4:
+                break
+            t = int.from_bytes(raw, "little")
+            if self.in_code(t):
+                targets.append(t)
+            else:
+                break
+        return targets
 
     def is_sse(self, insn):
         m = insn.mnemonic
@@ -270,8 +332,58 @@ class DW8Lifter(Lifter):
         return super().sse(insn)
 
     def fpu(self, insn):
-        if insn.mnemonic == "fxam":
+        m = insn.mnemonic
+        if m == "fxam":
             return ["op_fxam(c);"]
+        if self.x87_strict:
+            ops = insn.operands
+            memop = ops[0] if ops and ops[0].type == X86_OP_MEM else None
+            if m == "fld":
+                if memop:
+                    if memop.size == 10:
+                        return [f"fpush_strict(c, _dw8_rdf80_ext(_dw8_m, {self.addr_expr(insn, memop)}));"]
+                    return [f"fpush_strict(c, (dw8_fpu_ext_t)({self._fmem(insn, memop, 'f')}));"]
+                return [f"fpush_strict(c, dw8_x87_get_ext(c, {self._st_idx(ops[0])}));"]
+            if m == "fild" and memop:
+                return [f"fpush_strict(c, (dw8_fpu_ext_t)({self._fmem(insn, memop, 'i')}));"]
+            if m == "fldz":
+                return ["fpush_strict(c, (dw8_fpu_ext_t)0.0);"]
+            if m == "fld1":
+                return ["fpush_strict(c, (dw8_fpu_ext_t)1.0);"]
+            if m in ("fadd", "fsub", "fsubr", "fmul", "fdiv", "fdivr",
+                     "faddp", "fsubp", "fsubrp", "fmulp", "fdivp", "fdivrp"):
+                pops = m.endswith("p")
+                base = m[:-1] if pops else m
+                rev = base in ("fsubr", "fdivr")
+                core = base[:-1] if rev else base
+                opc = {"fadd": "+", "fsub": "-", "fmul": "*", "fdiv": "/"}[core]
+                if memop:
+                    src = (f"_dw8_rdf80_ext(_dw8_m, {self.addr_expr(insn, memop)})"
+                           if memop.size == 10 else f"(dw8_fpu_ext_t)({self._fmem(insn, memop, 'f')})")
+                    dst = "dw8_x87_get_ext(c, 0)"
+                    lhs, rhs = (src, dst) if rev else (dst, src)
+                    return [f"dw8_x87_set_ext(c, 0, fpu_binop_strict(c, {lhs}, {rhs}, '{opc}'));"]
+                if len(ops) == 2:
+                    a, b = self._st_idx(ops[0]), self._st_idx(ops[1])
+                elif pops:
+                    a, b = (self._st_idx(ops[0]) if ops else 1), 0
+                else:
+                    a, b = 0, (self._st_idx(ops[0]) if ops else 1)
+                dst = f"dw8_x87_get_ext(c, {a})"
+                src = f"dw8_x87_get_ext(c, {b})"
+                lhs, rhs = (src, dst) if rev else (dst, src)
+                stmt = f"dw8_x87_set_ext(c, {a}, fpu_binop_strict(c, {lhs}, {rhs}, '{opc}'));"
+                return [stmt + (" fpop_strict(c);" if pops else "")]
+            if m == "fsqrt":
+                return ["dw8_x87_set_ext(c, 0, fpu_sqrt_strict(c, dw8_x87_get_ext(c, 0)));"]
+            if m in ("fst", "fstp"):
+                pop = "; fpop_strict(c);" if m == "fstp" else ";"
+                if memop:
+                    sz = memop.size
+                    a = self.addr_expr(insn, memop)
+                    st = "wrf32" if sz == 4 else ("wrf80" if sz == 10 else "wrf64")
+                    return [f"{st}({a}, (double)dw8_x87_get_ext(c, 0)){pop}"]
+                return [f"dw8_x87_set_ext(c, {self._st_idx(ops[0])}, dw8_x87_get_ext(c, 0)){pop}"]
         return super().fpu(insn)
 
     # ---- Sound EFLAGS use/def model ----
@@ -881,6 +993,130 @@ class DW8Lifter(Lifter):
 
     def translate(self, insn, labels):
         m = insn.mnemonic
+        ops = insn.operands
+        ea = insn.address
+
+        # ---- Complete LOCK-prefixed RMW coverage across 8/16/32/64-bit ----
+        if m.startswith("lock "):
+            base = m[5:]
+            d, s2 = (ops[0], ops[1]) if len(ops) > 1 else (ops[0], None)
+            if d.type == X86_OP_MEM:
+                addr = self.addr_expr(insn, d)
+                sz = d.size
+                if base == "cmpxchg8b" and sz == 8:
+                    return [
+                        f"{{ uint64_t _exp = ((uint64_t)c->edx << 32) | c->eax;",
+                        "  uint64_t _new = ((uint64_t)c->ecx << 32) | c->ebx;",
+                        f"  uint64_t _old = atomic_cmpxchg64({addr}, _exp, _new);",
+                        "  if (_old == _exp) { c->zf = 1u; }",
+                        "  else { c->eax = (uint32_t)_old; c->edx = (uint32_t)(_old >> 32); c->zf = 0u; } }",
+                    ]
+                if sz in (1, 2, 4):
+                    ty = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}[sz]
+                    rd = {1: "rd8", 2: "rd16", 4: "rd32"}[sz]
+                    xa = {1: "atomic_xadd8", 2: "atomic_xadd16", 4: "atomic_xadd32"}[sz]
+                    cx = {1: "atomic_cmpxchg8", 2: "atomic_cmpxchg16", 4: "atomic_cmpxchg32"}[sz]
+                    xg = {1: "atomic_xchg8", 2: "atomic_xchg16", 4: "atomic_xchg32"}[sz]
+                    bits = sz * 8
+                    full_mask = {1: "0xFFu", 2: "0xFFFFu", 4: "0xFFFFFFFFu"}[sz]
+
+                    def cas(new_expr, flags_expr):
+                        return [
+                            f"{{ {ty} _old, _new;",
+                            f"  do {{ _old = {rd}({addr}); _new = ({ty})({new_expr}); }}",
+                            f"  while ({cx}({addr}, _old, _new) != _old);",
+                            f"  {flags_expr} }}",
+                        ]
+
+                    if base in ("add", "xadd") and s2 is not None:
+                        val = self.src(insn, s2)
+                        stmt = f"{{ {ty} _v = ({ty})({val}); {ty} _old = {xa}({addr}, _v);"
+                        if base == "xadd" and s2.type == X86_OP_REG:
+                            stmt += " " + reg_write(self.md.reg_name(s2.reg), "_old")
+                        stmt += f" flags_add(c, _old, _v, {sz}); }}"
+                        return [stmt]
+                    if base in ("inc", "dec"):
+                        delta = "1u" if base == "inc" else full_mask
+                        if sz == 4:
+                            flcall = ("flags_inc32" if base == "inc" else "flags_dec32") + "(c, _old)"
+                        else:
+                            flcall = ("flags_incs" if base == "inc" else "flags_decs") + f"(c, _old, {sz})"
+                        return [f"{{ {ty} _old = {xa}({addr}, ({ty}){delta}); {flcall}; }}"]
+                    if base == "cmpxchg" and s2 is not None:
+                        acc = {1: "R8L(c->eax)", 2: "R16(c->eax)", 4: "c->eax"}[sz]
+                        set_acc = (
+                            "SET8L(c->eax, _old);" if sz == 1
+                            else ("SET16(c->eax, _old);" if sz == 2 else "c->eax = _old;")
+                        )
+                        return [
+                            f"{{ {ty} _old = {cx}({addr}, ({ty}){acc}, ({ty})({self.src(insn, s2)}));",
+                            f"  flags_sub(c, {acc}, _old, {sz});",
+                            f"  if (_old != ({ty}){acc}) {{ {set_acc} }} }}",
+                        ]
+                    if base == "xchg" and s2 is not None and s2.type == X86_OP_REG:
+                        rn = self.md.reg_name(s2.reg)
+                        return [f"{{ {ty} _old = {xg}({addr}, ({ty})({reg_read(rn)})); {reg_write(rn, '_old')} }}"]
+                    if base in ("and", "or", "xor") and s2 is not None:
+                        afn = f"atomic_{base}{bits}"
+                        cop = {"and": "&", "or": "|", "xor": "^"}[base]
+                        val = self.src(insn, s2)
+                        flcall = (
+                            f"flags_logic32(c, _old {cop} _v)" if sz == 4
+                            else f"flags_logicz(c, _old {cop} _v, {sz})"
+                        )
+                        return [f"{{ {ty} _v = ({ty})({val}); {ty} _old = {afn}({addr}, _v); {flcall}; }}"]
+                    if base == "not":
+                        return cas("(~_old)", "/* not sets no flags */")
+                    if base == "neg":
+                        return cas("0u - _old", f"flags_sub(c, 0, _old, {sz});")
+                    if base == "sub" and s2 is not None:
+                        val = self.src(insn, s2)
+                        return cas(f"_old - ({ty})({val})", f"flags_sub(c, _old, {val}, {sz});")
+                    if base == "sbb" and s2 is not None:
+                        val = self.src(insn, s2)
+                        return cas(f"_old - ({ty})({val}) - c->cf", f"flags_sbb(c, _old, {val}, {sz});")
+                    if base == "adc" and s2 is not None:
+                        val = self.src(insn, s2)
+                        return cas(f"_old + ({ty})({val}) + c->cf", f"flags_adc(c, _old, {val}, {sz});")
+                    if base in ("bts", "btr", "btc") and s2 is not None:
+                        idx = self.src(insn, s2)
+                        sh = f"((uint32_t)({idx}) & {bits - 1}u)"
+                        bit = f"(1u << {sh})"
+                        new_e = (
+                            f"_old | {bit}" if base == "bts"
+                            else (f"_old & ~{bit}" if base == "btr" else f"_old ^ {bit}")
+                        )
+                        return cas(new_e, f"c->cf = (_old >> {sh}) & 1u;")
+            return [f"RECOMP_TODO(0x{ea:08X}, \"{m} {insn.op_str}\");"]
+
+        # Unlocked 8/16-bit xadd/cmpxchg support
+        if m in ("xadd", "cmpxchg") and len(ops) == 2 and ops[0].size in (1, 2) and ops[0].type == X86_OP_MEM:
+            d, s2 = ops[0], ops[1]
+            sz = d.size
+            ty = "uint8_t" if sz == 1 else "uint16_t"
+            addr = self.addr_expr(insn, d)
+            if m == "xadd":
+                xa = "atomic_xadd8" if sz == 1 else "atomic_xadd16"
+                return [
+                    f"{{ {ty} _v = ({ty})({self.src(insn, s2)}); {ty} _old = {xa}({addr}, _v);",
+                    f"  {self.dst_write(insn, s2, '_old')} flags_add(c, _old, _v, {sz}); }}",
+                ]
+            cx = "atomic_cmpxchg8" if sz == 1 else "atomic_cmpxchg16"
+            acc = "R8L(c->eax)" if sz == 1 else "R16(c->eax)"
+            set_acc = "SET8L(c->eax, _old);" if sz == 1 else "SET16(c->eax, _old);"
+            return [
+                f"{{ {ty} _old = {cx}({addr}, ({ty}){acc}, ({ty})({self.src(insn, s2)}));",
+                f"  flags_sub(c, {acc}, _old, {sz});",
+                f"  if (_old != ({ty}){acc}) {{ {set_acc} }} }}",
+            ]
+
+        # O(1) switch lowering for jump tables
+        if m == "jmp" and ea in self.jumptables and self.enable_switch:
+            tgts = self.jumptables[ea]
+            addr = self.addr_expr(insn, ops[0])
+            self.opt_stats["switch_tables"] += 1
+            self.opt_stats["switch_cases"] += len(set(tgts))
+            return emit_switch_lowering(addr, tgts, labels)
 
         if m == "pause":
             return ["op_pause();"]
@@ -996,6 +1232,55 @@ class DW8Lifter(Lifter):
 
     def emit_function_ir(self, start, end, insns, labels, jumptables, ret_live_out=ALL_FLAGS):
         if start in CRT_DIRECT_OVERRIDES:
+            if start in (0x005B1DD0, 0x005B3A90):
+                return "\n".join([
+                    f"DW8_WEAK_SYM void L_{start:08X}_orig(CPU * __restrict c)",
+                    "{",
+                    "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
+                    "    uint32_t _dst = _dw8_rd32(_dw8_m, c->esp + 4u);",
+                    "    uint32_t _src = _dw8_rd32(_dw8_m, c->esp + 8u);",
+                    "    uint32_t _len = _dw8_rd32(_dw8_m, c->esp + 12u);",
+                    "    if (_len > 0u && _dst && _src) {",
+                    "        uint8_t * _dp = _dw8_m + _dst;",
+                    "        const uint8_t * _sp = _dw8_m + _src;",
+                    "        if (_dp < _sp || _dp >= _sp + _len) {",
+                    "            for (uint32_t _i = 0u; _i < _len; ++_i) _dp[_i] = _sp[_i];",
+                    "        } else if (_dp > _sp) {",
+                    "            for (uint32_t _i = _len; _i > 0u; --_i) _dp[_i - 1u] = _sp[_i - 1u];",
+                    "        }",
+                    "    }",
+                    "    c->eax = _dst;",
+                    "    c->esp += 4u;",
+                    "}",
+                    "",
+                    f"void L_{start:08X}(CPU * __restrict c)",
+                    "{",
+                    f"    if (DW8_UNLIKELY(g_dw8_force_orig)) {{ L_{start:08X}_orig(c); return; }}",
+                    f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
+                    "}",
+                ])
+            if start == 0x005B3910:
+                return "\n".join([
+                    "DW8_WEAK_SYM void L_005B3910_orig(CPU * __restrict c)",
+                    "{",
+                    "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
+                    "    uint32_t _dst = _dw8_rd32(_dw8_m, c->esp + 4u);",
+                    "    uint8_t  _val = (uint8_t)(_dw8_rd32(_dw8_m, c->esp + 8u) & 0xFFu);",
+                    "    uint32_t _len = _dw8_rd32(_dw8_m, c->esp + 12u);",
+                    "    if (_len > 0u && _dst) {",
+                    "        uint8_t * _dp = _dw8_m + _dst;",
+                    "        for (uint32_t _i = 0u; _i < _len; ++_i) _dp[_i] = _val;",
+                    "    }",
+                    "    c->eax = _dst;",
+                    "    c->esp += 4u;",
+                    "}",
+                    "",
+                    "void L_005B3910(CPU * __restrict c)",
+                    "{",
+                    "    if (DW8_UNLIKELY(g_dw8_force_orig)) { L_005B3910_orig(c); return; }",
+                    f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
+                    "}",
+                ])
             return "\n".join([
                 f"void L_{start:08X}(CPU * __restrict c)",
                 "{",
@@ -1007,23 +1292,77 @@ class DW8Lifter(Lifter):
         self.jumptables = jumptables
         live_after, _entry_live = self._analyze_flags(insns, labels, ret_live_out=ret_live_out)
 
-        out = []
-        out.append(f"void L_{start:08X}(CPU * __restrict c)")
-        out.append("{")
-        out.append("    uint8_t * const _dw8_m = g_dw8_mem_base;")
-        out.append("    (void)_dw8_m;")
-        for i, ins in enumerate(insns):
+        fusions = (
+            find_ucomiss_fusions(self, insns, labels, live_after)
+            if self.enable_peephole
+            else {}
+        )
+        if fusions:
+            self.opt_stats["ucomiss_fusions"] += len(fusions)
+
+        body_lines = []
+        insn_line_spans = {}
+        i = 0
+        n = len(insns)
+        while i < n:
+            ins = insns[i]
             if ins.address in labels:
-                out.append(f"L_{ins.address:08X}:")
+                body_lines.append(f"L_{ins.address:08X}:")
+            span_start = len(body_lines)
+            if i in fusions:
+                fused_lines, skip_idx = fusions[i]
+                nxt_ins = insns[skip_idx]
+                for line in fused_lines:
+                    body_lines.append(
+                        f"    {line:<60} /* {ins.address:08X}+{nxt_ins.address:08X}: {ins.mnemonic} + {nxt_ins.mnemonic} */"
+                    )
+                insn_line_spans[i] = (span_start, len(body_lines))
+                i = skip_idx + 1
+                continue
             for line in self.translate_opt(ins, labels, live_after[i]):
-                out.append(f"    {line:<60} /* {ins.address:08X}: {ins.mnemonic} {ins.op_str} */")
+                body_lines.append(f"    {line:<60} /* {ins.address:08X}: {ins.mnemonic} {ins.op_str} */")
+            insn_line_spans[i] = (span_start, len(body_lines))
+            i += 1
 
         last = insns[-1].mnemonic.split()[-1] if insns else None
         if last not in TERMINATORS_NO_FALLTHROUGH and last != "jmp":
             nxt = insns[-1].address + insns[-1].size if insns else end
-            out.append("    /* extent ends mid-function: fall through */")
-            out.append(f"    dispatch(c, 0x{nxt:08X}u); return;")
+            body_lines.append("    /* extent ends mid-function: fall through */")
+            body_lines.append(f"    dispatch(c, 0x{nxt:08X}u); return;")
 
+        is_hot_target = self.enable_hot_abi and (not self.hot_vas or start in self.hot_vas)
+        orig_body_lines = None
+        if is_hot_target:
+            orig_body_lines = ["    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;", "    (void)_dw8_m;"]
+            for ins in insns:
+                if ins.address in labels:
+                    orig_body_lines.append(f"L_{ins.address:08X}:")
+                for line in self.translate(ins, labels):
+                    orig_body_lines.append(f"    {line:<60} /* {ins.address:08X}: {ins.mnemonic} {ins.op_str} */")
+            if last not in TERMINATORS_NO_FALLTHROUGH and last != "jmp":
+                nxt = insns[-1].address + insns[-1].size if insns else end
+                orig_body_lines.append(f"    dispatch(c, 0x{nxt:08X}u); return;")
+
+        if self.enable_tbaa:
+            body_lines = apply_tbaa_domains(body_lines, insns=insns, stats=self.opt_stats)
+
+        if is_hot_target:
+            hot_out, used_hot, _loc_cnt, _abi_args = apply_hot_abi_opt(
+                start, insns, labels, body_lines, orig_body_lines, insn_line_spans, stats=self.opt_stats
+            )
+            if used_hot and hot_out is not None:
+                return "\n".join(hot_out)
+
+        if self.enable_ssa:
+            body_lines = promote_local_ssa(body_lines, stats=self.opt_stats)
+
+        out = [
+            f"void L_{start:08X}(CPU * __restrict c)",
+            "{",
+            "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
+            "    (void)_dw8_m;",
+        ]
+        out.extend(body_lines)
         out.append("}")
         return "\n".join(out)
 
@@ -1071,6 +1410,7 @@ def write_lifted_decls(out_dir, lifted_vas):
         "#endif",
         "",
         "/* Direct-callable native CRT overrides & call-site wrappers (defined in runtime/core/dispatch.c) */",
+        "extern void dw8_crt_native_memcpy(CPU *c);",
         "extern void dw8_crt_native_memmove(CPU *c);",
         "extern void dw8_crt_native_memset(CPU *c);",
     ]
@@ -1750,7 +2090,7 @@ def selftest():
     # 11. lahf reads AF/PF -> preceding add MUST keep full flags_add!
     #     add eax, 1 (83 C0 01); lahf (9F); add ecx, 1 (83 C1 01); ret (C3)
     out = lift(b"\x83\xc0\x01\x9f\x83\xc1\x01\xc3")
-    assert "flags_add(c, c->eax, 0x1u, 4)" in out, out
+    assert "flags_add(c, _ssa_eax, 0x1u, 4)" in out or "flags_add(c, c->eax, 0x1u, 4)" in out, out
 
     # 11b. xor kills ALL_FLAGS (including AF per Intel SDM), so preceding sub esp becomes flag-free!
     #      sub esp, 0x10 (83 EC 10); xor edx, edx (31 D2); call 0x402000 (E8 F6 0F 00 00); ret (C3)
@@ -1790,7 +2130,7 @@ def selftest():
     #     C3                (ret)
     out = lift(b"\x81\xec\xd4\x00\x00\x00\xd9\x00\x83\xf8\x00\x74\x05\x83\xc0\x01\xeb\x03\x83\xc0\x02\xc3")
     assert "c->esp -= (uint32_t)(0xD4u);" in out, out
-    assert "flags_sub_zf(c, c->eax, 0x0u, 4);" in out, out
+    assert ("flags_sub_zf(c, c->eax, 0x0u, 4);" in out or "flags_sub_zf(c, _ssa_eax, 0x0u, 4);" in out), out
 
     # 16. test eax, ebx; jbe +5; add eax, 1; jmp +3; add eax, 2; ret -> flags_logic_cf_zf!
     #     85 D8 (test eax, ebx); 76 05 (jbe +5); 83 C0 01 (add eax, 1); EB 03 (jmp +3); 83 C0 02 (add eax, 2); C3 (ret)
@@ -1803,7 +2143,7 @@ def selftest():
 
     # 18. Alias-free signature + local _dw8_m emission
     assert "void L_00401000(CPU * __restrict c)" in out, out
-    assert "uint8_t * const _dw8_m = g_dw8_mem_base;" in out, out
+    assert "uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;" in out, out
 
     # 19. Native 128-bit SIMD SSE vectorization checks
     #     xorps xmm0, xmm0 (0F 57 C0)
@@ -1905,7 +2245,59 @@ def selftest():
     assert "flags_sub_zf(c, c->eax, 0x2Au, 4);" in c_3000, c_3000
     assert "flags_adc(" in c_4000, c_4000
 
-    print("[OK] dw8_lift.py selftest: all 21 SIMD, REP, inter-procedural flag-liveness & alias-free assertions passed!")
+    # 22. Complete LOCK 8/16/32/64-bit coverage + cmpxchg8b ZF polarity fix
+    lf_lock = DW8Lifter(None, 0x00400000, 0x00200000)
+    # lock xadd byte ptr [eax], cl (F0 0F C0 08); lock cmpxchg8b [eax] (F0 0F C7 08); lock btc [eax], ecx (F0 0F BB 08); ret (C3)
+    lock_code = b"\xf0\x0f\xc0\x08\xf0\x0f\xc7\x08\xf0\x0f\xbb\x08\xc3"
+    out_lock = lf_lock.lift_function(lock_code, 0x00401000)
+    assert "atomic_xadd8(" in out_lock, out_lock
+    assert "if (_old == _exp) { c->zf = 1u; }" in out_lock, out_lock
+    assert "atomic_cmpxchg32(" in out_lock and "^ (1u << ((uint32_t)(c->ecx) & 31u))" in out_lock, out_lock
+    assert "RECOMP_TODO" not in out_lock, out_lock
+
+    # 23. ucomiss + jbe branch peephole fusion
+    #     ucomiss xmm0, xmm1 (0F 2E C1); jbe +5 (76 05); add eax, 1 (83 C0 01); jmp +3 (EB 03); add eax, 2 (83 C0 02); ret (C3)
+    ucomi_code = b"\x0f\x2e\xc1\x76\x05\x83\xc0\x01\xeb\x03\x83\xc0\x02\xc3"
+    out_uc = lf.lift_function(ucomi_code, 0x00401000)
+    assert "!(_fa > _fb)" in out_uc and "sse_compare" not in out_uc, out_uc
+
+    # 24. 5-domain TBAA + SSA register promotion + DW8_HOT_ABI=1 dual-entry native ABI + _orig fallback
+    #     sub esp, 8 (83 EC 08); mov eax, [esp+12] (8B 44 24 0C); mov [esp+4], eax (89 44 24 04);
+    #     mov eax, [esp+4] (8B 44 24 04); add eax, 1 (83 C0 01); add esp, 8 (83 C4 08); ret (C3)
+    hot_code = b"\x83\xec\x08\x8b\x44\x24\x0c\x89\x44\x24\x04\x8b\x44\x24\x04\x83\xc0\x01\x83\xc4\x08\xc3"
+    lf_hot = DW8Lifter(None, 0x00400000, 0x00200000, enable_hot_abi=True)
+    out_hot = lf_hot.lift_function(hot_code, 0x00401000)
+    assert "DW8_WEAK_SYM void L_00401000_orig(" in out_hot, out_hot
+    assert "static uint32_t L_00401000_native(CPU * __restrict c, uint32_t _arg0)" in out_hot, out_hot
+    assert "_lslot_m4" in out_hot, out_hot
+    assert "rd32_stk(" in out_hot, out_hot
+
+    # 25. SCC condensation solver verification
+    eli2, rlo2, mk2, scc_stats = solve_interproc_eflags_scc(
+        lf_ip, ir_map, {0x00401000}, set(), CRT_DIRECT_OVERRIDES, DIRECT_CALL_WRAPPERS
+    )
+    assert eli2 == eli and rlo2 == rlo and mk2 == mk and scc_stats["scc_count"] == 4, scc_stats
+
+    # 26. CRT overrides emit non-recursive L_*_orig scalar fallbacks
+    for crt_va in (0x005B1DD0, 0x005B3A90, 0x005B3910):
+        crt_out = lf_hot.emit_function_ir(crt_va, crt_va, [], set(), {})
+        assert f"L_{crt_va:08X}_orig(" in crt_out, crt_out
+        orig_body = crt_out.split(f"void L_{crt_va:08X}(")[0]
+        assert "dw8_crt_native_" not in orig_body, orig_body
+
+    print("[OK] dw8_lift.py selftest: all 26 ISA, LOCK, SIMD, SCC-EFLAGS, peephole, TBAA, SSA, HOT_ABI & CRT _orig assertions passed!")
+
+
+def resolve_bind_range(pe, image_base):
+    """Locate the .bind pure-data section (Koei bind table). Returns
+    (lo, hi) VAs. Falls back to the known DW8 layout (VA 0xD88000, 0x24000
+    bytes) when the PE carries no .bind section header."""
+    for sec in getattr(pe, "sections", []):
+        if sec.Name.rstrip(b"\x00") == b".bind":
+            va = (image_base + sec.VirtualAddress) & 0xFFFFFFFF
+            size = max(sec.Misc_VirtualSize, sec.SizeOfRawData)
+            return va, (va + size) & 0xFFFFFFFF
+    return DEFAULT_BIND_VA, (DEFAULT_BIND_VA + DEFAULT_BIND_SIZE)
 
 
 def main():
@@ -1925,6 +2317,23 @@ def main():
         default=os.path.join(REPO_ROOT, "analysis", "rtti_seeds.json"),
         help="Optional RTTI seeds JSON to include in catalog closure",
     )
+    ap.add_argument("--xrefs", default=DEFAULT_XREFS, help="Path to dw8_xref_report.txt")
+    ap.add_argument("--pgo", default="", help="Optional PGO profile summary for hot-ABI / CG clustering")
+    ap.add_argument("--cluster-cg", action="store_true", help="Enable call-graph clustering across chunks")
+    ap.add_argument(
+        "--hot-abi",
+        action="store_true",
+        default=(os.environ.get("DW8_HOT_ABI", "0") not in ("", "0")),
+        help="Enable DW8_HOT_ABI=1 stack-slot localization & dual-entry native ABI recovery",
+    )
+    ap.add_argument(
+        "--x87-strict",
+        action="store_true",
+        default=(os.environ.get("DW8_X87_STRICT", "0") not in ("", "0")),
+        help="Emit 128-bit binary128 strict x87 operations (DW8_X87_STRICT=1)",
+    )
+    ap.add_argument("--no-inline-cache", action="store_true", help="Disable LRCPC3 indirect inline caches")
+    ap.add_argument("--no-opt", action="store_true", help="Disable IR/ABI optimization passes")
     ap.add_argument(
         "--text-start",
         type=lambda x: int(x, 0),
@@ -1956,24 +2365,45 @@ def main():
     )
 
     all_bounds = load_bounds(args.funcs)
-    targets = sorted(va for va in all_bounds if args.text_start <= va < args.text_end)
-    skipped = sorted(va for va in all_bounds if not (args.text_start <= va < args.text_end))
+    bind_lo, bind_hi = resolve_bind_range(pe, image_base)
+
+    def is_bind(va):
+        return bind_lo <= va < bind_hi
+
+    targets = sorted(
+        va for va in all_bounds
+        if args.text_start <= va < args.text_end and not is_bind(va)
+    )
+    bind_skipped = sorted(va for va in all_bounds if is_bind(va))
+    skipped = sorted(
+        va for va in all_bounds
+        if not (args.text_start <= va < args.text_end) and not is_bind(va)
+    )
     print(
         f"[*] Functions in {args.funcs}: total={len(all_bounds)}, "
-        f".text=[{args.text_start:#x}..{args.text_end:#x})={len(targets)}, skipped={len(skipped)}",
+        f".text=[{args.text_start:#x}..{args.text_end:#x})={len(targets)}, "
+        f".bind pure-data=[{bind_lo:#x}..{bind_hi:#x})={len(bind_skipped)}, "
+        f"skipped={len(skipped)}",
         file=sys.stderr,
     )
-    if skipped:
-        print(
-            f"[*] Skipped non-.text VAs: {', '.join(f'{va:#010x}' for va in skipped)}",
-            file=sys.stderr,
-        )
 
     os.makedirs(args.out_dir, exist_ok=True)
     for stale in glob.glob(os.path.join(args.out_dir, "dw8_chunk_*.c")):
         os.remove(stale)
 
-    lifter = DW8Lifter(args.pe, image_base, image_size, read_va)
+    use_opt = not args.no_opt
+    lifter = DW8Lifter(
+        args.pe,
+        image_base,
+        image_size,
+        read_va,
+        enable_peephole=use_opt,
+        enable_tbaa=use_opt,
+        enable_ssa=use_opt,
+        enable_switch=use_opt,
+        enable_hot_abi=(use_opt and args.hot_abi),
+        x87_strict=args.x87_strict,
+    )
     lifter.reloc_vas = reloc_vas
     lifter.iat_slot_vas = iat_slot_vas
     lifter.code_lo = args.text_start
@@ -1984,7 +2414,7 @@ def main():
     num_chunks = (len(targets) + chunk_size - 1) // chunk_size
 
     ir_map = {}
-    chunk_plan = []  # list of (header_comment, [va, ...]) preserving exact chunk layout
+    chunk_plan = []
     lifted_set = set()
     pending_targets = set()
     code_addr_refs = set()
@@ -2018,6 +2448,7 @@ def main():
     pending_targets |= rtti_seeds
     pending_targets |= reloc_seeds
     pending_targets -= lifted_set
+    pending_targets = {va for va in pending_targets if not is_bind(va)}
     closure_round = 0
     while pending_targets and closure_round < 12:
         closure_round += 1
@@ -2031,7 +2462,7 @@ def main():
             batch = round_vas[off : off + chunk_size]
             chunk_vas = []
             for va in batch:
-                if va in lifted_set:
+                if va in lifted_set or is_bind(va):
                     continue
                 if va in CRT_DIRECT_OVERRIDES:
                     ir_map[va] = ([], va, set(), {})
@@ -2050,7 +2481,7 @@ def main():
                     lifter, ir[0], ir[1], ir[2], ir[3], args.text_start, args.text_end
                 )
                 for dst in found_tgts:
-                    if dst not in lifted_set:
+                    if dst not in lifted_set and not is_bind(dst):
                         pending_targets.add(dst)
                 code_addr_refs |= arefs
             if chunk_vas:
@@ -2059,22 +2490,24 @@ def main():
                 )
         pending_targets -= lifted_set
 
-    # ---- Whole-Program Inter-Procedural EFLAGS Liveness Analysis ----
+    # ---- Whole-Program SCC Inter-Procedural EFLAGS Liveness Analysis ----
     static_data_refs = collect_static_data_code_refs(
         pe, image_base, lifted_set, args.text_start, args.text_end
     )
     addr_taken_set = (
         ({entry_point_va} | rtti_seeds | reloc_seeds | static_data_refs | code_addr_refs) & lifted_set
     )
-    entry_live_in, ret_live_out, must_kill, ip_steps = solve_interproc_eflags(
-        lifter, ir_map, addr_taken_set, iat_slot_vas
+    entry_live_in, ret_live_out, must_kill, scc_stats = solve_interproc_eflags_scc(
+        lifter, ir_map, addr_taken_set, iat_slot_vas, CRT_DIRECT_OVERRIDES, DIRECT_CALL_WRAPPERS
     )
     nonzero_eli = sum(1 for v in entry_live_in.values() if v != 0)
     zero_rlo = sum(1 for v in ret_live_out.values() if v == 0)
     partial_rlo = sum(1 for v in ret_live_out.values() if 0 < v < ALL_FLAGS)
     full_mk = sum(1 for v in must_kill.values() if v == ALL_FLAGS)
     print(
-        f"[*] Inter-procedural EFLAGS solved ({ip_steps:,} evals): "
+        f"[*] SCC Inter-procedural EFLAGS solved ({scc_stats['steps']:,} evals, "
+        f"sccs={scc_stats['scc_count']:,}, nontrivial={scc_stats['nontrivial_sccs']:,}, "
+        f"max_scc={scc_stats['max_scc_size']}): "
         f"addr_taken={len(addr_taken_set):,}, "
         f"entry_reads_flags={nonzero_eli:,}/{len(ir_map):,}, "
         f"must_kill_all={full_mk:,}/{len(ir_map):,}, "
@@ -2082,6 +2515,21 @@ def main():
         f"ret_partial_flags={partial_rlo:,}",
         file=sys.stderr,
     )
+
+    xref_hot_vas, xref_switches = parse_xref_report(args.xrefs)
+    pgo_weights = parse_pgo_weights(args.pgo)
+    if args.cluster_cg:
+        clustered = cluster_call_graph(
+            sorted(lifted_set), ir_map, chunk_size, CRT_DIRECT_OVERRIDES, pgo_weights=pgo_weights
+        )
+        chunk_plan = [
+            ("/* AUTO-GENERATED (call-graph clustered) by tools/lift/dw8_lift.py */", batch)
+            for batch in clustered
+        ]
+        print(
+            f"[*] Call-graph clustering: {len(lifted_set):,} funcs -> {len(chunk_plan)} clustered chunks",
+            file=sys.stderr,
+        )
 
     # ---- Pass 2: Emit optimized C chunks ----
     lifted_vas = sorted(lifted_set)
@@ -2096,6 +2544,7 @@ def main():
             "#define DW8_USE_LOCAL_MEM 1",
             '#include "cpu.h"',
             '#include "cpu_fpu_ext.h"',
+            '#include "dw8_abi.h"',
             '#include "dw8_lifted_decls.h"',
             "",
         ]
@@ -2113,6 +2562,8 @@ def main():
             parts.append("")
 
         chunk_text = "\n".join(parts)
+        if use_opt and not args.no_inline_cache:
+            chunk_text = rewrite_indirect_inline_caches(chunk_text, stats=lifter.opt_stats)
         total_lines += chunk_text.count("\n") + 1
         chunk_path = os.path.join(args.out_dir, f"dw8_chunk_{chunk_idx:03d}.c")
         with open(chunk_path, "w", encoding="utf-8", newline="\n") as f:
@@ -2141,11 +2592,31 @@ def main():
         file=sys.stderr,
     )
     print(
+        f"[*] .bind pure-data recovery: section [{bind_lo:#x}..{bind_hi:#x}), "
+        f"{len(bind_skipped)} VAs marked pure data and excluded from the lift "
+        f"closure (never entered pending_targets)",
+        file=sys.stderr,
+    )
+    print(
         f"[*] Flag DCE stats (total={total_flag_ops:,}): "
         f"eliminated={lifter.stat_dead_flags:,} "
         f"(dead_cmp_test={lifter.stat_dead_cmp_test:,}, zero_xor={lifter.stat_zero_xor:,}), "
         f"minimal_no_pf={lifter.stat_minimal_flags:,} (logic_cf_zf={lifter.stat_logic_cf_zf:,}), "
         f"full_flags={lifter.stat_full_flags:,}",
+        file=sys.stderr,
+    )
+    print(
+        f"[*] IR/ABI opt stats: ucomiss_fusions={lifter.opt_stats['ucomiss_fusions']:,}, "
+        f"switch_tables={lifter.opt_stats['switch_tables']:,} "
+        f"(cases={lifter.opt_stats['switch_cases']:,}, xref_expected={xref_switches}), "
+        f"tbaa=(stk:{lifter.opt_stats['tbaa_stk']:,}, ro:{lifter.opt_stats['tbaa_ro']:,}, "
+        f"tls:{lifter.opt_stats['tbaa_tls']:,}, heap:{lifter.opt_stats['tbaa_heap']:,}), "
+        f"ssa=(spans:{lifter.opt_stats['ssa_spans']:,}, regs:{lifter.opt_stats['ssa_regs_promoted']:,}), "
+        f"ic=(calls:{lifter.opt_stats['ic_call_sites']:,}, jmps:{lifter.opt_stats['ic_jmp_sites']:,}, "
+        f"jt:{lifter.opt_stats['ic_jt_sites']:,}), "
+        f"hot_abi=(funcs:{lifter.opt_stats['hot_abi_funcs']:,}, "
+        f"slots:{lifter.opt_stats['hot_localized_slots']:,}, "
+        f"native:{lifter.opt_stats['hot_native_abi_funcs']:,})",
         file=sys.stderr,
     )
     print(

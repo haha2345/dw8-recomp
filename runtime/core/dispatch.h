@@ -42,7 +42,14 @@ void dw8_dispatch_set_trace(int enabled);
 /* Tail-jump dispatch alias used by lifted switch tables / indirect jumps */
 void dispatch_jmp(CPU *c, uint32_t target_va);
 
+/* Fast lifted-table lookup (checks dw8_hooks overrides; returns NULL for IAT/COM/unknown VAs) */
+dw8_lifted_fn dw8_lookup_fn(uint32_t va);
+
+/* Pure binary-search lookup in g_dw8_lifted_funcs[] (bypasses dw8_hooks & runtime overrides) */
+dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va);
+
 /* Direct-callable native CRT overrides (also registered in dispatch table for indirect calls) */
+void dw8_crt_native_memcpy(CPU *c);
 void dw8_crt_native_memmove(CPU *c);
 void dw8_crt_native_memset(CPU *c);
 void dw8_key_config_format_override(CPU *c);

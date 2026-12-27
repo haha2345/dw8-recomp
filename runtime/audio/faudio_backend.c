@@ -4,12 +4,16 @@
  * Real FAudio backend for dw8-recomp's XAudio2 2.7 COM shims.
  * Guarded by #ifdef DW8_ENABLE_FAUDIO; compiles cleanly as an empty unit when disabled.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "faudio_backend.h"
 
 #ifdef DW8_ENABLE_FAUDIO
 
 #include "../core/cpu.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_abi.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 
@@ -18,6 +22,7 @@
 #include <FAudioFX.h>
 
 #ifdef DW8_ENABLE_SDL2
+#include <SDL.h>
 #include <SDL_audio.h>
 #endif
 
@@ -26,6 +31,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define DW8_MAX_FAUDIO_ENGINES 16
 #define DW8_MAX_FAUDIO_VOICES  1024
@@ -41,6 +51,16 @@
 #define DW8_CB_STACK_SIZE      (256u * 1024u)
 #define DW8_CB_SLOT_ENGINE     0xFFFFFFFEu
 #define DW8_MAX_VOICE_EFFECTS  8u
+
+#define DW8_MASTER_MAX_CH        8u
+#define DW8_MASTER_DC_R          0.997f
+#define DW8_MASTER_LIM_THRESHOLD 0.82f
+#define DW8_MASTER_LIM_CEILING   0.985f
+#define DW8_MASTER_LIM_HEADROOM  (DW8_MASTER_LIM_CEILING - DW8_MASTER_LIM_THRESHOLD)
+#define DW8_MASTER_ATTACK_SEC    0.0005f
+#define DW8_MASTER_RELEASE_SEC   0.060f
+#define DW8_MASTER_FADE_MS       5u
+#define DW8_MASTER_PI            3.14159265358979323846f
 
 enum {
     DW8_XAPO_NONE        = 0,
@@ -74,12 +94,30 @@ typedef struct faudio_cb_bridge {
 } faudio_cb_bridge_t;
 
 typedef struct {
-    int          used;
-    int          initialized;
-    uint32_t     init_flags;
-    uint32_t     guest_obj;
-    FAudio      *engine;
-    FAudioVoice *master_voice;
+    int      ready;
+    int      dsp_enabled;
+    uint32_t channels;
+    uint32_t frames;
+    uint32_t sample_rate;
+    float    attack_coeff;
+    float    release_coeff;
+    float    lim_env;
+    float    dc_x1[DW8_MASTER_MAX_CH];
+    float    dc_y1[DW8_MASTER_MAX_CH];
+    uint32_t fade_len;
+    uint32_t fade_pos;
+    uint32_t fade_target;
+    uint32_t blocks_seen;
+} faudio_master_dsp_t;
+
+typedef struct {
+    int                 used;
+    int                 initialized;
+    uint32_t            init_flags;
+    uint32_t            guest_obj;
+    FAudio             *engine;
+    FAudioVoice        *master_voice;
+    faudio_master_dsp_t master_dsp;
 } faudio_engine_slot_t;
 
 typedef struct {
@@ -155,11 +193,55 @@ static uint64_t g_stat_bytes_submitted = 0;
 static uint64_t g_stat_callbacks_dispatched = 0;
 static uint64_t g_stat_callbacks_dropped = 0;
 
-/* Optional mixed PCM WAV capture when DW8_AUDIO_DUMP_WAV=<path> is set (zero overhead when unset) */
+/* Optional mixed PCM WAV capture when DW8_AUDIO_DUMP_WAV=<path> is set (zero lock overhead when unset) */
 static pthread_mutex_t g_wav_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_wav_active = 0;
 static FILE           *g_wav_fp = NULL;
 static FAudio         *g_wav_eng = NULL;
 static uint32_t        g_wav_rate = 0, g_wav_ch = 0, g_wav_floats = 0, g_wav_bytes = 0;
+
+/* Master bus DSP telemetry (lock-free relaxed atomics updated from mixer thread) */
+static uint32_t g_stat_master_peak_pre_bits  = 0u;
+static uint32_t g_stat_master_peak_post_bits = 0u;
+static uint64_t g_stat_master_lim_blocks     = 0u;
+static uint64_t g_stat_master_clipped        = 0u;
+static uint64_t g_stat_master_blocks         = 0u;
+static int      g_stat_master_enabled        = 0;
+
+static inline void atomic_max_f32_nonneg(uint32_t *dst_bits, float val) {
+    if (!(val > 0.0f) || !isfinite(val)) return;
+    uint32_t vbits = 0u;
+    memcpy(&vbits, &val, sizeof(vbits));
+    uint32_t cur = __atomic_load_n(dst_bits, __ATOMIC_RELAXED);
+    while (vbits > cur) {
+        if (__atomic_compare_exchange_n(dst_bits, &cur, vbits, 1,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+}
+
+static int faudio_mastering_env_enabled(void) {
+    const char *force_orig = getenv("DW8_FORCE_ORIG");
+    if (force_orig && force_orig[0] == '1' && force_orig[1] == '\0') {
+        return 0;
+    }
+    const char *master_env = getenv("DW8_AUDIO_MASTERING");
+    if (master_env && master_env[0] == '0' && master_env[1] == '\0') {
+        return 0;
+    }
+    return 1;
+}
+
+static inline float faudio_soft_knee_gain(float level) {
+    if (level <= DW8_MASTER_LIM_THRESHOLD) {
+        return 1.0f;
+    }
+    float over = level - DW8_MASTER_LIM_THRESHOLD;
+    float mapped = DW8_MASTER_LIM_THRESHOLD +
+                   (DW8_MASTER_LIM_HEADROOM * over) / (over + DW8_MASTER_LIM_HEADROOM);
+    return mapped / level;
+}
 
 static void faudio_wav_write_hdr(FILE *fp, uint32_t rate, uint32_t ch, uint32_t bytes) {
     uint8_t h[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 3,0, 0,0, 0,0,0,0, 0,0,0,0, 0,0, 32,0, 'd','a','t','a', 0,0,0,0 };
@@ -171,8 +253,9 @@ static void faudio_wav_write_hdr(FILE *fp, uint32_t rate, uint32_t ch, uint32_t 
 
 static void faudio_wav_finalize(void) {
     pthread_mutex_lock(&g_wav_lock);
+    __atomic_store_n(&g_wav_active, 0, __ATOMIC_RELEASE);
     if (g_wav_fp) {
-        if (g_wav_eng) { FAudio_SetEngineProcedureEXT(g_wav_eng, NULL, NULL); g_wav_eng = NULL; }
+        g_wav_eng = NULL;
         faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, g_wav_bytes);
         fflush(g_wav_fp);
         fclose(g_wav_fp);
@@ -181,12 +264,187 @@ static void faudio_wav_finalize(void) {
     pthread_mutex_unlock(&g_wav_lock);
 }
 
-static void FAUDIOCALL faudio_wav_tee(FAudioEngineCallEXT def_proc, FAudio *audio, float *out, void *u) {
-    (void)u; def_proc(audio, out);
-    pthread_mutex_lock(&g_wav_lock);
-    if (g_wav_fp && out && g_wav_floats && fwrite(out, sizeof(float), g_wav_floats, g_wav_fp) == g_wav_floats)
-        g_wav_bytes += g_wav_floats * (uint32_t)sizeof(float);
-    pthread_mutex_unlock(&g_wav_lock);
+static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
+    const uint32_t total_ch = dsp->channels;
+    const uint32_t proc_ch  = (total_ch <= DW8_MASTER_MAX_CH) ? total_ch : DW8_MASTER_MAX_CH;
+    const uint32_t frames   = dsp->frames;
+    if (!out || total_ch == 0u || frames == 0u) return;
+
+    const uint32_t fade_len    = dsp->fade_len ? dsp->fade_len : 1u;
+    const uint32_t fade_target = __atomic_load_n(&dsp->fade_target, __ATOMIC_ACQUIRE);
+    uint32_t       fade_pos    = __atomic_load_n(&dsp->fade_pos, __ATOMIC_RELAXED);
+    const int      fade_steady_unity = (fade_pos == fade_len && fade_target == fade_len);
+    const float    atk = dsp->attack_coeff;
+    const float    rel = dsp->release_coeff;
+    float          env = dsp->lim_env;
+
+    float    block_pre_peak   = 0.0f;
+    float    block_post_peak  = 0.0f;
+    int      block_lim_active = 0;
+    uint64_t block_clipped    = 0u;
+
+    for (uint32_t f = 0u; f < frames; ++f) {
+        float *fp = out + (size_t)f * (size_t)total_ch;
+        float frame_peak = 0.0f;
+
+        /* 1. Per-channel 20 Hz DC blocker + non-finite guard + linked peak detector */
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        const uint32x4_t exp_mask = vdupq_n_u32(0x7F800000u);
+        const float32x4_t v_zero  = vdupq_n_f32(0.0f);
+        uint32_t c = 0u;
+        for (; c + 4u <= proc_ch; c += 4u) {
+            float32x4_t vx = vld1q_f32(fp + c);
+            uint32x4_t badx = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(vx), exp_mask), exp_mask);
+            vx = vbslq_f32(badx, v_zero, vx);
+            float32x4_t vx1 = vld1q_f32(&dsp->dc_x1[c]);
+            float32x4_t vy1 = vld1q_f32(&dsp->dc_y1[c]);
+            float32x4_t vy  = vmlaq_n_f32(vsubq_f32(vx, vx1), vy1, DW8_MASTER_DC_R);
+            uint32x4_t bady = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(vy), exp_mask), exp_mask);
+            vy = vbslq_f32(bady, v_zero, vy);
+            vst1q_f32(&dsp->dc_x1[c], vx);
+            vst1q_f32(&dsp->dc_y1[c], vy);
+            vst1q_f32(fp + c, vy);
+            float p4 = vmaxvq_f32(vabsq_f32(vy));
+            if (p4 > frame_peak) frame_peak = p4;
+        }
+        for (; c < proc_ch; ++c) {
+            float x = fp[c];
+            if (!isfinite(x)) x = 0.0f;
+            float y = x - dsp->dc_x1[c] + DW8_MASTER_DC_R * dsp->dc_y1[c];
+            if (!isfinite(y)) y = 0.0f;
+            dsp->dc_x1[c] = x;
+            dsp->dc_y1[c] = y;
+            fp[c] = y;
+            float a = fabsf(y);
+            if (a > frame_peak) frame_peak = a;
+        }
+#else
+        for (uint32_t c = 0u; c < proc_ch; ++c) {
+            float x = fp[c];
+            if (!isfinite(x)) x = 0.0f;
+            float y = x - dsp->dc_x1[c] + DW8_MASTER_DC_R * dsp->dc_y1[c];
+            if (!isfinite(y)) y = 0.0f;
+            dsp->dc_x1[c] = x;
+            dsp->dc_y1[c] = y;
+            fp[c] = y;
+            float a = fabsf(y);
+            if (a > frame_peak) frame_peak = a;
+        }
+#endif
+        if (frame_peak > block_pre_peak) block_pre_peak = frame_peak;
+
+        /* 2. Multi-channel-linked lookahead-free soft-knee limiter (0.5 ms atk / 60 ms rel) */
+        float coeff = (frame_peak > env) ? atk : rel;
+        env = frame_peak + coeff * (env - frame_peak);
+        float g_env  = faudio_soft_knee_gain(env);
+        float g_inst = faudio_soft_knee_gain(frame_peak);
+        float g      = (g_env < g_inst) ? g_env : g_inst;
+        if (g < 0.9999f) block_lim_active = 1;
+
+        /* 3. 5 ms click-free cosine micro-fade (240 frames @ 48 kHz) */
+        float fade_gain = 1.0f;
+        if (!fade_steady_unity) {
+            if (fade_pos < fade_target) {
+                fade_pos++;
+            } else if (fade_pos > fade_target) {
+                fade_pos--;
+            }
+            if (fade_pos == 0u) {
+                fade_gain = 0.0f;
+            } else if (fade_pos >= fade_len) {
+                fade_gain = 1.0f;
+            } else {
+                fade_gain = 0.5f * (1.0f - cosf(DW8_MASTER_PI * (float)fade_pos / (float)fade_len));
+            }
+        }
+        float total_g = g * fade_gain;
+
+        /* 4. Apply linked gain + hard ceiling guard (guarantee |out[i]| <= 0.985f) */
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        const float32x4_t v_pos_ceil = vdupq_n_f32(DW8_MASTER_LIM_CEILING);
+        const float32x4_t v_neg_ceil = vdupq_n_f32(-DW8_MASTER_LIM_CEILING);
+        uint32_t k = 0u;
+        for (; k + 4u <= total_ch; k += 4u) {
+            float32x4_t v = vmulq_n_f32(vld1q_f32(fp + k), total_g);
+            uint32x4_t bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v), exp_mask), exp_mask);
+            v = vbslq_f32(bad, v_zero, v);
+            float32x4_t va = vabsq_f32(v);
+            uint32x4_t ov = vcgtq_f32(va, v_pos_ceil);
+            block_clipped += (uint64_t)(vaddvq_u32(vandq_u32(ov, vdupq_n_u32(1u))));
+            v = vminq_f32(vmaxq_f32(v, v_neg_ceil), v_pos_ceil);
+            vst1q_f32(fp + k, v);
+            float p4 = vmaxvq_f32(vabsq_f32(v));
+            if (p4 > block_post_peak) block_post_peak = p4;
+        }
+        for (; k < total_ch; ++k) {
+            float s = fp[k] * total_g;
+            if (!isfinite(s)) {
+                s = 0.0f;
+                block_clipped++;
+            } else if (s > DW8_MASTER_LIM_CEILING) {
+                s = DW8_MASTER_LIM_CEILING;
+                block_clipped++;
+            } else if (s < -DW8_MASTER_LIM_CEILING) {
+                s = -DW8_MASTER_LIM_CEILING;
+                block_clipped++;
+            }
+            fp[k] = s;
+            float a = fabsf(s);
+            if (a > block_post_peak) block_post_peak = a;
+        }
+#else
+        for (uint32_t k = 0u; k < total_ch; ++k) {
+            float s = fp[k] * total_g;
+            if (!isfinite(s)) {
+                s = 0.0f;
+                block_clipped++;
+            } else if (s > DW8_MASTER_LIM_CEILING) {
+                s = DW8_MASTER_LIM_CEILING;
+                block_clipped++;
+            } else if (s < -DW8_MASTER_LIM_CEILING) {
+                s = -DW8_MASTER_LIM_CEILING;
+                block_clipped++;
+            }
+            fp[k] = s;
+            float a = fabsf(s);
+            if (a > block_post_peak) block_post_peak = a;
+        }
+#endif
+    }
+
+    dsp->lim_env = env;
+    __atomic_store_n(&dsp->fade_pos, fade_pos, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&dsp->blocks_seen, 1u, __ATOMIC_RELAXED);
+
+    atomic_max_f32_nonneg(&g_stat_master_peak_pre_bits,  block_pre_peak);
+    atomic_max_f32_nonneg(&g_stat_master_peak_post_bits, block_post_peak);
+    if (block_lim_active) {
+        __atomic_fetch_add(&g_stat_master_lim_blocks, 1u, __ATOMIC_RELAXED);
+    }
+    if (block_clipped > 0u) {
+        __atomic_fetch_add(&g_stat_master_clipped, block_clipped, __ATOMIC_RELAXED);
+    }
+    __atomic_fetch_add(&g_stat_master_blocks, 1u, __ATOMIC_RELAXED);
+}
+
+static void FAUDIOCALL faudio_master_post_proc(FAudioEngineCallEXT def_proc, FAudio *audio,
+                                               float *out, void *user) {
+    faudio_engine_slot_t *es = (faudio_engine_slot_t *)user;
+    def_proc(audio, out);
+
+    if (es && out && __atomic_load_n(&es->master_dsp.ready, __ATOMIC_ACQUIRE) &&
+        es->master_dsp.dsp_enabled) {
+        faudio_master_process_block(&es->master_dsp, out);
+    }
+
+    if (__builtin_expect(__atomic_load_n(&g_wav_active, __ATOMIC_ACQUIRE), 0)) {
+        pthread_mutex_lock(&g_wav_lock);
+        if (g_wav_fp && g_wav_eng == audio && out && g_wav_floats &&
+            fwrite(out, sizeof(float), g_wav_floats, g_wav_fp) == g_wav_floats) {
+            g_wav_bytes += g_wav_floats * (uint32_t)sizeof(float);
+        }
+        pthread_mutex_unlock(&g_wav_lock);
+    }
 }
 
 /* Dedicated callback dispatcher thread state */
@@ -243,6 +501,8 @@ static void cb_queue_purge_eng_cb_locked(uint32_t eng_cb_idx) {
 
 static void *faudio_cb_worker(void *arg) {
     (void)arg;
+    DW8_X28_ENTER_HOST();
+    dw8_x28_ensure_base();
     for (;;) {
         pthread_mutex_lock(&g_cb_lock);
         while (g_cb_count == 0 && !g_cb_shutdown) {
@@ -288,6 +548,7 @@ static void *faudio_cb_worker(void *arg) {
         pthread_mutex_unlock(&g_faudio_lock);
 
         if (alive && ev.guest_cb_va && g_dw8_mem_base) {
+            dw8_x28_ensure_base();
             uint32_t vtbl = rd32(ev.guest_cb_va);
             if (vtbl) {
                 uint32_t fn_va = rd32(vtbl + ev.vtbl_slot * 4u);
@@ -305,7 +566,7 @@ static void *faudio_cb_worker(void *arg) {
                     push32(&cpu, ev.guest_cb_va);
                     push32(&cpu, 0x0EFFFFFEu);
 
-                    dispatch(&cpu, fn_va);
+                    dw8_x28_dispatch(&cpu, fn_va);
                     __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
                 }
             }
@@ -318,6 +579,7 @@ static void *faudio_cb_worker(void *arg) {
         pthread_cond_broadcast(&g_cb_done_cond);
         pthread_mutex_unlock(&g_cb_lock);
     }
+    DW8_X28_EXIT_HOST();
     return NULL;
 }
 
@@ -703,6 +965,13 @@ static void release_translated_fapos(FAPO **fapos, uint32_t count) {
 /* ---- Engine (IXAudio2) ---- */
 
 int dw8_faudio_engine_create(uint32_t guest_obj) {
+#ifdef __ANDROID__
+    setenv("AAUDIO_HW_BURST_MIN_USEC", "2000", 0);
+#ifdef DW8_ENABLE_SDL2
+    SDL_setenv("SDL_AUDIODRIVER", "aaudio", 0);
+    SDL_SetHint("SDL_HINT_AUDIO_RESAMPLING_MODE", "fast");
+#endif
+#endif
     FAudio *eng = NULL;
     uint32_t hr = FAudioCOMConstructEXT(&eng, 7u);
     if (hr != FAUDIO_OK || !eng) {
@@ -711,25 +980,28 @@ int dw8_faudio_engine_create(uint32_t guest_obj) {
     }
 
     pthread_mutex_lock(&g_faudio_lock);
-    int placed = 0;
+    faudio_engine_slot_t *placed_slot = NULL;
     for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
         if (!g_engines[i].used) {
+            memset(&g_engines[i].master_dsp, 0, sizeof(g_engines[i].master_dsp));
             g_engines[i].used         = 1;
             g_engines[i].initialized  = 0;
             g_engines[i].guest_obj    = guest_obj;
             g_engines[i].engine       = eng;
             g_engines[i].master_voice = NULL;
-            placed = 1;
+            placed_slot = &g_engines[i];
             break;
         }
     }
     pthread_mutex_unlock(&g_faudio_lock);
 
-    if (!placed) {
+    if (!placed_slot) {
         FAudio_Release(eng);
         fprintf(stderr, "[faudio] Engine table full (max %d)\n", DW8_MAX_FAUDIO_ENGINES);
         return -1;
     }
+
+    FAudio_SetEngineProcedureEXT(eng, faudio_master_post_proc, placed_slot);
 
     fprintf(stderr, "[faudio] Created real FAudio engine %p for guest IXAudio2 0x%08X (FAudio v%u)\n",
             (void *)eng, guest_obj, FAudioLinkedVersion());
@@ -764,6 +1036,7 @@ uint32_t dw8_faudio_engine_release(uint32_t guest_obj) {
         }
         faudio_engine_slot_t *s = find_engine_locked(guest_obj);
         if (s) {
+            __atomic_store_n(&s->master_dsp.ready, 0, __ATOMIC_RELEASE);
             s->used         = 0;
             s->initialized  = 0;
             s->engine       = NULL;
@@ -801,8 +1074,16 @@ uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32
     if (!eng) return DW8_E_FAIL;
     if (already) return DW8_S_OK;
 
+    const int force_fast_audio = (getenv("DW8_Y700_SIM_FAST_AUDIO") &&
+                                  strcmp(getenv("DW8_Y700_SIM_FAST_AUDIO"), "0") != 0);
+    if (force_fast_audio) {
+        setenv("SDL_AUDIO_SAMPLES", "192", 1); /* Y700 AudioOut_D FastMixer 4.0ms quantum @ 48kHz */
+    }
     /* Sanitize flags & processor: FAudio asserts processor == FAUDIO_DEFAULT_PROCESSOR */
     uint32_t safe_flags = flags & FAUDIO_1024_QUANTUM;
+    if (force_fast_audio) {
+        safe_flags = 0u; /* Force 48kHz default/low-latency quantum instead of 1024 */
+    }
     pthread_mutex_lock(&g_faudio_lock);
     s = find_engine_locked(guest_obj);
     if (s) s->init_flags = safe_flags;
@@ -926,6 +1207,13 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
     FAudio *eng = lookup_engine(guest_engine, 1);
     if (!eng) return DW8_E_FAIL;
 
+    /* Y700 AAudio native baseline: always default/pin to 48 kHz stereo under DW8_Y700_SIM=1 */
+    if (channels == 0u) channels = 2u;
+    if (sample_rate == 0u ||
+        (getenv("DW8_Y700_SIM") && strcmp(getenv("DW8_Y700_SIM"), "0") != 0)) {
+        sample_rate = 48000u;
+    }
+
     /* Validate device index against available count */
     uint32_t dev_cnt = 0;
     if (FAudio_GetDeviceCount(eng, &dev_cnt) == FAUDIO_OK && dev_cnt > 0 && device_index >= dev_cnt) {
@@ -944,6 +1232,21 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
     memset(&vd, 0, sizeof(vd));
     FAudioVoice_GetVoiceDetails(mv, &vd);
 
+    uint32_t q_frames = 0u, q_rate = 0u;
+    FAudio_GetProcessingQuantum(eng, &q_frames, &q_rate);
+    FAudioDeviceDetails dev_det;
+    memset(&dev_det, 0, sizeof(dev_det));
+    uint32_t out_ch = vd.InputChannels;
+    if (FAudio_GetDeviceDetails(eng, device_index, &dev_det) == FAUDIO_OK &&
+        dev_det.OutputFormat.Format.nChannels > 0u) {
+        out_ch = dev_det.OutputFormat.Format.nChannels;
+    }
+    if (q_rate == 0u) q_rate = vd.InputSampleRate ? vd.InputSampleRate : 48000u;
+    if (q_frames == 0u) q_frames = q_rate / 100u;
+
+    int dsp_en = faudio_mastering_env_enabled();
+    __atomic_store_n(&g_stat_master_enabled, dsp_en, __ATOMIC_RELAXED);
+
     pthread_mutex_lock(&g_faudio_lock);
     int slot = alloc_voice_slot_locked(guest_voice_obj, DW8_VOICE_MASTER, eng, NULL);
     if (slot >= 0) {
@@ -951,7 +1254,22 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
         g_voices[slot].input_channels    = vd.InputChannels;
         g_voices[slot].input_sample_rate = vd.InputSampleRate;
         faudio_engine_slot_t *es = find_engine_locked(guest_engine);
-        if (es) es->master_voice = mv;
+        if (es) {
+            uint32_t fade_len = (q_rate * DW8_MASTER_FADE_MS) / 1000u;
+            if (fade_len == 0u) fade_len = 1u;
+            memset(&es->master_dsp, 0, sizeof(es->master_dsp));
+            es->master_dsp.dsp_enabled   = dsp_en;
+            es->master_dsp.channels      = out_ch ? out_ch : 2u;
+            es->master_dsp.frames        = q_frames;
+            es->master_dsp.sample_rate   = q_rate;
+            es->master_dsp.attack_coeff  = expf(-1.0f / (DW8_MASTER_ATTACK_SEC * (float)q_rate));
+            es->master_dsp.release_coeff = expf(-1.0f / (DW8_MASTER_RELEASE_SEC * (float)q_rate));
+            es->master_dsp.fade_len      = fade_len;
+            es->master_dsp.fade_pos      = g_faudio_paused ? 0u : fade_len;
+            es->master_dsp.fade_target   = g_faudio_paused ? 0u : fade_len;
+            __atomic_store_n(&es->master_dsp.ready, 1, __ATOMIC_RELEASE);
+            es->master_voice = mv;
+        }
     }
     pthread_mutex_unlock(&g_faudio_lock);
 
@@ -966,25 +1284,25 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
 
     const char *wav_path = getenv("DW8_AUDIO_DUMP_WAV");
     if (wav_path && wav_path[0] && !g_wav_fp) {
-        uint32_t init_flags = 0;
-        pthread_mutex_lock(&g_faudio_lock);
-        faudio_engine_slot_t *es = find_engine_locked(guest_engine);
-        if (es) init_flags = es->init_flags;
-        pthread_mutex_unlock(&g_faudio_lock);
         pthread_mutex_lock(&g_wav_lock);
         if (!g_wav_fp && (g_wav_fp = fopen(wav_path, "wb")) != NULL) {
-            uint32_t q = (init_flags & FAUDIO_1024_QUANTUM) ? (uint32_t)(vd.InputSampleRate / (1000.0 / (64.0 / 3.0))) : (vd.InputSampleRate / 100u);
-            g_wav_eng = eng; g_wav_rate = vd.InputSampleRate; g_wav_ch = vd.InputChannels; g_wav_floats = q * vd.InputChannels; g_wav_bytes = 0;
+            g_wav_eng    = eng;
+            g_wav_rate   = q_rate;
+            g_wav_ch     = out_ch ? out_ch : 2u;
+            g_wav_floats = q_frames * g_wav_ch;
+            g_wav_bytes  = 0u;
             faudio_wav_write_hdr(g_wav_fp, g_wav_rate, g_wav_ch, 0u);
             atexit(faudio_wav_finalize);
-            FAudio_SetEngineProcedureEXT(eng, faudio_wav_tee, NULL);
-            fprintf(stderr, "[faudio] Capturing mixed IEEE-float WAV -> %s (%uch @ %uHz)\n", wav_path, g_wav_ch, g_wav_rate);
+            __atomic_store_n(&g_wav_active, 1, __ATOMIC_RELEASE);
+            fprintf(stderr, "[faudio] Capturing mixed IEEE-float WAV -> %s (%uch @ %uHz, q=%u)\n",
+                    wav_path, g_wav_ch, g_wav_rate, q_frames);
         }
         pthread_mutex_unlock(&g_wav_lock);
     }
     __atomic_fetch_add(&g_stat_master_voices, 1u, __ATOMIC_RELAXED);
-    fprintf(stderr, "[faudio] CreateMasteringVoice -> guest 0x%08X (%p, %uch @ %uHz)\n",
-            guest_voice_obj, (void *)mv, vd.InputChannels, vd.InputSampleRate);
+    fprintf(stderr, "[faudio] CreateMasteringVoice -> guest 0x%08X (%p, %uch @ %uHz, out=%uch, q=%u, mastering=%s)\n",
+            guest_voice_obj, (void *)mv, vd.InputChannels, vd.InputSampleRate, out_ch, q_frames,
+            dsp_en ? "ON" : "BYPASS");
     return DW8_S_OK;
 }
 
@@ -1865,6 +2183,8 @@ void dw8_faudio_register_pause_cb(void (*cb)(int paused)) {
 
 void dw8_faudio_set_paused(int paused) {
     FAudio *engs[DW8_MAX_FAUDIO_ENGINES];
+    faudio_engine_slot_t *slots[DW8_MAX_FAUDIO_ENGINES];
+    uint32_t start_blocks[DW8_MAX_FAUDIO_ENGINES];
     int count = 0;
     void (*pause_cb)(int) = NULL;
     int p = paused ? 1 : 0;
@@ -1878,12 +2198,51 @@ void dw8_faudio_set_paused(int paused) {
     pause_cb = g_faudio_pause_cb;
     for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
         if (g_engines[i].used && g_engines[i].engine && g_engines[i].initialized) {
-            engs[count++] = g_engines[i].engine;
+            engs[count]  = g_engines[i].engine;
+            slots[count] = &g_engines[i];
+            start_blocks[count] = __atomic_load_n(&g_engines[i].master_dsp.blocks_seen, __ATOMIC_RELAXED);
+            count++;
         }
     }
     pthread_mutex_unlock(&g_faudio_lock);
 
     if (p) {
+        /* Trigger 5 ms click-free cosine fade-out before halting mixer thread */
+        int any_fading = 0;
+        for (int i = 0; i < count; ++i) {
+            faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+            if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                __atomic_store_n(&dsp->fade_target, 0u, __ATOMIC_RELEASE);
+                if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
+                    any_fading = 1;
+                }
+            }
+        }
+        if (any_fading) {
+            struct timespec ts = { 0, 1000000L }; /* 1 ms */
+            int stalled_ms = 0;
+            for (int ms = 0; ms < 12; ++ms) {
+                int pending = 0;
+                int ticked = 0;
+                for (int i = 0; i < count; ++i) {
+                    faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+                    if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                        if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
+                            pending = 1;
+                        }
+                        uint32_t cur_blk = __atomic_load_n(&dsp->blocks_seen, __ATOMIC_RELAXED);
+                        if (cur_blk != start_blocks[i]) {
+                            ticked = 1;
+                            start_blocks[i] = cur_blk;
+                        }
+                    }
+                }
+                if (!pending) break;
+                if (ticked) stalled_ms = 0;
+                else if (++stalled_ms >= 6) break; /* audio device not ticking; avoid stalling lifecycle */
+                nanosleep(&ts, NULL);
+            }
+        }
         for (int i = 0; i < count; ++i) {
             FAudio_StopEngine(engs[i]);
         }
@@ -1900,6 +2259,14 @@ void dw8_faudio_set_paused(int paused) {
         pthread_mutex_unlock(&g_faudio_lock);
 #endif
     } else {
+        /* Prime 5 ms click-free cosine fade-in from silence before resuming output */
+        for (int i = 0; i < count; ++i) {
+            faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+            if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                __atomic_store_n(&dsp->fade_pos, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&dsp->fade_target, dsp->fade_len, __ATOMIC_RELEASE);
+            }
+        }
 #ifdef DW8_ENABLE_SDL2
         pthread_mutex_lock(&g_faudio_lock);
         uint32_t mask = g_sdl_paused_mask;
@@ -1920,6 +2287,21 @@ void dw8_faudio_set_paused(int paused) {
     if (pause_cb) {
         pause_cb(p);
     }
+}
+
+void dw8_faudio_get_master_stats(dw8_faudio_master_stats_t *out_stats) {
+    if (!out_stats) return;
+    uint32_t pre_bits  = __atomic_load_n(&g_stat_master_peak_pre_bits,  __ATOMIC_RELAXED);
+    uint32_t post_bits = __atomic_load_n(&g_stat_master_peak_post_bits, __ATOMIC_RELAXED);
+    float pre_f = 0.0f, post_f = 0.0f;
+    memcpy(&pre_f,  &pre_bits,  sizeof(pre_f));
+    memcpy(&post_f, &post_bits, sizeof(post_f));
+    out_stats->peak_pre_limiter      = pre_f;
+    out_stats->peak_post_limiter     = post_f;
+    out_stats->limiter_active_blocks = __atomic_load_n(&g_stat_master_lim_blocks, __ATOMIC_RELAXED);
+    out_stats->clipped_samples       = __atomic_load_n(&g_stat_master_clipped,    __ATOMIC_RELAXED);
+    out_stats->blocks_processed      = __atomic_load_n(&g_stat_master_blocks,     __ATOMIC_RELAXED);
+    out_stats->mastering_enabled     = __atomic_load_n(&g_stat_master_enabled,    __ATOMIC_RELAXED);
 }
 
 void dw8_faudio_shutdown(void) {
@@ -2348,6 +2730,8 @@ void dw8_faudio_print_stats(void) {
         if (g_voices[i].used) active_voices++;
     }
     pthread_mutex_unlock(&g_faudio_lock);
+    dw8_faudio_master_stats_t ms;
+    dw8_faudio_get_master_stats(&ms);
     fprintf(stderr,
             "[faudio] Stats: master=%llu submix=%llu source=%llu active=%u buffers_submitted=%llu bytes_submitted=%llu callbacks=%llu dropped=%llu\n",
             (unsigned long long)g_stat_master_voices,
@@ -2358,6 +2742,14 @@ void dw8_faudio_print_stats(void) {
             (unsigned long long)g_stat_bytes_submitted,
             (unsigned long long)g_stat_callbacks_dispatched,
             (unsigned long long)g_stat_callbacks_dropped);
+    fprintf(stderr,
+            "[faudio] Mastering: enabled=%d blocks=%llu peak_pre_limiter=%.4f peak_post_limiter=%.4f limiter_active_blocks=%llu clipped_samples=%llu\n",
+            ms.mastering_enabled,
+            (unsigned long long)ms.blocks_processed,
+            ms.peak_pre_limiter,
+            ms.peak_post_limiter,
+            (unsigned long long)ms.limiter_active_blocks,
+            (unsigned long long)ms.clipped_samples);
 }
 
 #endif /* DW8_ENABLE_FAUDIO */

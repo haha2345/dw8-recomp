@@ -413,6 +413,28 @@ static void didev_SetProperty(CPU *c) {
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 
+#ifndef DW8_ENABLE_SDL2
+/* Headless / QEMU input-script state (used when SDL2 is not linked) */
+static uint8_t  g_hl_keys[256];
+static uint32_t g_hl_seq = 0u;
+typedef struct { uint32_t ofs; uint32_t data; uint32_t seq; } hl_ev_t;
+static hl_ev_t  g_hl_ev_ring[128];
+static uint32_t g_hl_ev_head = 0u, g_hl_ev_tail = 0u;
+
+static void hl_push_key(uint8_t dik, int down) {
+    uint8_t val = down ? 0x80u : 0x00u;
+    if (g_hl_keys[dik] == val) return;
+    g_hl_keys[dik] = val;
+    uint32_t next = (g_hl_ev_head + 1u) & 127u;
+    if (next != g_hl_ev_tail) {
+        g_hl_ev_ring[g_hl_ev_head].ofs = dik;
+        g_hl_ev_ring[g_hl_ev_head].data = val;
+        g_hl_ev_ring[g_hl_ev_head].seq = ++g_hl_seq;
+        g_hl_ev_head = next;
+    }
+}
+#endif
+
 /* IDirectInputDevice8A::GetDeviceState (9): (this, cbData, lpvData) */
 static void didev_GetDeviceState(CPU *c) {
     uint32_t cb  = DW8_ARG(c, 1);
@@ -441,13 +463,16 @@ static void didev_GetDeviceState(CPU *c) {
     }
 #else
     if (dst && cb > 0 && cb <= 4096u) {
-        memset(DW8_PTR(dst), 0, cb);
+        if (cb == 256u) {
+            memcpy(DW8_PTR(dst), g_hl_keys, 256u);
+        } else {
+            memset(DW8_PTR(dst), 0, cb);
+        }
     }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 
-#ifdef DW8_ENABLE_SDL2
 static void write_didod_entry(uint32_t rgdod, uint32_t idx, uint32_t cb_obj,
                               uint32_t ofs, uint32_t data, uint32_t ts, uint32_t seq) {
     if (!rgdod) return;
@@ -458,7 +483,6 @@ static void write_didod_entry(uint32_t rgdod, uint32_t idx, uint32_t cb_obj,
     wr32(dst + 12u, seq);
     if (cb_obj >= 20u) wr32(dst + 16u, 0u);
 }
-#endif
 
 /* IDirectInputDevice8A::GetDeviceData (10): (this, cbObjData, rgdod, pdwInOut, dwFlags) */
 static void didev_GetDeviceData(CPU *c) {
@@ -554,7 +578,19 @@ static void didev_GetDeviceData(CPU *c) {
         }
     }
 #else
-    (void)self; (void)cb_obj; (void)rgdod; (void)flags; (void)max_out;
+    (void)self;
+    if (cb_obj >= 16u && max_out > 0u) {
+        int is_peek = (flags & 1u) != 0u;
+        uint32_t tail = g_hl_ev_tail;
+        while (written < max_out && tail != g_hl_ev_head) {
+            write_didod_entry(rgdod, written, cb_obj,
+                              g_hl_ev_ring[tail].ofs, g_hl_ev_ring[tail].data,
+                              0u, g_hl_ev_ring[tail].seq);
+            tail = (tail + 1u) & 127u;
+            written++;
+        }
+        if (!is_peek) g_hl_ev_tail = tail;
+    }
 #endif
     if (pdw) wr32(pdw, written);
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
@@ -1142,7 +1178,6 @@ int dw8_input_script_parse(const char *spec) {
 
 void dw8_input_script_tick(uint32_t frame) {
     if (g_script_ev_count == 0) return;
-#ifdef DW8_ENABLE_SDL2
     int any_pov_active = 0;
     uint32_t active_pov = 0xFFFFFFFFu;
     int pov_changed = 0;
@@ -1158,6 +1193,7 @@ void dw8_input_script_tick(uint32_t frame) {
             ev->active = should_be_active;
             fprintf(stderr, "[input-script] frame=%u %s %s\n",
                     frame, should_be_active ? "PRESS" : "RELEASE", ev->label);
+#ifdef DW8_ENABLE_SDL2
             if (ev->kind == DW8_INP_KEY) {
                 dw8_input_inject_key((uint8_t)ev->code, should_be_active);
             } else if (ev->kind == DW8_INP_BTN) {
@@ -1167,13 +1203,20 @@ void dw8_input_script_tick(uint32_t frame) {
             } else if (ev->kind == DW8_INP_POV) {
                 pov_changed = 1;
             }
+#else
+            if (ev->kind == DW8_INP_KEY) {
+                hl_push_key((uint8_t)ev->code, should_be_active);
+            }
+            (void)pov_changed;
+            (void)any_pov_active;
+            (void)active_pov;
+#endif
         }
     }
+#ifdef DW8_ENABLE_SDL2
     if (pov_changed) {
         dw8_input_inject_pov(any_pov_active ? active_pov : 0xFFFFFFFFu);
     }
-#else
-    (void)frame;
 #endif
 }
 

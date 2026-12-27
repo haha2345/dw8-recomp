@@ -23,12 +23,15 @@ extern "C" {
 #define DW8_ERROR_INVALID_HANDLE      6u
 #define DW8_ERROR_NOT_ENOUGH_MEMORY   8u
 #define DW8_ERROR_NO_MORE_FILES       18u
+#define DW8_ERROR_FILE_EXISTS         80u
 #define DW8_ERROR_INVALID_PARAMETER   87u
 #define DW8_ERROR_INSUFFICIENT_BUFFER 122u
 #define DW8_ERROR_MOD_NOT_FOUND       126u
 #define DW8_ERROR_PROC_NOT_FOUND      127u
 #define DW8_ERROR_ALREADY_EXISTS      183u
 #define DW8_ERROR_MORE_DATA           234u
+#define DW8_WSAENETUNREACH            10051u
+#define DW8_WSAHOST_NOT_FOUND         11001u
 
 /* Win32 HRESULTs */
 #define DW8_S_OK                      0x00000000u
@@ -53,9 +56,10 @@ typedef struct {
     uint8_t  data4[8];
 } dw8_guid_t;
 
-/* Set base game directory (e.g. /mnt/d/BaiduNetdiskDownload/wushuang7/DW8) */
+/* Set base game directory (e.g. /mnt/d/BaiduNetdiskDownload/wushuang7/DW8 or .part1.rar/.zip) */
 void        dw8_win32_set_game_dir(const char *dir);
 const char *dw8_win32_get_game_dir(void);
+const char *dw8_win32_get_writable_base_dir(void);
 void        dw8_win32_set_exe_path(const char *win_path);
 
 /* Cooperative process exit, shutdown, and subsystem reset hooks */
@@ -86,6 +90,25 @@ int  dw8_cpu_is_main_on_prime(void);
 void dw8_cpu_pin_guest_worker_thread(void);
 void dw8_cpu_pin_background_thread(void);
 int  dw8_vcomp_get_worker_tids(int32_t *out_tids, int max_tids);
+int  dw8_vcomp_get_worker_cpu_mask(uint32_t *out_mask);
+
+/* Bionic / ARMv9.2 NEON CRT primitives & guest overrides (zero MOPS, _orig fallback) */
+void *dw8_neon_memcpy(void *dst, const void *src, size_t len);
+void *dw8_neon_memmove(void *dst, const void *src, size_t len);
+void *dw8_neon_memset(void *dst, int val, size_t len);
+void  dw8_crt_neon_memcpy(CPU *c);
+void  dw8_crt_neon_memmove(CPU *c);
+void  dw8_crt_neon_memset(CPU *c);
+
+/* Y700 native display & dt normalization helpers */
+void  dw8_misc_get_y700_native_res(uint32_t *out_w, uint32_t *out_h);
+void     dw8_dt_set_target_fps(float target_fps);
+float    dw8_dt_get_scale(uint64_t frame_delta_ns);
+float    dw8_dt_normalize_sec(float raw_dt_sec);
+uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns);
+
+/* Offline network / Winsock / WinHTTP instant-reject registration */
+void  dw8_register_network_offline_shims(void);
 
 /* Resolve Windows/relative path to case-insensitive host POSIX path */
 int  dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int for_write);
@@ -117,6 +140,9 @@ uint32_t dw8_dshow_create_wmasf_reader(const dw8_guid_t *riid);
 /* D3D9 bring-up controls & stats */
 void     dw8_d3d9_set_max_frames(uint32_t max_frames);
 uint32_t dw8_d3d9_get_frame_count(void);
+uint32_t dw8_d3d9_get_last_frame_draws(void);
+uint32_t dw8_d3d9_get_peak_frame_draws(void);
+uint32_t dw8_d3d9_get_active_ib_count(void);
 void     dw8_d3d9_print_stats(void);
 
 /* VCOMP & Audio stats */

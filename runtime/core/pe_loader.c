@@ -7,11 +7,18 @@
 #include "pe_loader.h"
 #include "dispatch.h"
 #include "mem.h"
+#include "../win32/archive_vfs.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern int dw8_seh_init_safeseh_table(const uint32_t *handler_vas, uint32_t count);
+#else
+extern int dw8_seh_init_safeseh_table(const uint32_t *handler_vas, uint32_t count);
+#endif
 
 static uint16_t get_u16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -27,27 +34,33 @@ static uint32_t get_u32(const uint8_t *p) {
 int dw8_pe_load(const char *exe_path, dw8_pe_info_t *out_info) {
     if (!exe_path || !g_dw8_mem_base) return -1;
 
+    uint8_t *buf = NULL;
+    size_t fsize = 0u;
     FILE *fp = fopen(exe_path, "rb");
-    if (!fp) {
+    if (fp) {
+        if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -1; }
+        long fsize_l = ftell(fp);
+        if (fsize_l <= 0x100) { fclose(fp); return -1; }
+        fsize = (size_t)fsize_l;
+        rewind(fp);
+
+        buf = (uint8_t *)malloc(fsize);
+        if (!buf) { fclose(fp); return -1; }
+        if (fread(buf, 1, fsize, fp) != fsize) {
+            fprintf(stderr, "[pe_loader] Short read on %s\n", exe_path);
+            free(buf);
+            fclose(fp);
+            return -1;
+        }
+        fclose(fp);
+    } else if (dw8_archive_is_mounted() &&
+               dw8_archive_read_entire_file("Launch.exe", &buf, &fsize) == 0 &&
+               buf != NULL && fsize > 0x100) {
+        fprintf(stderr, "[pe_loader] Loaded Launch.exe directly from mounted archive (%zu bytes)\n", fsize);
+    } else {
         fprintf(stderr, "[pe_loader] Failed to open %s: %s\n", exe_path, strerror(errno));
         return -1;
     }
-
-    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -1; }
-    long fsize_l = ftell(fp);
-    if (fsize_l <= 0x100) { fclose(fp); return -1; }
-    size_t fsize = (size_t)fsize_l;
-    rewind(fp);
-
-    uint8_t *buf = (uint8_t *)malloc(fsize);
-    if (!buf) { fclose(fp); return -1; }
-    if (fread(buf, 1, fsize, fp) != fsize) {
-        fprintf(stderr, "[pe_loader] Short read on %s\n", exe_path);
-        free(buf);
-        fclose(fp);
-        return -1;
-    }
-    fclose(fp);
 
     /* Validate DOS + PE signatures */
     if (get_u16(buf) != 0x5A4Du) { /* "MZ" */
@@ -92,6 +105,13 @@ int dw8_pe_load(const char *exe_path, dw8_pe_info_t *out_info) {
     if (num_data_dirs >= 2) {
         import_dir_rva  = get_u32(opt + 96 + 8);
         import_dir_size = get_u32(opt + 96 + 12);
+    }
+
+    uint32_t load_cfg_rva  = 0;
+    uint32_t load_cfg_size = 0;
+    if (num_data_dirs >= 11) {
+        load_cfg_rva  = get_u32(opt + 96 + 10 * 8);
+        load_cfg_size = get_u32(opt + 96 + 10 * 8 + 4);
     }
 
     dw8_pe_info_t info;
@@ -209,6 +229,33 @@ int dw8_pe_load(const char *exe_path, dw8_pe_info_t *out_info) {
             }
 
             desc_va += 20u;
+        }
+    }
+
+    /* Parse LoadConfig Directory (DD[10]) and populate SafeSEH handler table */
+    if (load_cfg_rva != 0u && load_cfg_size >= 0x40u && load_cfg_rva + 0x48u <= size_of_image) {
+        uint32_t lc_va = image_base + load_cfg_rva;
+        uint32_t lc_struct_size = rd32(lc_va + 0x00u);
+        if (lc_struct_size >= 0x48u) {
+            uint32_t seh_tbl_va = rd32(lc_va + 0x40u);
+            uint32_t seh_cnt    = rd32(lc_va + 0x44u);
+            if (seh_tbl_va >= image_base && seh_tbl_va < image_base + size_of_image &&
+                seh_cnt > 0u && seh_cnt <= 4096u &&
+                (uint64_t)(seh_tbl_va - image_base) + (uint64_t)seh_cnt * 4u <= size_of_image) {
+                uint32_t *handler_vas = (uint32_t *)malloc((size_t)seh_cnt * sizeof(uint32_t));
+                if (handler_vas) {
+                    for (uint32_t i = 0u; i < seh_cnt; ++i) {
+                        uint32_t rva = rd32(seh_tbl_va + i * 4u);
+                        handler_vas[i] = image_base + rva;
+                    }
+                    info.seh_table_va = seh_tbl_va;
+                    info.seh_handler_count = seh_cnt;
+                    if ((uintptr_t)dw8_seh_init_safeseh_table != 0u) {
+                        dw8_seh_init_safeseh_table(handler_vas, seh_cnt);
+                    }
+                    free(handler_vas);
+                }
+            }
         }
     }
 

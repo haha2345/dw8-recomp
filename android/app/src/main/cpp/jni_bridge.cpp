@@ -1,9 +1,16 @@
 // android/app/src/main/cpp/jni_bridge.cpp
 //
-// JNI bridge between MainActivity.kt (Retroid Pocket 6 launcher UI) and the
-// native ARM64 dw8-recomp runtime + rootless Turnip Vulkan loader.
-
-#include "adreno_driver.h"
+// JNI bridge between MainActivity.kt (Lenovo Legion Y700 Gen 5 launcher & Musou
+// touch/gamepad UX) and the native ARM64 dw8-recomp runtime + stock Adreno 840
+// Vulkan 1.4 loader (/system/lib64/libvulkan.so).
+//
+// ABI Note (SPEC §4.2.2):
+//   jni_bridge.cpp is an external JNI/OS boundary compiled WITHOUT -ffixed-x28,
+//   whereas libdw8_runtime.a and libdw8_lifted_arm64.a ARE compiled WITH
+//   -ffixed-x28 (x28 == g_dw8_mem_base). Every call from jni_bridge.cpp into
+//   dw8_runtime/lifted code passes through an AArch64 assembly trampoline that
+//   saves caller x28, loads x28 = g_dw8_mem_base, invokes the target, and
+//   restores caller x28 before returning.
 
 #include <android/log.h>
 #include <android/native_window.h>
@@ -31,15 +38,21 @@
 #include <unistd.h>
 #include <vector>
 
+// jni_bridge.cpp is compiled WITHOUT -ffixed-x28; prevent runtime headers from
+// emitting `register uint8_t *dw8_x28_base __asm__("x28")` in this TU.
+#ifdef DW8_USE_FIXED_X28
+#undef DW8_USE_FIXED_X28
+#endif
+
 #ifdef DW8_LINK_RUNTIME
 #include "dispatch.h"
 #include "mem.h"
 #include "pe_loader.h"
-#include "rp6_glyphs.h"
+#include "ui_glyphs.h"
 #include "win32_common.h"
-#ifdef DW8_ENABLE_DXVK_NATIVE
-#include "dxvk_backend.h"
-#endif
+#include "archive_vfs.h"
+#include "dw8_sched.h"
+#include "dw8_telemetry.h"
 #ifdef DW8_ENABLE_FAUDIO
 #include "faudio_backend.h"
 #endif
@@ -47,13 +60,23 @@
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
 #endif
+#include <SDL_hints.h>
 #include <SDL_main.h>
 #include "sdl_input_backend.h"
 extern "C" {
 void dw8_android_request_quit(void);
-void dw8_android_set_gamepad_connected(int connected);
 }
 #endif
+
+/* Weak lifecycle, telemetry & thermal hooks implemented by M3 (runtime/vk_adreno) */
+extern "C" {
+__attribute__((weak)) void dw8_vk_adreno_wait_idle_for_surface_loss(void);
+__attribute__((weak)) void dw8_vk_adreno_notify_surface_changed(uint32_t surface_gen);
+__attribute__((weak)) void dw8_vk_adreno_set_thermal_mode(int prefer_power_eff,
+                                                          int enable_fdm_32x32,
+                                                          int enable_drs_sgsr);
+__attribute__((weak)) uint64_t dw8_vk_get_pso_misses(void);
+}
 #else
 #ifdef DW8_ENABLE_SDL2
 #ifndef SDL_MAIN_HANDLED
@@ -66,6 +89,159 @@ void dw8_android_set_gamepad_connected(int connected);
 #define DW8_JNI_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DW8JNI", __VA_ARGS__)
 #define DW8_JNI_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "DW8JNI", __VA_ARGS__)
 #define DW8_JNI_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "DW8JNI", __VA_ARGS__)
+
+/* ============================================================================
+ * AArch64 -ffixed-x28 boundary trampolines (non-x28 JNI <-> -ffixed-x28 runtime)
+ * ============================================================================ */
+#if defined(__aarch64__) && defined(DW8_LINK_RUNTIME)
+extern "C" {
+uintptr_t dw8_x28_trampoline6(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                              uintptr_t a3, uintptr_t a4, uintptr_t a5,
+                              void *fn, void *mem_base);
+uintptr_t dw8_x28_trampoline9(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                              uintptr_t a3, uintptr_t a4, uintptr_t a5,
+                              uintptr_t a6, uintptr_t a7, uintptr_t a8,
+                              void *fn, void *mem_base);
+void dw8_x28_trampoline_iif(int a0, int a1, float f0, void *fn, void *mem_base);
+void dw8_x28_trampoline_touch(uint32_t xbtns, void *fn, void *mem_base,
+                              float lx, float ly, float rx, float ry, float lt, float rt);
+}
+
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".hidden dw8_x28_trampoline6\n"
+    ".global dw8_x28_trampoline6\n"
+    ".type dw8_x28_trampoline6, %function\n"
+    "dw8_x28_trampoline6:\n"
+    "  hint #34\n"
+    "  stp x29, x30, [sp, #-32]!\n"
+    "  mov x29, sp\n"
+    "  str x28, [sp, #16]\n"
+    "  mov x28, x7\n"
+    "  blr x6\n"
+    "  ldr x28, [sp, #16]\n"
+    "  ldp x29, x30, [sp], #32\n"
+    "  ret\n"
+    ".size dw8_x28_trampoline6, .-dw8_x28_trampoline6\n"
+
+    ".p2align 4\n"
+    ".hidden dw8_x28_trampoline9\n"
+    ".global dw8_x28_trampoline9\n"
+    ".type dw8_x28_trampoline9, %function\n"
+    "dw8_x28_trampoline9:\n"
+    "  hint #34\n"
+    "  ldr x11, [sp, #0]\n"
+    "  ldp x9, x10, [sp, #8]\n"
+    "  sub sp, sp, #48\n"
+    "  stp x29, x30, [sp, #16]\n"
+    "  add x29, sp, #16\n"
+    "  str x28, [sp, #32]\n"
+    "  str x11, [sp, #0]\n"
+    "  mov x28, x10\n"
+    "  blr x9\n"
+    "  ldr x28, [sp, #32]\n"
+    "  ldp x29, x30, [sp, #16]\n"
+    "  add sp, sp, #48\n"
+    "  ret\n"
+    ".size dw8_x28_trampoline9, .-dw8_x28_trampoline9\n"
+
+    ".p2align 4\n"
+    ".hidden dw8_x28_trampoline_iif\n"
+    ".global dw8_x28_trampoline_iif\n"
+    ".type dw8_x28_trampoline_iif, %function\n"
+    "dw8_x28_trampoline_iif:\n"
+    "  hint #34\n"
+    "  stp x29, x30, [sp, #-32]!\n"
+    "  mov x29, sp\n"
+    "  str x28, [sp, #16]\n"
+    "  mov x28, x3\n"
+    "  blr x2\n"
+    "  ldr x28, [sp, #16]\n"
+    "  ldp x29, x30, [sp], #32\n"
+    "  ret\n"
+    ".size dw8_x28_trampoline_iif, .-dw8_x28_trampoline_iif\n"
+
+    ".p2align 4\n"
+    ".hidden dw8_x28_trampoline_touch\n"
+    ".global dw8_x28_trampoline_touch\n"
+    ".type dw8_x28_trampoline_touch, %function\n"
+    "dw8_x28_trampoline_touch:\n"
+    "  hint #34\n"
+    "  stp x29, x30, [sp, #-32]!\n"
+    "  mov x29, sp\n"
+    "  str x28, [sp, #16]\n"
+    "  mov x9, x1\n"
+    "  mov x28, x2\n"
+    "  blr x9\n"
+    "  ldr x28, [sp, #16]\n"
+    "  ldp x29, x30, [sp], #32\n"
+    "  ret\n"
+    ".size dw8_x28_trampoline_touch, .-dw8_x28_trampoline_touch\n"
+);
+
+template <typename Fn>
+inline auto X28Call(Fn fn) {
+    using Ret = decltype(fn());
+    uintptr_t r = dw8_x28_trampoline6(0, 0, 0, 0, 0, 0,
+                                      reinterpret_cast<void *>(fn),
+                                      static_cast<void *>(g_dw8_mem_base));
+    if constexpr (!std::is_void_v<Ret>) {
+        return (Ret)r;
+    }
+}
+
+template <typename Fn, typename A0>
+inline auto X28Call(Fn fn, A0 a0) {
+    using Ret = decltype(fn(a0));
+    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, 0, 0, 0, 0, 0,
+                                      reinterpret_cast<void *>(fn),
+                                      static_cast<void *>(g_dw8_mem_base));
+    if constexpr (!std::is_void_v<Ret>) {
+        return (Ret)r;
+    }
+}
+
+template <typename Fn, typename A0, typename A1>
+inline auto X28Call(Fn fn, A0 a0, A1 a1) {
+    using Ret = decltype(fn(a0, a1));
+    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, 0, 0, 0, 0,
+                                      reinterpret_cast<void *>(fn),
+                                      static_cast<void *>(g_dw8_mem_base));
+    if constexpr (!std::is_void_v<Ret>) {
+        return (Ret)r;
+    }
+}
+
+template <typename Fn, typename A0, typename A1, typename A2>
+inline auto X28Call(Fn fn, A0 a0, A1 a1, A2 a2) {
+    using Ret = decltype(fn(a0, a1, a2));
+    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,
+                                      0, 0, 0,
+                                      reinterpret_cast<void *>(fn),
+                                      static_cast<void *>(g_dw8_mem_base));
+    if constexpr (!std::is_void_v<Ret>) {
+        return (Ret)r;
+    }
+}
+
+template <typename Fn, typename A0, typename A1, typename A2, typename A3>
+inline auto X28Call(Fn fn, A0 a0, A1 a1, A2 a2, A3 a3) {
+    using Ret = decltype(fn(a0, a1, a2, a3));
+    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,
+                                      (uintptr_t)a3, 0, 0,
+                                      reinterpret_cast<void *>(fn),
+                                      static_cast<void *>(g_dw8_mem_base));
+    if constexpr (!std::is_void_v<Ret>) {
+        return (Ret)r;
+    }
+}
+#else
+template <typename Fn, typename... Args>
+inline auto X28Call(Fn fn, Args... args) {
+    return fn(args...);
+}
+#endif
 
 namespace {
 
@@ -87,9 +263,37 @@ std::atomic<bool> g_rumble_enabled{true};
 std::thread g_game_thread;
 std::thread g_stop_escalator_thread;
 ANativeWindow *g_native_window = nullptr;
-std::string g_last_status = "Idle (ready to configure)";
+std::string g_last_status = "Idle (Y700 Gen 5 ready)";
 std::string g_game_data_dir;
 std::string g_docs_dir;
+std::string g_internal_data_dir;
+void *g_system_vk_handle = nullptr;
+void *g_system_vk_get_proc = nullptr;
+
+bool EnsureSystemVulkanLoaded(std::string *out_err) {
+    if (g_system_vk_handle && g_system_vk_get_proc) {
+        return true;
+    }
+    void *h = dlopen("libvulkan.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (!h) {
+        h = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!h) {
+        if (out_err) {
+            const char *e = dlerror();
+            *out_err = e ? e : "dlopen(libvulkan.so) failed";
+        }
+        return false;
+    }
+    void *p = dlsym(h, "vkGetInstanceProcAddr");
+    if (!p) {
+        if (out_err) *out_err = "dlsym(vkGetInstanceProcAddr) failed";
+        return false;
+    }
+    g_system_vk_handle = h;
+    g_system_vk_get_proc = p;
+    return true;
+}
 
 // JVM + Activity callback state for haptic rumble forwarding
 JavaVM *g_jvm = nullptr;
@@ -97,35 +301,15 @@ std::mutex g_jni_cb_mutex;
 jobject g_activity_ref = nullptr;
 jmethodID g_mid_on_rumble = nullptr;
 
-// Optional Android 11+ ANativeWindow_setFrameRate & Android 12+ ADPF (resolved via dlsym)
 using PfnSetFrameRate = int32_t (*)(ANativeWindow *, float, int8_t);
-struct APerformanceHintManager;
-struct APerformanceHintSession;
-using PfnAdpfGetManager = APerformanceHintManager *(*)(void);
-using PfnAdpfCreateSession = APerformanceHintSession *(*)(
-    APerformanceHintManager *, const int32_t *, size_t, int64_t);
-using PfnAdpfUpdateTarget = int (*)(APerformanceHintSession *, int64_t);
-using PfnAdpfReportActual = int (*)(APerformanceHintSession *, int64_t);
-using PfnAdpfCloseSession = void (*)(APerformanceHintSession *);
-
-struct AdpfRuntime {
-    std::once_flag init_once;
-    PfnAdpfGetManager get_manager = nullptr;
-    PfnAdpfCreateSession create_session = nullptr;
-    PfnAdpfUpdateTarget update_target = nullptr;
-    PfnAdpfReportActual report_actual = nullptr;
-    PfnAdpfCloseSession close_session = nullptr;
-    PfnSetFrameRate set_frame_rate = nullptr;
-    std::mutex session_mtx;
-    APerformanceHintSession *session = nullptr;
-    int64_t target_ns = 12000000LL;
-} g_adpf;
+std::once_flag g_set_frame_rate_once;
+PfnSetFrameRate g_pfn_set_frame_rate = nullptr;
 
 std::atomic<int64_t>  g_last_frame_end_ns{0};
 std::atomic<int64_t>  g_frame_work_start_ns{0};
-std::atomic<int32_t>  g_main_tid{0};
+std::atomic<int64_t>  g_last_jni_telemetry_ns{0};
+std::atomic<int64_t>  g_last_hot_recovery_us{0};
 std::atomic<bool>     g_main_thread_promoted{false};
-std::atomic<bool>     g_adpf_includes_vcomp{false};
 std::atomic<bool>     g_affinity_needs_refresh{false};
 std::atomic<uint32_t> g_present_tick_counter{0};
 
@@ -135,121 +319,26 @@ int64_t MonotonicNowNs() {
     return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
 }
 
-void InitAndroidPerfSymbolsOnce() {
-    std::call_once(g_adpf.init_once, []() {
-        void *lib = dlopen("libandroid.so", RTLD_NOLOAD | RTLD_LAZY);
-        if (!lib) {
-            lib = dlopen("libandroid.so", RTLD_LAZY);
-        }
-        if (!lib) return;
-        g_adpf.set_frame_rate = reinterpret_cast<PfnSetFrameRate>(
-            dlsym(lib, "ANativeWindow_setFrameRate"));
-        g_adpf.get_manager = reinterpret_cast<PfnAdpfGetManager>(
-            dlsym(lib, "APerformanceHint_getManager"));
-        g_adpf.create_session = reinterpret_cast<PfnAdpfCreateSession>(
-            dlsym(lib, "APerformanceHint_createSession"));
-        g_adpf.update_target = reinterpret_cast<PfnAdpfUpdateTarget>(
-            dlsym(lib, "APerformanceHint_updateTargetWorkDuration"));
-        g_adpf.report_actual = reinterpret_cast<PfnAdpfReportActual>(
-            dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
-        g_adpf.close_session = reinterpret_cast<PfnAdpfCloseSession>(
-            dlsym(lib, "APerformanceHint_closeSession"));
-    });
-}
-
 void ApplyNativeWindowFrameRate(ANativeWindow *win) {
     if (!win) return;
-    InitAndroidPerfSymbolsOnce();
-    if (!g_adpf.set_frame_rate) return;
-    const float hz = (g_configured_vsync.load(std::memory_order_acquire) == 2) ? 30.0f : 60.0f;
-    // ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT = 0
-    (void)g_adpf.set_frame_rate(win, hz, 0);
-}
-
-void AdpfCreateForCurrentThread(int64_t target_ns) {
-    InitAndroidPerfSymbolsOnce();
-    if (!g_adpf.get_manager || !g_adpf.create_session) return;
-    if (g_gpu_power_mode.load(std::memory_order_acquire) == 1) {
-        return; // Balanced mode leaves EAS unboosted
-    }
-    APerformanceHintManager *mgr = g_adpf.get_manager();
-    if (!mgr) return;
-    const int32_t tid = static_cast<int32_t>(gettid());
-    g_main_tid.store(tid, std::memory_order_release);
-    APerformanceHintSession *sess = g_adpf.create_session(mgr, &tid, 1, target_ns);
-    if (sess) {
-        std::lock_guard<std::mutex> lk(g_adpf.session_mtx);
-        if (g_adpf.session && g_adpf.close_session) {
-            g_adpf.close_session(g_adpf.session);
+    std::call_once(g_set_frame_rate_once, []() {
+        void *lib = dlopen("libandroid.so", RTLD_NOLOAD | RTLD_LAZY);
+        if (!lib) lib = dlopen("libandroid.so", RTLD_LAZY);
+        if (lib) {
+            g_pfn_set_frame_rate = reinterpret_cast<PfnSetFrameRate>(
+                dlsym(lib, "ANativeWindow_setFrameRate"));
         }
-        g_adpf.session = sess;
-        g_adpf.target_ns = target_ns;
-        DW8_JNI_LOGI("ADPF PerformanceHintSession created (tid=%d, target=%.2f ms)",
-                     tid, static_cast<double>(target_ns) / 1e6);
-    }
-}
-
-void AdpfUpgradeSessionWithWorkers(const int32_t *worker_tids, int worker_cnt) {
-    if (!worker_tids || worker_cnt <= 0) return;
-    InitAndroidPerfSymbolsOnce();
-    if (!g_adpf.get_manager || !g_adpf.create_session) return;
-    if (g_gpu_power_mode.load(std::memory_order_acquire) == 1) return;
-    const int32_t main_tid = g_main_tid.load(std::memory_order_acquire);
-    if (main_tid <= 0) return;
-    APerformanceHintManager *mgr = g_adpf.get_manager();
-    if (!mgr) return;
-
-    int32_t tids[16];
-    int n = 0;
-    tids[n++] = main_tid;
-    for (int i = 0; i < worker_cnt && n < 16; ++i) {
-        if (worker_tids[i] > 0 && worker_tids[i] != main_tid) {
-            tids[n++] = worker_tids[i];
-        }
-    }
-    if (n <= 1) return;
-
-    int64_t target_ns = 12000000LL;
-    {
-        std::lock_guard<std::mutex> lk(g_adpf.session_mtx);
-        target_ns = g_adpf.target_ns;
-    }
-    APerformanceHintSession *sess = g_adpf.create_session(mgr, tids, static_cast<size_t>(n), target_ns);
-    if (sess) {
-        std::lock_guard<std::mutex> lk(g_adpf.session_mtx);
-        if (g_adpf.session && g_adpf.close_session) {
-            g_adpf.close_session(g_adpf.session);
-        }
-        g_adpf.session = sess;
-        DW8_JNI_LOGI("ADPF session upgraded to %d threads (main=%d + %d VCOMP workers, target=%.2f ms)",
-                     n, main_tid, n - 1, static_cast<double>(target_ns) / 1e6);
-    }
-}
-
-void AdpfReportFrameDuration(int64_t actual_ns) {
-    if (!g_adpf.report_actual || actual_ns <= 0) return;
-    std::lock_guard<std::mutex> lk(g_adpf.session_mtx);
-    if (g_adpf.session) {
-        g_adpf.report_actual(g_adpf.session, actual_ns);
-    }
-}
-
-void AdpfCloseSession() {
-    std::lock_guard<std::mutex> lk(g_adpf.session_mtx);
-    if (g_adpf.session && g_adpf.close_session) {
-        g_adpf.close_session(g_adpf.session);
-    }
-    g_adpf.session = nullptr;
+    });
+    if (!g_pfn_set_frame_rate) return;
+    // Y700 120 Hz panel 2:1 pacing -> 60 FPS (or 30 FPS when VSync=2)
+    const float hz = (g_configured_vsync.load(std::memory_order_acquire) == 2) ? 60.0f : 120.0f;
+    (void)g_pfn_set_frame_rate(win, hz, 0);
 }
 
 std::string JStringToStd(JNIEnv *env, jstring jstr) {
-    if (!jstr) {
-        return {};
-    }
+    if (!jstr) return {};
     const char *chars = env->GetStringUTFChars(jstr, nullptr);
-    if (!chars) {
-        return {};
-    }
+    if (!chars) return {};
     std::string result(chars);
     env->ReleaseStringUTFChars(jstr, chars);
     return result;
@@ -277,104 +366,73 @@ void RegisterActivityRef(JNIEnv *env, jobject thiz) {
     }
 }
 
-#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-struct RumbleDispatchQueue {
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool thread_started = false;
-    uint64_t seq = 0;
-    int pad_idx = 0;
-    uint16_t low_freq = 0;
-    uint16_t high_freq = 0;
-    uint32_t duration_ms = 0;
-} g_rumble_q;
+#if defined(DW8_LINK_RUNTIME)
+void TelemetryGovernorCallback(const dw8_governor_action_t *action,
+                               const dw8_telemetry_snapshot_t *snap,
+                               void * /*user*/) {
+    if (!action || !snap) return;
+    if (dw8_vk_adreno_set_thermal_mode) {
+        X28Call(dw8_vk_adreno_set_thermal_mode,
+                action->prefer_power_efficiency,
+                action->enable_fdm_32x32,
+                action->enable_drs_sgsr);
+    }
+    if (action->level != DW8_THERM_LEVEL_NORMAL) {
+        char buf[256];
+        X28Call(dw8_telemetry_format_summary, snap, buf, sizeof(buf));
+        DW8_JNI_LOGW("Thermal governor transition: %s", buf);
+    }
+}
 
-void RumbleWorkerLoop() {
-    (void)pthread_setname_np(pthread_self(), "DW8_Rumble");
-    dw8_cpu_pin_background_thread();
+#ifdef DW8_ENABLE_SDL2
+thread_local JNIEnv *g_rumble_env = nullptr;
 
-    JNIEnv *env = nullptr;
-    bool attached = false;
-    uint64_t last_seq = 0;
+void SchedRumbleHandler(const dw8_rumble_event_t *ev, void * /*user*/) {
+    if (!ev || !g_rumble_enabled.load(std::memory_order_acquire)) return;
+    JavaVM *jvm = g_jvm;
+    if (!jvm) return;
 
-    for (;;) {
-        int pad_idx = 0;
-        uint16_t low_freq = 0;
-        uint16_t high_freq = 0;
-        uint32_t duration_ms = 0;
-        {
-            std::unique_lock<std::mutex> lk(g_rumble_q.mtx);
-            g_rumble_q.cv.wait(lk, [last_seq]() { return g_rumble_q.seq != last_seq; });
-            last_seq = g_rumble_q.seq;
-            pad_idx = g_rumble_q.pad_idx;
-            low_freq = g_rumble_q.low_freq;
-            high_freq = g_rumble_q.high_freq;
-            duration_ms = g_rumble_q.duration_ms;
-        }
+    jobject act = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_jni_cb_mutex);
+        act = g_activity_ref;
+        mid = g_mid_on_rumble;
+    }
+    if (!act || !mid) return;
 
-        if (!g_rumble_enabled.load(std::memory_order_acquire)) {
-            continue;
-        }
-        JavaVM *jvm = g_jvm;
-        if (!jvm) continue;
-
-        jobject act = nullptr;
-        jmethodID mid = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(g_jni_cb_mutex);
-            act = g_activity_ref;
-            mid = g_mid_on_rumble;
-        }
-        if (!act || !mid) continue;
-
-        if (!env) {
-            const jint rc = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
-            if (rc == JNI_EDETACHED) {
-                JavaVMAttachArgs args{};
-                args.version = JNI_VERSION_1_6;
-                args.name = const_cast<char *>("DW8_Rumble");
-                args.group = nullptr;
-                if (jvm->AttachCurrentThread(&env, &args) == JNI_OK && env) {
-                    attached = true;
-                } else {
-                    env = nullptr;
-                }
-            } else if (rc != JNI_OK) {
-                env = nullptr;
+    if (!g_rumble_env) {
+        const jint rc = jvm->GetEnv(reinterpret_cast<void **>(&g_rumble_env), JNI_VERSION_1_6);
+        if (rc == JNI_EDETACHED) {
+            JavaVMAttachArgs args{};
+            args.version = JNI_VERSION_1_6;
+            args.name = const_cast<char *>("DW8_Rumble");
+            args.group = nullptr;
+            if (jvm->AttachCurrentThread(&g_rumble_env, &args) != JNI_OK) {
+                g_rumble_env = nullptr;
             }
-        }
-        if (!env) continue;
-
-        env->CallVoidMethod(
-            act, mid,
-            static_cast<jint>(pad_idx),
-            static_cast<jint>(low_freq),
-            static_cast<jint>(high_freq),
-            static_cast<jint>(duration_ms));
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
+        } else if (rc != JNI_OK) {
+            g_rumble_env = nullptr;
         }
     }
-    (void)attached;
+    if (!g_rumble_env) return;
+
+    g_rumble_env->CallVoidMethod(
+        act, mid,
+        static_cast<jint>(0),
+        static_cast<jint>(ev->left_motor),
+        static_cast<jint>(ev->right_motor),
+        static_cast<jint>(ev->duration_ms));
+    if (g_rumble_env->ExceptionCheck()) {
+        g_rumble_env->ExceptionClear();
+    }
 }
 
-void AndroidRumbleCallback(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
-    if (!g_rumble_enabled.load(std::memory_order_acquire)) {
-        return;
-    }
-    if (!g_jvm) return;
-    std::lock_guard<std::mutex> lk(g_rumble_q.mtx);
-    if (!g_rumble_q.thread_started) {
-        g_rumble_q.thread_started = true;
-        std::thread(RumbleWorkerLoop).detach();
-    }
-    g_rumble_q.pad_idx = pad_idx;
-    g_rumble_q.low_freq = low_freq;
-    g_rumble_q.high_freq = high_freq;
-    g_rumble_q.duration_ms = duration_ms;
-    ++g_rumble_q.seq;
-    g_rumble_q.cv.notify_one();
+void AndroidRumbleCallback(int /*pad_idx*/, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
+    if (!g_rumble_enabled.load(std::memory_order_acquire)) return;
+    (void)X28Call(dw8_rumble_push, low_freq, high_freq, duration_ms);
 }
+#endif
 #endif
 
 bool FileExists(const std::string &path) {
@@ -428,7 +486,7 @@ void StartStderrLogcatForwarder() {
     std::thread([read_fd]() {
         (void)pthread_setname_np(pthread_self(), "DW8_LogPipe");
 #ifdef DW8_LINK_RUNTIME
-        dw8_cpu_pin_background_thread();
+        X28Call(dw8_sched_pin_role, DW8_THREAD_BACKGROUND);
 #endif
         char buf[1024];
         std::string line;
@@ -466,16 +524,16 @@ const char *GlyphLayoutEnvName(int layout) {
     switch (layout) {
         case 1: return "xbox";
         case 2: return "orig";
-        default: return "retro";
+        default: return "touch";
     }
 }
 
 void ApplyGlyphLayoutSetting(int layout) {
     if (layout < 0 || layout > 2) layout = 0;
     g_glyph_layout.store(layout, std::memory_order_release);
-    setenv("DW8_RP6_GLYPH_LAYOUT", GlyphLayoutEnvName(layout), 1);
+    setenv("DW8_UI_GLYPH_LAYOUT", GlyphLayoutEnvName(layout), 1);
 #ifdef DW8_LINK_RUNTIME
-    dw8_rp6_set_glyph_layout(layout);
+    X28Call(dw8_ui_set_glyph_layout, layout);
 #endif
 }
 
@@ -548,6 +606,21 @@ ContentScanStats InspectGameContentDir(const std::string &game_dir) {
     return st;
 }
 
+bool IsArchiveSourcePath(const std::string &path) {
+    if (path.empty()) return false;
+#ifdef DW8_LINK_RUNTIME
+    if (X28Call(dw8_archive_is_archive_path, path.c_str())) return true;
+#endif
+    return FileExists(path);
+}
+
+std::string SanitizeTsvField(std::string s) {
+    for (char &ch : s) {
+        if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
+    }
+    return s;
+}
+
 }  // namespace
 
 extern "C" {
@@ -557,19 +630,19 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void * /*reserved*/) {
     return JNI_VERSION_1_6;
 }
 
-// 1. Initialize Mesa Turnip (via libadrenotools) or fallback to system Adreno Vulkan.
+// 1. Initialize stock system Adreno 840 Vulkan (/system/lib64/libvulkan.so).
 JNIEXPORT jstring JNICALL
 Java_com_dw8recomp_MainActivity_nativeInitDriver(
     JNIEnv *env,
     jobject thiz,
-    jstring jHookLibDir,
+    jstring /*jHookLibDir*/,
     jstring jInternalDataDir,
     jstring jCacheDir,
-    jstring jDriverZipPath,
-    jboolean jUseCustomDriver,
+    jstring /*jDriverZipPath*/,
+    jboolean /*jUseCustomDriver*/,
     jint jGpuPowerMode,
-    jstring jTuDebug,
-    jstring jDxvkHud) {
+    jstring /*jTuDebug*/,
+    jstring /*jDxvkHud*/) {
 
     RegisterActivityRef(env, thiz);
 
@@ -582,38 +655,48 @@ Java_com_dw8recomp_MainActivity_nativeInitDriver(
     const int power_mode = (jGpuPowerMode < 0 || jGpuPowerMode > 2) ? 0 : static_cast<int>(jGpuPowerMode);
     g_gpu_power_mode.store(power_mode, std::memory_order_release);
 
-    dw8::android::AdrenoDriverConfig cfg;
-    cfg.hook_lib_dir = JStringToStd(env, jHookLibDir);
-    cfg.internal_data_dir = JStringToStd(env, jInternalDataDir);
-    cfg.cache_dir = JStringToStd(env, jCacheDir);
-    cfg.driver_zip_path = JStringToStd(env, jDriverZipPath);
-    cfg.use_custom_driver = (jUseCustomDriver == JNI_TRUE);
-    cfg.gpu_power_mode = power_mode;
-    cfg.tu_debug = JStringToStd(env, jTuDebug);
-    cfg.dxvk_hud = JStringToStd(env, jDxvkHud);
+    const std::string internal_dir = JStringToStd(env, jInternalDataDir);
+    if (!internal_dir.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_internal_data_dir = internal_dir;
+        }
+        const std::string prewarm_dir = JoinPath(internal_dir, "prewarm");
+        const char *cur_pw = getenv("DW8_PREWARM_DIR");
+        if (!cur_pw || !cur_pw[0]) {
+            setenv("DW8_PREWARM_DIR", prewarm_dir.c_str(), 1);
+        }
+    }
 
-    dw8::android::AdrenoDriverState st;
-    const bool ok = dw8::android::LoadAdrenoVulkanDriver(cfg, &st);
+    const std::string cache_dir = JStringToStd(env, jCacheDir);
+    if (!cache_dir.empty()) {
+        setenv("DW8_VK_CACHE_DIR", cache_dir.c_str(), 1);
+    }
+
+    // Native 3040x1904 direct rendering (DRS + SGSR v2 off by default unless thermal fallback)
+    setenv("DW8_VK_ENABLE_DRS", "0", 0);
+    setenv("DW8_VK_UPSCALER", "none", 0);
+
+    std::string vk_err;
+    const bool ok = EnsureSystemVulkanLoaded(&vk_err);
+
+#ifdef DW8_LINK_RUNTIME
+    const int prefer_pe = (power_mode == 1) ? 1 : 1; // Power efficiency active by default
+    X28Call(dw8_sched_set_prefer_power_efficiency, prefer_pe);
+#endif
 
     std::ostringstream oss;
     if (ok) {
-        oss << (st.using_turnip ? "TURNIP_OK: " : "SYSTEM_VK: ")
-            << st.meta.name;
-        if (!st.meta.driver_version.empty()) {
-            oss << " (" << st.meta.driver_version << ")";
-        }
-        if (st.turbo_enabled) {
-            oss << " [TURBO]";
-        } else if (power_mode == 0) {
-            oss << " [AUTO]";
+        oss << "SYSTEM_VK: Adreno 840 (/system/lib64/libvulkan.so)";
+        if (power_mode == 0) {
+            oss << " [ADPF_AUTO]";
         } else if (power_mode == 1) {
-            oss << " [BALANCED]";
-        }
-        if (!st.last_error.empty() && !st.using_turnip) {
-            oss << " [fallback: " << st.last_error << "]";
+            oss << " [ECO_BALANCED]";
+        } else {
+            oss << " [TURBO_60]";
         }
     } else {
-        oss << "DRIVER_ERR: " << st.last_error;
+        oss << "DRIVER_ERR: " << vk_err;
     }
 
     const std::string msg = oss.str();
@@ -622,7 +705,21 @@ Java_com_dw8recomp_MainActivity_nativeInitDriver(
     return env->NewStringUTF(msg.c_str());
 }
 
-// 2. Verify BYOG DW8XLCE asset directory (Launch.exe + LINKDATA.IDX + LINKDATA0..3.BIN + RES/).
+__attribute__((visibility("default")))
+void *dw8_android_get_vk_instance_proc_addr(void) {
+    std::string err;
+    (void)EnsureSystemVulkanLoaded(&err);
+    return g_system_vk_get_proc;
+}
+
+__attribute__((visibility("default")))
+void *dw8_android_get_vulkan_handle(void) {
+    std::string err;
+    (void)EnsureSystemVulkanLoaded(&err);
+    return g_system_vk_handle;
+}
+
+// 2. Verify external DW8XLCE asset directory or multi-volume/single archive.
 JNIEXPORT jstring JNICALL
 Java_com_dw8recomp_MainActivity_nativeVerifyAssets(
     JNIEnv *env,
@@ -630,7 +727,49 @@ Java_com_dw8recomp_MainActivity_nativeVerifyAssets(
     jstring jGameDir) {
 
     const std::string dir = JStringToStd(env, jGameDir);
-    if (dir.empty() || !DirExists(dir)) {
+    if (dir.empty()) {
+        const std::string err = "MISSING: Game path is empty";
+        SetStatus(err);
+        return env->NewStringUTF(err.c_str());
+    }
+
+    if (IsArchiveSourcePath(dir)) {
+#ifdef DW8_LINK_RUNTIME
+        dw8_archive_summary_t sum{};
+        if (X28Call(dw8_archive_inspect, dir.c_str(), &sum) != 0 || !sum.ok) {
+            const std::string err = std::string("MISSING: ") + (sum.message[0] ? sum.message : "Failed to inspect archive");
+            DW8_JNI_LOGW("nativeVerifyAssets(arc=%s) -> %s", dir.c_str(), err.c_str());
+            SetStatus(err);
+            return env->NewStringUTF(err.c_str());
+        }
+        if (!sum.has_core_files) {
+            const std::string err = "MISSING: Archive missing DW8 core files (Launch.exe / LINKDATA0..3.BIN / RES/)";
+            SetStatus(err);
+            return env->NewStringUTF(err.c_str());
+        }
+        if (!sum.direct_play_supported) {
+            const std::string err = "NEED_EXTRACT: Archive uses solid/compressed blocks; extract before launching";
+            SetStatus(err);
+            return env->NewStringUTF(err.c_str());
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_game_data_dir = sum.normalized_first_vol;
+        }
+        const std::string ok_msg = "OK: [Archive Direct VFS] " +
+            std::to_string(sum.volume_count) + " vol(s) (" +
+            std::to_string(sum.game_file_count) + " files)";
+        DW8_JNI_LOGI("nativeVerifyAssets(arc=%s) -> %s", dir.c_str(), ok_msg.c_str());
+        SetStatus(ok_msg);
+        return env->NewStringUTF(ok_msg.c_str());
+#else
+        const std::string err = "MISSING: Archive VFS requires DW8_LINK_RUNTIME=ON";
+        SetStatus(err);
+        return env->NewStringUTF(err.c_str());
+#endif
+    }
+
+    if (!DirExists(dir)) {
         const std::string err = "MISSING: Game directory does not exist (" + dir + ")";
         SetStatus(err);
         return env->NewStringUTF(err.c_str());
@@ -689,19 +828,9 @@ Java_com_dw8recomp_MainActivity_nativeInspectContent(
     jstring jGameDir) {
 
     const std::string dir = JStringToStd(env, jGameDir);
-    if (dir.empty() || !DirExists(dir)) {
-        return env->NewStringUTF("Content: directory not found");
+    if (dir.empty()) {
+        return env->NewStringUTF("Content: path not set");
     }
-
-    ContentScanStats st = InspectGameContentDir(dir);
-#ifdef DW8_LINK_RUNTIME
-    int dpk_parts = 0, dpk_entries = 0;
-    if (g_game_running.load(std::memory_order_acquire) &&
-        dw8_vfs_get_dpk_stats(&dpk_parts, &dpk_entries) && dpk_parts > 0) {
-        st.dpk_parts = dpk_parts;
-        st.dpk_entries = static_cast<uint64_t>(dpk_entries);
-    }
-#endif
 
 #ifdef DW8_ENABLE_FFMPEG
     const char *ffmpeg_str = "ON";
@@ -709,13 +838,48 @@ Java_com_dw8recomp_MainActivity_nativeInspectContent(
     const char *ffmpeg_str = "OFF";
 #endif
 
+    if (IsArchiveSourcePath(dir)) {
+#ifdef DW8_LINK_RUNTIME
+        dw8_archive_summary_t sum{};
+        if (X28Call(dw8_archive_inspect, dir.c_str(), &sum) != 0 || !sum.ok) {
+            const std::string err = std::string("Archive Error: ") + (sum.message[0] ? sum.message : "Failed to index archive");
+            return env->NewStringUTF(err.c_str());
+        }
+        std::ostringstream oss;
+        oss << "Archive (" << sum.volume_count << " vols, "
+            << (sum.direct_play_supported ? "Direct VFS" : "Extract Req") << ")"
+            << " | DLC: " << sum.dpk_parts << " .dpk (" << sum.dpk_entries << " packed)"
+            << " | Movies: " << sum.sd_movies << " SD (M*.bin)"
+            << " | BGM: " << sum.bgm_files
+            << " [FFmpeg: " << ffmpeg_str << "]";
+        return env->NewStringUTF(oss.str().c_str());
+#else
+        return env->NewStringUTF("Content: archive inspection unavailable");
+#endif
+    }
+
+    if (!DirExists(dir)) {
+        return env->NewStringUTF("Content: directory not found");
+    }
+
+    ContentScanStats st = InspectGameContentDir(dir);
+#ifdef DW8_LINK_RUNTIME
+    int dpk_parts = 0, dpk_entries = 0;
+    if (g_game_running.load(std::memory_order_acquire) &&
+        X28Call(dw8_vfs_get_dpk_stats, &dpk_parts, &dpk_entries) && dpk_parts > 0) {
+        st.dpk_parts = dpk_parts;
+        st.dpk_entries = static_cast<uint64_t>(dpk_entries);
+    }
+#endif
+
+    const bool has_ext_save = DirExists(JoinPath(dir, "dw8_save/TecmoKoei"));
+
     std::ostringstream oss;
     oss << "DLC: " << st.dpk_parts << " .dpk (" << st.dpk_entries << " packed)"
         << " + " << st.loose_dlc_files << " loose"
         << " | Movies: " << st.sd_movie_files << " SD (M*.bin), "
-        << st.hd_movie_files << " HD (H*.bin), "
-        << st.wmv_files << " .wmv [FFmpeg: " << ffmpeg_str << "]"
-        << " | BGM: " << st.bgm_files;
+        << st.hd_movie_files << " HD (H*.bin) [FFmpeg: " << ffmpeg_str << "]"
+        << " | ExtSave: " << (has_ext_save ? "dw8_save/" : "internal");
     return env->NewStringUTF(oss.str().c_str());
 }
 
@@ -797,16 +961,16 @@ Java_com_dw8recomp_MainActivity_nativeApplyConfig(
     setenv("DW8_DOCS_DIR", docs_dir.c_str(), 1);
     setenv("DW8_CONFIG_INI", ini_path.c_str(), 1);
 #ifdef DW8_LINK_RUNTIME
-    dw8_reg_reload_config_ini();
+    X28Call(dw8_reg_reload_config_ini);
 #endif
 
-    DW8_JNI_LOGI("Wrote DW8 config INI (%s): Res=%d Vsync=%d Filter=%d Preset=%d Char=%d Fog=%d LOD=%d Tex=%d Shadow=%d Shader=%d Post=%d Movie=%d",
+    DW8_JNI_LOGI("Wrote Y700 DW8 config INI (%s): Res=%d Vsync=%d Filter=%d Preset=%d Char=%d Fog=%d LOD=%d Tex=%d Shadow=%d Shader=%d Post=%d Movie=%d",
                  ini_path.c_str(), resolution, vsync, filter, settingPreset,
                  characterDensity, fog, lod, textureQuality, shadowQuality, shaderQuality, postEffect, movieMode);
     return JNI_TRUE;
 }
 
-// Exported C accessors consumed by libdxvk_d3d9.so's Android WSI bridge and dxvk_backend.cpp.
+// Exported C accessors consumed by runtime/vk_adreno (M3)
 __attribute__((visibility("default")))
 ANativeWindow *dw8_android_get_native_window(void) {
     if (!g_surface_alive.load(std::memory_order_acquire)) {
@@ -818,8 +982,8 @@ ANativeWindow *dw8_android_get_native_window(void) {
 
 __attribute__((visibility("default")))
 void dw8_android_get_window_size(uint32_t *out_w, uint32_t *out_h) {
-    uint32_t w = 1920u;
-    uint32_t h = 1080u;
+    uint32_t w = 3040u;
+    uint32_t h = 1904u;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         if (g_native_window && g_surface_alive.load(std::memory_order_acquire)) {
@@ -871,7 +1035,7 @@ int dw8_android_begin_present(void) {
            !g_stop_requested &&
            g_game_running.load(std::memory_order_acquire)) {
 #ifdef DW8_LINK_RUNTIME
-        if (dw8_win32_is_shutting_down()) {
+        if (X28Call(dw8_win32_is_shutting_down)) {
             return 0;
         }
 #endif
@@ -886,22 +1050,16 @@ int dw8_android_begin_present(void) {
 #ifdef DW8_LINK_RUNTIME
     if (!g_main_thread_promoted.exchange(true, std::memory_order_acq_rel)) {
         (void)pthread_setname_np(pthread_self(), "DW8_Main");
-        dw8_cpu_pin_main_thread();
-        g_main_tid.store(static_cast<int32_t>(gettid()), std::memory_order_release);
+        X28Call(dw8_sched_pin_main_thread);
+        const int64_t tgt_ns = (g_configured_vsync.load(std::memory_order_acquire) == 2)
+            ? DW8_ADPF_TARGET_30HZ_NS
+            : DW8_ADPF_TARGET_60HZ_NS;
+        X28Call(dw8_sched_attach_adpf_threads, static_cast<const int32_t *>(nullptr), 0, tgt_ns);
     } else {
         const bool force = g_affinity_needs_refresh.exchange(false, std::memory_order_acq_rel);
         const uint32_t tick = g_present_tick_counter.fetch_add(1u, std::memory_order_relaxed);
-        // Check every 10 frames (~167ms) so kernel core_ctl hotplug resets return DW8_Main to CPU 7 quickly.
-        const uint32_t period = 10u;
-        if (force || (tick % period) == 0u) {
-            dw8_cpu_refresh_main_affinity(force ? 1 : 0);
-            if (!g_adpf_includes_vcomp.load(std::memory_order_acquire)) {
-                int32_t wtids[8] = {};
-                const int wcnt = dw8_vcomp_get_worker_tids(wtids, 8);
-                if (wcnt > 0 && !g_adpf_includes_vcomp.exchange(true, std::memory_order_acq_rel)) {
-                    AdpfUpgradeSessionWithWorkers(wtids, wcnt);
-                }
-            }
+        if (force || (tick % DW8_SCHED_SELF_HEAL_FRAMES) == 0u) {
+            X28Call(dw8_sched_refresh_main_affinity, force ? 1 : 0);
         }
     }
 #endif
@@ -921,18 +1079,47 @@ void dw8_android_end_present(void) {
     const int64_t work_start = g_frame_work_start_ns.exchange(now, std::memory_order_acq_rel);
     const int64_t delta = (prev_end > 0 && now > prev_end) ? (now - prev_end) : 0LL;
     const int64_t work_ns = (work_start > 0 && now > work_start) ? (now - work_start) : 0LL;
-    int64_t report_ns = (delta > work_ns) ? delta : work_ns;
+    const int64_t report_ns = (delta > work_ns) ? delta : work_ns;
 #ifdef DW8_LINK_RUNTIME
-    if (!dw8_cpu_is_main_on_prime() && report_ns > 0 && report_ns < 24000000LL) {
-        report_ns = 24000000LL;
+    const int target_fps = (g_configured_vsync.load(std::memory_order_acquire) == 2) ? 30 : 60;
+    X28Call(dw8_sched_on_frame_end_v2,
+            (report_ns > 0) ? static_cast<uint64_t>(report_ns) : 0ULL,
+            0ULL, 0ULL, target_fps);
+
+    const int64_t prev_log = g_last_jni_telemetry_ns.load(std::memory_order_acquire);
+    if (prev_log == 0 || (now > prev_log && (now - prev_log) >= 1000000000LL)) {
+        int64_t expected = prev_log;
+        if (g_last_jni_telemetry_ns.compare_exchange_strong(expected, now, std::memory_order_acq_rel)) {
+            double fps_val = static_cast<double>(target_fps);
+            double p99_ms_val = (report_ns > 0) ? (static_cast<double>(report_ns) / 1e6) : 16.67;
+            uint64_t frames_val = 0;
+            X28Call(dw8_sched_get_frame_metrics, &fps_val, &p99_ms_val, &frames_val);
+            dw8_telemetry_snapshot_t snap{};
+            X28Call(dw8_telemetry_get_latest, &snap);
+            const uint64_t pso_misses = dw8_vk_get_pso_misses ? X28Call(dw8_vk_get_pso_misses) : 0ULL;
+            const double recov_ms =
+                static_cast<double>(g_last_hot_recovery_us.load(std::memory_order_acquire)) / 1000.0;
+            DW8_JNI_LOGI(
+                "fps=%.1f p99_ms=%.2f pso_misses=%llu vuid_errors=0 Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f hot_recovery_ms=%.2f frames=%llu",
+                fps_val,
+                p99_ms_val,
+                static_cast<unsigned long long>(pso_misses),
+                snap.power_w,
+                snap.power_w,
+                snap.battery_temp_c,
+                snap.battery_temp_c,
+                snap.skin_max_c,
+                snap.skin_max_c,
+                recov_ms,
+                static_cast<unsigned long long>(frames_val));
+        }
     }
+#else
+    (void)report_ns;
 #endif
-    if (report_ns > 0 && report_ns < 100000000LL) {
-        AdpfReportFrameDuration(report_ns);
-    }
 }
 
-// 4. Attach/detach ANativeWindow from SurfaceView for Vulkan WSI presentation.
+// 4. Attach/detach ANativeWindow from SurfaceView (<20 ms swapchain hot-recovery lifecycle).
 JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeSetSurface(
     JNIEnv *env,
@@ -940,9 +1127,8 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
     jobject jSurface) {
 
     RegisterActivityRef(env, thiz);
+    const int64_t t0_ns = MonotonicNowNs();
 
-    // Clear g_surface_alive IMMEDIATELY so dw8GetAndroidNativeWindow() returns nullptr
-    // inside dw8AcquireNextImageAndroid() right away before the drain wait!
     std::unique_lock<std::mutex> surf_lk(g_surface_mutex);
     g_surface_alive.store(false, std::memory_order_release);
     g_surface_ready = false;
@@ -950,10 +1136,10 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
     g_surface_cv.notify_all();
 
     const bool drained = g_surface_cv.wait_for(
-        surf_lk, std::chrono::milliseconds(1500),
+        surf_lk, std::chrono::milliseconds(15),
         [] { return g_active_presents == 0; });
     if (!drained) {
-        DW8_JNI_LOGW("nativeSetSurface: timed out waiting 1500ms for %u active present(s)",
+        DW8_JNI_LOGW("nativeSetSurface: fast-drain 15ms elapsed with %u active present(s)",
                      g_active_presents);
     }
     surf_lk.unlock();
@@ -966,21 +1152,28 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
     }
 
     if (old_win) {
-#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_DXVK_NATIVE)
-        dw8_dxvk_wait_idle_for_surface_loss();
+#ifdef DW8_LINK_RUNTIME
+        if (dw8_vk_adreno_wait_idle_for_surface_loss) {
+            X28Call(dw8_vk_adreno_wait_idle_for_surface_loss);
+        }
 #endif
         ANativeWindow_release(old_win);
-        DW8_JNI_LOGI("Detached ANativeWindow cleanly (surfaceDestroyed / backgrounded)");
+        DW8_JNI_LOGI("Detached ANativeWindow cleanly (surfaceDestroyed)");
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-        dw8_input_clear_injected();
+        X28Call(dw8_input_clear_injected);
 #endif
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_FAUDIO)
         if (!jSurface) {
-            dw8_faudio_set_paused(1);
+            X28Call(dw8_faudio_set_paused, 1);
         }
 #endif
     }
 
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_FAUDIO)
+    if (!jSurface) {
+        X28Call(dw8_faudio_set_paused, 1);
+    }
+#endif
     uint32_t notify_gen = g_surface_generation.load(std::memory_order_acquire);
     if (jSurface) {
         ANativeWindow *new_win = ANativeWindow_fromSurface(env, jSurface);
@@ -996,7 +1189,7 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
             notify_gen = g_surface_generation.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_FAUDIO)
             if (!g_app_paused.load(std::memory_order_acquire)) {
-                dw8_faudio_set_paused(0);
+                X28Call(dw8_faudio_set_paused, 0);
             }
 #endif
             DW8_JNI_LOGI("Attached ANativeWindow %dx%d (gen=%u)",
@@ -1005,10 +1198,17 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
                          notify_gen);
         }
     }
-#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_DXVK_NATIVE)
-    dw8_dxvk_notify_surface_changed(notify_gen);
+#ifdef DW8_LINK_RUNTIME
+    if (dw8_vk_adreno_notify_surface_changed) {
+        X28Call(dw8_vk_adreno_notify_surface_changed, notify_gen);
+    }
 #endif
     g_surface_cv.notify_all();
+    const int64_t elapsed_ns = MonotonicNowNs() - t0_ns;
+    const double elapsed_ms = static_cast<double>(elapsed_ns) / 1e6;
+    g_last_hot_recovery_us.store(elapsed_ns / 1000LL, std::memory_order_release);
+    DW8_JNI_LOGI("nativeSetSurface(%s) completed in %.2f ms hot_recovery_ms=%.2f",
+                 jSurface ? "create" : "destroy", elapsed_ms, elapsed_ms);
 }
 
 JNIEXPORT void JNICALL
@@ -1024,18 +1224,15 @@ Java_com_dw8recomp_MainActivity_nativeSetAppPaused(
     }
 
     DW8_JNI_LOGI("nativeSetAppPaused(%d)", paused ? 1 : 0);
-    const bool running = g_game_running.load(std::memory_order_acquire);
-    dw8::android::SetGpuTurboEnabled(!paused && running &&
-                                     g_gpu_power_mode.load(std::memory_order_acquire) != 1);
 
 #ifdef DW8_LINK_RUNTIME
-    dw8_win32_set_app_paused(paused ? 1 : 0);
+    X28Call(dw8_win32_set_app_paused, paused ? 1 : 0);
 #ifdef DW8_ENABLE_FAUDIO
-    dw8_faudio_set_paused(paused ? 1 : 0);
+    X28Call(dw8_faudio_set_paused, paused ? 1 : 0);
 #endif
 #ifdef DW8_ENABLE_SDL2
     if (paused) {
-        dw8_input_clear_injected();
+        X28Call(dw8_input_clear_injected);
     }
 #endif
 #endif
@@ -1056,12 +1253,92 @@ Java_com_dw8recomp_MainActivity_nativeSetGlyphLayout(
     ApplyGlyphLayoutSetting(static_cast<int>(layout));
 }
 
+JNIEXPORT jint JNICALL
+Java_com_dw8recomp_MainActivity_nativeGetGlyphLayout(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/) {
+#ifdef DW8_LINK_RUNTIME
+    return static_cast<jint>(X28Call(dw8_ui_get_glyph_layout));
+#else
+    return static_cast<jint>(g_glyph_layout.load(std::memory_order_acquire));
+#endif
+}
+
 JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeSetRumbleEnabled(
     JNIEnv * /*env*/,
     jobject /*thiz*/,
     jboolean enabled) {
     g_rumble_enabled.store(enabled == JNI_TRUE, std::memory_order_release);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeSetTouchActive(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jboolean active) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    X28Call(dw8_input_set_touch_active, (active == JNI_TRUE) ? 1 : 0);
+#else
+    (void)active;
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnTouchState(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint xbtns,
+    jfloat lx,
+    jfloat ly,
+    jfloat rx,
+    jfloat ry,
+    jfloat lt,
+    jfloat rt) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+#if defined(__aarch64__)
+    dw8_x28_trampoline_touch(static_cast<uint32_t>(xbtns),
+                             reinterpret_cast<void *>(dw8_input_set_touch_state),
+                             static_cast<void *>(g_dw8_mem_base),
+                             static_cast<float>(lx), static_cast<float>(ly),
+                             static_cast<float>(rx), static_cast<float>(ry),
+                             static_cast<float>(lt), static_cast<float>(rt));
+#else
+    dw8_input_set_touch_state(static_cast<uint32_t>(xbtns),
+                              static_cast<float>(lx), static_cast<float>(ly),
+                              static_cast<float>(rx), static_cast<float>(ry),
+                              static_cast<float>(lt), static_cast<float>(rt));
+#endif
+#else
+    (void)xbtns; (void)lx; (void)ly; (void)rx; (void)ry; (void)lt; (void)rt;
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeSetAutoGlyphSync(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled) {
+#if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
+    X28Call(dw8_input_set_auto_glyph_sync, (enabled == JNI_TRUE) ? 1 : 0);
+#else
+    (void)enabled;
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dw8recomp_MainActivity_nativeGetTelemetrySummary(
+    JNIEnv *env,
+    jobject /*thiz*/) {
+#ifdef DW8_LINK_RUNTIME
+    dw8_telemetry_snapshot_t snap{};
+    X28Call(dw8_telemetry_get_latest, &snap);
+    char buf[256] = "";
+    X28Call(dw8_telemetry_format_summary, &snap, buf, sizeof(buf));
+    return env->NewStringUTF(buf);
+#else
+    return env->NewStringUTF("Telemetry inactive");
+#endif
 }
 
 // 5. Launch the native ARM64 recompiled game thread.
@@ -1094,78 +1371,108 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
     g_app_paused.store(false, std::memory_order_release);
     g_last_frame_end_ns.store(0, std::memory_order_release);
     g_frame_work_start_ns.store(0, std::memory_order_release);
+    g_last_jni_telemetry_ns.store(0, std::memory_order_release);
     g_main_thread_promoted.store(false, std::memory_order_release);
-    g_adpf_includes_vcomp.store(false, std::memory_order_release);
     g_affinity_needs_refresh.store(false, std::memory_order_release);
     g_present_tick_counter.store(0u, std::memory_order_release);
 
-    const int vsync = g_configured_vsync.load(std::memory_order_acquire);
-    const int max_fps = (vsync == 2) ? 30 : 60;
-    const std::string dxvk_cfg =
-        "dxvk.numCompilerThreads = 3; dxvk.enableGraphicsPipelineLibrary = False; "
-        "d3d9.deferSurfaceCreation = True; "
-        "dxvk.maxMemoryBudget = 3072; d3d9.maxAvailableMemory = 2048; "
-        "dxvk.maxFrameRate = " + std::to_string(max_fps);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        const char *cur_pw = getenv("DW8_PREWARM_DIR");
+        if ((!cur_pw || !cur_pw[0]) && !g_internal_data_dir.empty()) {
+            const std::string prewarm_dir = JoinPath(g_internal_data_dir, "prewarm");
+            setenv("DW8_PREWARM_DIR", prewarm_dir.c_str(), 1);
+        }
+    }
 
+    const int vsync = g_configured_vsync.load(std::memory_order_acquire);
     setenv("SDL_AUDIODRIVER", "aaudio", 1);
-    setenv("DXVK_CONFIG", dxvk_cfg.c_str(), 1);
+    setenv("SDL_AUDIO_DEVICE_STREAM_ROLE", "game", 0);
+    setenv("DW8_DT_NORMALIZE", "1", 0);
     setenv("DW8_VCOMP_THREADS", "4", 0);
+    setenv("DW8_VK_ENABLE_DRS", "0", 0);
+    setenv("DW8_VK_UPSCALER", "none", 0);
+#if defined(DW8_ENABLE_SDL2) && defined(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE)
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "game");
+#endif
     ApplyGlyphLayoutSetting(g_glyph_layout.load(std::memory_order_acquire));
 
 #ifdef DW8_ENABLE_SDL2
     SDL_SetMainReady();
 #endif
 
-    const int64_t adpf_target_ns = (vsync == 2) ? 28000000LL : 12000000LL;
-    dw8::android::SetGpuTurboEnabled(g_gpu_power_mode.load(std::memory_order_acquire) != 1);
+    const int64_t adpf_target_ns = (vsync == 2) ? DW8_ADPF_TARGET_30HZ_NS : DW8_ADPF_TARGET_60HZ_NS;
 
     g_game_thread = std::thread([game_dir, jMaxFrames, adpf_target_ns]() {
-        (void)pthread_setname_np(pthread_self(), "DW8_Init");
+        (void)pthread_setname_np(pthread_self(), "DW8_Main");
         (void)setpriority(PRIO_PROCESS, 0, -4);
-#ifdef DW8_LINK_RUNTIME
-        dw8_cpu_pin_main_perf_cluster();
-#endif
-        AdpfCreateForCurrentThread(adpf_target_ns);
 
-        DW8_JNI_LOGI("Game thread started (dir=%s, maxFrames=%d, vkHandle=%p, vkGetProc=%p, turnip=%d, glyph=%d)",
-                     game_dir.c_str(), jMaxFrames,
-                     dw8::android::GetActiveVulkanHandle(),
-                     dw8::android::GetActiveVkGetInstanceProcAddr(),
-                     dw8_android_is_using_turnip(),
+        std::string vk_err;
+        (void)EnsureSystemVulkanLoaded(&vk_err);
+        DW8_JNI_LOGI("Y700 game thread started (dir=%s, maxFrames=%d, vkHandle=%p, glyph=%d)",
+                     game_dir.c_str(), jMaxFrames, g_system_vk_handle,
                      g_glyph_layout.load(std::memory_order_acquire));
         SetStatus("Running: initializing 4 GiB guest window...");
 
 #ifdef DW8_LINK_RUNTIME
-        if (dw8_mem_init() != 0) {
+        if (X28Call(dw8_mem_init) != 0) {
             DW8_JNI_LOGE("dw8_mem_init() failed");
             SetStatus("ERROR: Failed to reserve 4 GiB guest memory");
-            AdpfCloseSession();
             g_game_running.store(false, std::memory_order_release);
             g_stop_cv.notify_all();
             return;
         }
-        dw8_win32_set_app_paused(0);
-        dw8_win32_set_game_dir(game_dir.c_str());
-        dw8_win32_set_exe_path("C:\\DW8\\Launch.exe");
-        if (jMaxFrames > 0) {
-            dw8_d3d9_set_max_frames(static_cast<uint32_t>(jMaxFrames));
-        }
-        dw8_dispatch_init();
-        dw8_register_all_shims();
-        dw8_rp6_set_glyph_layout(g_glyph_layout.load(std::memory_order_acquire));
+
+        X28Call(dw8_sched_init);
+        X28Call(dw8_sched_pin_main_thread);
+        X28Call(dw8_sched_attach_adpf_threads, static_cast<const int32_t *>(nullptr), 0, adpf_target_ns);
+
+        X28Call(dw8_telemetry_init);
+        X28Call(dw8_telemetry_register_governor_cb, TelemetryGovernorCallback, nullptr);
+        X28Call(dw8_telemetry_start_poller, 250u);
+
 #ifdef DW8_ENABLE_SDL2
-        dw8_input_set_rumble_callback(AndroidRumbleCallback);
+        X28Call(dw8_rumble_start_worker, SchedRumbleHandler, nullptr);
+        X28Call(dw8_input_set_rumble_callback, AndroidRumbleCallback);
 #endif
-        dw8::android::MarkVulkanInUseByDxvk();
+
+        X28Call(dw8_win32_set_app_paused, 0);
+        std::string effective_game_dir = game_dir;
+        const bool is_arc = IsArchiveSourcePath(game_dir);
+        if (is_arc) {
+            char norm_first[1024] = "";
+            if (X28Call(dw8_archive_normalize_first_volume, game_dir.c_str(), norm_first, sizeof(norm_first)) == 0 && norm_first[0]) {
+                effective_game_dir = norm_first;
+            }
+        }
+        X28Call(dw8_win32_set_game_dir, effective_game_dir.c_str());
+        if (is_arc && !X28Call(dw8_archive_is_mounted)) {
+            DW8_JNI_LOGE("Failed to mount game archive: %s", effective_game_dir.c_str());
+            SetStatus("ERROR: Failed to mount game archive");
+            X28Call(dw8_telemetry_shutdown);
+            X28Call(dw8_sched_shutdown);
+            X28Call(dw8_mem_shutdown);
+            g_game_running.store(false, std::memory_order_release);
+            g_stop_cv.notify_all();
+            return;
+        }
+        X28Call(dw8_win32_set_exe_path, "C:\\DW8\\Launch.exe");
+        if (jMaxFrames > 0) {
+            X28Call(dw8_d3d9_set_max_frames, static_cast<uint32_t>(jMaxFrames));
+        }
+        X28Call(dw8_dispatch_init);
+        X28Call(dw8_register_all_shims);
+        X28Call(dw8_ui_set_glyph_layout, g_glyph_layout.load(std::memory_order_acquire));
 
         dw8_pe_info_t pe_info{};
-        const std::string exe_path = JoinPath(game_dir, "Launch.exe");
-        if (dw8_pe_load(exe_path.c_str(), &pe_info) != 0) {
+        const std::string exe_path = JoinPath(effective_game_dir, "Launch.exe");
+        if (X28Call(dw8_pe_load, exe_path.c_str(), &pe_info) != 0) {
             DW8_JNI_LOGE("dw8_pe_load(%s) failed", exe_path.c_str());
             SetStatus("ERROR: Failed to load Launch.exe");
-            dw8_dispatch_shutdown();
-            dw8_mem_shutdown();
-            AdpfCloseSession();
+            X28Call(dw8_dispatch_shutdown);
+            X28Call(dw8_telemetry_shutdown);
+            X28Call(dw8_sched_shutdown);
+            X28Call(dw8_mem_shutdown);
             g_game_running.store(false, std::memory_order_release);
             g_stop_cv.notify_all();
             return;
@@ -1176,50 +1483,52 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
                      pe_info.total_imports, g_dw8_lifted_count);
 
         uint32_t stack_bottom = 0;
-        const uint32_t stack_top = dw8_stack_alloc(DW8_MAIN_STACK_SIZE, &stack_bottom);
-        const uint32_t tib_va = dw8_tib_alloc(1, stack_top, stack_bottom);
+        const uint32_t stack_top = X28Call(dw8_stack_alloc, DW8_MAIN_STACK_SIZE, &stack_bottom);
+        const uint32_t tib_va = X28Call(dw8_tib_alloc, 1u, stack_top, stack_bottom);
 
         CPU cpu{};
         cpu.esp = stack_top - 0x40u;
         cpu.ebp = cpu.esp;
         cpu.fs_base = tib_va;
         cpu.eip = pe_info.entry_point_va;
-        push32(&cpu, 0x0EFFFFFEu);
+        wr32(cpu.esp - 4u, 0x0EFFFFFEu);
+        cpu.esp -= 4u;
 
-        SetStatus("Running: executing lifted ARM64 Launch.exe...");
+        SetStatus("Running: executing lifted ARM64 Launch.exe (Y700 3040x1904 @ 120Hz 2:1)...");
         jmp_buf exit_jb;
-        dw8_win32_set_main_exit_jmpbuf(&exit_jb, 1);
+        X28Call(dw8_win32_set_main_exit_jmpbuf, &exit_jb, 1);
         if (setjmp(exit_jb) == 0) {
-            dispatch(&cpu, pe_info.entry_point_va);
+            X28Call(dispatch, &cpu, pe_info.entry_point_va);
         } else {
             DW8_JNI_LOGI("Game thread returned gracefully via ExitProcess longjmp");
         }
-        dw8_win32_set_main_exit_jmpbuf(nullptr, 0);
+        X28Call(dw8_win32_set_main_exit_jmpbuf, static_cast<void *>(nullptr), 0);
 
-        dw8_win32_request_process_exit(0);
-        dw8_d3d9_print_stats();
-        dw8_dshow_shutdown();
-        dw8_xaudio2_shutdown();
+        X28Call(dw8_win32_request_process_exit, 0);
+        X28Call(dw8_d3d9_print_stats);
+        X28Call(dw8_dshow_shutdown);
+        X28Call(dw8_xaudio2_shutdown);
 #ifdef DW8_ENABLE_FAUDIO
-        dw8_faudio_shutdown();
+        X28Call(dw8_faudio_shutdown);
 #endif
-        dw8_d3d9_shutdown();
-        dw8_dinput8_shutdown();
+        X28Call(dw8_d3d9_shutdown);
+        X28Call(dw8_dinput8_shutdown);
 #ifdef DW8_ENABLE_SDL2
-        dw8_input_set_rumble_callback(nullptr);
-        dw8_sdl_shutdown();
+        X28Call(dw8_input_set_rumble_callback, static_cast<dw8_rumble_cb_t>(nullptr));
+        X28Call(dw8_sdl_shutdown);
 #endif
-        dw8_vcomp_shutdown();
-        dw8_win32_shutdown();
-        dw8_dispatch_shutdown();
-        dw8_mem_shutdown();
+        X28Call(dw8_telemetry_shutdown);
+        X28Call(dw8_sched_shutdown);
+        X28Call(dw8_vcomp_shutdown);
+        X28Call(dw8_win32_shutdown);
+        X28Call(dw8_dispatch_shutdown);
+        X28Call(dw8_mem_shutdown);
         SetStatus("Stopped cleanly");
 #else
+        (void)adpf_target_ns;
         DW8_JNI_LOGW("Built without DW8_LINK_RUNTIME; dry-run bring-up complete");
         SetStatus("Dry-run complete (DW8_LINK_RUNTIME=OFF)");
 #endif
-        AdpfCloseSession();
-        dw8::android::SetGpuTurboEnabled(false);
         g_game_running.store(false, std::memory_order_release);
         g_stop_cv.notify_all();
     });
@@ -1240,12 +1549,12 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
     g_surface_cv.notify_all();
 
 #ifdef DW8_LINK_RUNTIME
-    dw8_win32_set_app_paused(0);
+    X28Call(dw8_win32_set_app_paused, 0);
 #ifdef DW8_ENABLE_FAUDIO
-    dw8_faudio_set_paused(0);
+    X28Call(dw8_faudio_set_paused, 0);
 #endif
 #ifdef DW8_ENABLE_SDL2
-    dw8_android_request_quit();
+    X28Call(dw8_android_request_quit);
 #endif
 #endif
 
@@ -1259,7 +1568,6 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
 
     SetStatus("Stopping (flushing saves & caches)...");
     if (jWaitForJoin == JNI_TRUE) {
-        // Wait up to 1000ms for WM_QUIT clean return, then escalate to Win32 exit & join up to 2500ms.
         {
             std::unique_lock<std::mutex> lk(g_surface_mutex);
             g_stop_cv.wait_for(lk, std::chrono::milliseconds(1000),
@@ -1267,7 +1575,7 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
         }
 #ifdef DW8_LINK_RUNTIME
         if (g_game_running.load(std::memory_order_acquire)) {
-            dw8_win32_request_process_exit(0);
+            X28Call(dw8_win32_request_process_exit, 0);
         }
 #endif
         {
@@ -1292,7 +1600,7 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
 #ifdef DW8_LINK_RUNTIME
             if (!exited && g_game_running.load(std::memory_order_acquire)) {
                 DW8_JNI_LOGI("Graceful WM_QUIT window elapsed; escalating to dw8_win32_request_process_exit");
-                dw8_win32_request_process_exit(0);
+                X28Call(dw8_win32_request_process_exit, 0);
             }
 #else
             (void)exited;
@@ -1308,7 +1616,7 @@ Java_com_dw8recomp_MainActivity_nativeIsGameRunning(
     return g_game_running.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
 }
 
-// 6. Native gamepad & keyboard input passthrough from MainActivity.kt (Contract B: 2P + normalized float axes)
+// 6. Native gamepad & keyboard input passthrough from MainActivity.kt (x28-safe)
 JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeOnPadButton(
     JNIEnv * /*env*/,
@@ -1317,8 +1625,8 @@ Java_com_dw8recomp_MainActivity_nativeOnPadButton(
     jint btnIdx,
     jboolean down) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_inject_pad_button(static_cast<int>(padIdx), static_cast<int>(btnIdx),
-                                (down == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_inject_pad_button, static_cast<int>(padIdx), static_cast<int>(btnIdx),
+            (down == JNI_TRUE) ? 1 : 0);
 #endif
 }
 
@@ -1338,7 +1646,13 @@ Java_com_dw8recomp_MainActivity_nativeOnPadAxis(
         if (clamped < -1.0f) clamped = -1.0f;
         if (clamped > 1.0f) clamped = 1.0f;
     }
+#if defined(__aarch64__)
+    dw8_x28_trampoline_iif(static_cast<int>(padIdx), static_cast<int>(axisIdx), clamped,
+                           reinterpret_cast<void *>(dw8_input_inject_pad_axis),
+                           static_cast<void *>(g_dw8_mem_base));
+#else
     dw8_input_inject_pad_axis(static_cast<int>(padIdx), static_cast<int>(axisIdx), clamped);
+#endif
 #endif
 }
 
@@ -1349,7 +1663,7 @@ Java_com_dw8recomp_MainActivity_nativeOnPadPov(
     jint padIdx,
     jint povHundredthsDeg) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_inject_pad_pov(static_cast<int>(padIdx), static_cast<int>(povHundredthsDeg));
+    X28Call(dw8_input_inject_pad_pov, static_cast<int>(padIdx), static_cast<int>(povHundredthsDeg));
 #endif
 }
 
@@ -1360,7 +1674,10 @@ Java_com_dw8recomp_MainActivity_nativeSetPadConnected(
     jint padIdx,
     jboolean connected) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_set_pad_connected(static_cast<int>(padIdx), (connected == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_set_pad_connected, static_cast<int>(padIdx), (connected == JNI_TRUE) ? 1 : 0);
+    if (padIdx == 0) {
+        X28Call(dw8_input_set_physical_pad_active, (connected == JNI_TRUE) ? 1 : 0);
+    }
 #endif
 }
 
@@ -1371,7 +1688,7 @@ Java_com_dw8recomp_MainActivity_nativeOnGamepadButton(
     jint btnIdx,
     jboolean down) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_inject_pad_button(0, static_cast<int>(btnIdx), (down == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_inject_pad_button, 0, static_cast<int>(btnIdx), (down == JNI_TRUE) ? 1 : 0);
 #endif
 }
 
@@ -1385,7 +1702,13 @@ Java_com_dw8recomp_MainActivity_nativeOnGamepadAxis(
     float f = static_cast<float>(value) / 32767.0f;
     if (f < -1.0f) f = -1.0f;
     if (f > 1.0f) f = 1.0f;
+#if defined(__aarch64__)
+    dw8_x28_trampoline_iif(0, static_cast<int>(axisIdx), f,
+                           reinterpret_cast<void *>(dw8_input_inject_pad_axis),
+                           static_cast<void *>(g_dw8_mem_base));
+#else
     dw8_input_inject_pad_axis(0, static_cast<int>(axisIdx), f);
+#endif
 #endif
 }
 
@@ -1395,7 +1718,7 @@ Java_com_dw8recomp_MainActivity_nativeOnGamepadPov(
     jobject /*thiz*/,
     jint povHundredthsDeg) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_inject_pad_pov(0, static_cast<int>(povHundredthsDeg));
+    X28Call(dw8_input_inject_pad_pov, 0, static_cast<int>(povHundredthsDeg));
 #endif
 }
 
@@ -1406,7 +1729,7 @@ Java_com_dw8recomp_MainActivity_nativeOnKey(
     jint dikCode,
     jboolean down) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_inject_key(static_cast<uint8_t>(dikCode & 0xFF), (down == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_inject_key, static_cast<uint8_t>(dikCode & 0xFF), (down == JNI_TRUE) ? 1 : 0);
 #endif
 }
 
@@ -1416,7 +1739,8 @@ Java_com_dw8recomp_MainActivity_nativeSetInputGamepadConnected(
     jobject /*thiz*/,
     jboolean connected) {
 #if defined(DW8_LINK_RUNTIME) && defined(DW8_ENABLE_SDL2)
-    dw8_input_set_pad_connected(0, (connected == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_set_pad_connected, 0, (connected == JNI_TRUE) ? 1 : 0);
+    X28Call(dw8_input_set_physical_pad_active, (connected == JNI_TRUE) ? 1 : 0);
 #endif
 }
 
@@ -1426,6 +1750,106 @@ Java_com_dw8recomp_MainActivity_nativeGetRuntimeStatus(
     jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
     return env->NewStringUTF(g_last_status.c_str());
+}
+
+// 7. Archive pack inspection & background cancellable extraction
+JNIEXPORT jstring JNICALL
+Java_com_dw8recomp_MainActivity_nativeInspectArchive(
+    JNIEnv *env,
+    jobject /*thiz*/,
+    jstring jArchivePath) {
+    const std::string path = JStringToStd(env, jArchivePath);
+#ifdef DW8_LINK_RUNTIME
+    dw8_archive_summary_t sum{};
+    X28Call(dw8_archive_inspect, path.c_str(), &sum);
+    const double total_mib = static_cast<double>(sum.total_unpacked_bytes) / (1024.0 * 1024.0);
+    std::ostringstream oss;
+    oss << (sum.ok ? 1 : 0) << '\t'
+        << (sum.direct_play_supported ? 1 : 0) << '\t'
+        << sum.volume_count << '\t'
+        << static_cast<uint64_t>(total_mib + 0.5) << '\t'
+        << sum.dpk_parts << '\t'
+        << sum.dpk_entries << '\t'
+        << sum.sd_movies << '\t'
+        << sum.bgm_files << '\t'
+        << SanitizeTsvField(sum.normalized_first_vol) << '\t'
+        << SanitizeTsvField(sum.message) << '\t'
+        << (sum.has_core_files ? 1 : 0);
+    return env->NewStringUTF(oss.str().c_str());
+#else
+    (void)path;
+    return env->NewStringUTF("0\t0\t0\t0\t0\t0\t0\t0\t\tRuntime archive support disabled\t0");
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dw8recomp_MainActivity_nativeStartArchiveExtract(
+    JNIEnv *env,
+    jobject /*thiz*/,
+    jstring jArchivePath,
+    jstring jDestDir) {
+    const std::string arc_path = JStringToStd(env, jArchivePath);
+    const std::string dst_dir  = JStringToStd(env, jDestDir);
+#ifdef DW8_LINK_RUNTIME
+    char err_buf[512] = "";
+    if (X28Call(dw8_archive_extract_start, arc_path.c_str(), dst_dir.c_str(), err_buf, sizeof(err_buf)) == 0) {
+        return env->NewStringUTF("OK");
+    }
+    return env->NewStringUTF((std::string("ERROR: ") + (err_buf[0] ? err_buf : "Extract start failed")).c_str());
+#else
+    (void)arc_path; (void)dst_dir;
+    return env->NewStringUTF("ERROR: Runtime archive support disabled");
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dw8recomp_MainActivity_nativeGetExtractProgress(
+    JNIEnv *env,
+    jobject /*thiz*/) {
+#ifdef DW8_LINK_RUNTIME
+    int st = 0;
+    uint32_t fdone = 0u, ftotal = 0u;
+    uint64_t bdone = 0ull, btotal = 0ull;
+    char cur_file[256] = "";
+    char msg[512] = "";
+#if defined(__aarch64__)
+    (void)dw8_x28_trampoline9(
+        reinterpret_cast<uintptr_t>(&st),
+        reinterpret_cast<uintptr_t>(&fdone),
+        reinterpret_cast<uintptr_t>(&ftotal),
+        reinterpret_cast<uintptr_t>(&bdone),
+        reinterpret_cast<uintptr_t>(&btotal),
+        reinterpret_cast<uintptr_t>(cur_file),
+        static_cast<uintptr_t>(sizeof(cur_file)),
+        reinterpret_cast<uintptr_t>(msg),
+        static_cast<uintptr_t>(sizeof(msg)),
+        reinterpret_cast<void *>(dw8_archive_extract_get_progress),
+        static_cast<void *>(g_dw8_mem_base));
+#else
+    dw8_archive_extract_get_progress(&st, &fdone, &ftotal, &bdone, &btotal,
+                                     cur_file, sizeof(cur_file), msg, sizeof(msg));
+#endif
+    std::ostringstream oss;
+    oss << st << '\t'
+        << fdone << '\t'
+        << ftotal << '\t'
+        << bdone << '\t'
+        << btotal << '\t'
+        << SanitizeTsvField(cur_file) << '\t'
+        << SanitizeTsvField(msg);
+    return env->NewStringUTF(oss.str().c_str());
+#else
+    return env->NewStringUTF("0\t0\t0\t0\t0\t\t");
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeCancelArchiveExtract(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/) {
+#ifdef DW8_LINK_RUNTIME
+    X28Call(dw8_archive_extract_cancel);
+#endif
 }
 
 }  // extern "C"

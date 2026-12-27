@@ -40,6 +40,11 @@ extern "C" {
 
 #define DW8_HEAP_BASE        0x10000000u
 #define DW8_HEAP_END         0x80000000u
+#define DW8_TLSF_BASE        0x10000000u  /* 1,152 MiB O(1) TLSF general heap */
+#define DW8_TLSF_END         0x58000000u
+#define DW8_STREAM_POOL_BASE 0x58000000u  /* 640 MiB streaming isolation pool */
+#define DW8_STREAM_POOL_END  0x80000000u
+#define DW8_THP_CHUNK_SIZE   (2u * 1024u * 1024u)
 
 /* Protection flags (mapped to POSIX PROT_* in mem.c) */
 #define DW8_PROT_NONE        0
@@ -80,6 +85,25 @@ uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init);
 int      dw8_heap_free(uint32_t ptr);
 uint32_t dw8_heap_size(uint32_t ptr);
 void     dw8_heap_get_stats(dw8_heap_stats_t *out);
+
+/* 640 MiB streaming isolation pool (0x58000000..0x80000000) & governance */
+typedef struct {
+    uint32_t stream_cursor_va;
+    uint32_t stream_committed_va;
+    uint32_t stream_free_blocks;
+    uint64_t stream_free_bytes;
+    uint64_t stream_dontneed_calls;
+    uint64_t stream_dontneed_bytes;
+    uint64_t thp_advised_bytes;
+    uint64_t rejected_2gb_allocs;
+} dw8_mem_gov_stats_t;
+
+uint32_t dw8_stream_pool_alloc(uint32_t size, int zero_init);
+int      dw8_stream_pool_free(uint32_t ptr);
+uint32_t dw8_stream_pool_size(uint32_t ptr);
+void     dw8_mem_on_level_transition(void);
+void     dw8_mem_get_gov_stats(dw8_mem_gov_stats_t *out);
+int      dw8_mem_check_guest_range(uint64_t va, uint64_t size);
 
 /* Guest string helpers */
 uint32_t dw8_guest_strdup(const char *s);

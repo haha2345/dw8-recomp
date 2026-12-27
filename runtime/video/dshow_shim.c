@@ -20,8 +20,19 @@
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
+#include "../win32/archive_vfs.h"
 
 void dw8_dshow_set_paused(int paused);
+
+/* Optional external video frame upload hook (e.g. vk_adreno on Android, dxvk on host).
+ * Exported unconditionally with C linkage so headless/no-FFmpeg builds still link cleanly. */
+typedef int (*dw8_dshow_frame_upload_fn)(uint32_t d3d9_tex_va, const uint8_t *bgra,
+                                         uint32_t w, uint32_t h, uint32_t stride);
+static dw8_dshow_frame_upload_fn g_ext_frame_upload_cb = NULL;
+
+void dw8_dshow_register_frame_upload_cb(dw8_dshow_frame_upload_fn cb) {
+    __atomic_store_n(&g_ext_frame_upload_cb, cb, __ATOMIC_RELEASE);
+}
 
 #ifdef DW8_ENABLE_FAUDIO
 #include "../audio/faudio_backend.h"
@@ -47,6 +58,7 @@ void dw8_dshow_set_paused(int paused);
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -183,6 +195,7 @@ typedef struct {
     int       a_eof;
 
 #ifdef DW8_ENABLE_FFMPEG
+    AVIOContext       *v_avio;
     AVFormatContext   *v_fmt;
     AVCodecContext    *v_dec;
     struct SwsContext *sws;
@@ -190,6 +203,7 @@ typedef struct {
     AVFrame           *v_avframe;
     AVPacket          *v_pkt;
 
+    AVIOContext       *a_avio;
     AVFormatContext   *a_fmt;
     AVCodecContext    *a_dec;
     SwrContext        *swr;
@@ -335,6 +349,13 @@ static void graph_teardown(dshow_graph_t *g) {
     if (g->a_pkt)     { av_packet_free(&g->a_pkt); }
     if (g->a_owns_fmt && g->a_fmt) { avformat_close_input(&g->a_fmt); }
     g->a_fmt = NULL;
+    if (g->a_owns_fmt && g->a_avio) {
+        free(g->a_avio->opaque);
+        g->a_avio->opaque = NULL;
+        av_freep(&g->a_avio->buffer);
+        avio_context_free(&g->a_avio);
+    }
+    g->a_avio = NULL;
     g->a_owns_fmt = 0;
 
     if (g->v_dec) { avcodec_free_context(&g->v_dec); }
@@ -342,6 +363,12 @@ static void graph_teardown(dshow_graph_t *g) {
     if (g->v_avframe) { av_frame_free(&g->v_avframe); }
     if (g->v_pkt)     { av_packet_free(&g->v_pkt); }
     if (g->v_fmt)     { avformat_close_input(&g->v_fmt); }
+    if (g->v_avio) {
+        free(g->v_avio->opaque);
+        g->v_avio->opaque = NULL;
+        av_freep(&g->v_avio->buffer);
+        avio_context_free(&g->v_avio);
+    }
 
     free(g->pending_pcm);
     g->pending_pcm = NULL;
@@ -459,7 +486,20 @@ static int try_resolve_existing(const char *utf8_path, char *out_host, size_t ca
     out_host[0] = '\0';
     (void)dw8_win32_resolve_path(utf8_path, out_host, cap, 0);
     if (out_host[0] && access(out_host, R_OK) == 0) {
-        return 1;
+        struct stat st;
+        if (stat(out_host, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (!dw8_archive_is_mounted() || strcmp(out_host, dw8_win32_get_game_dir()) != 0) {
+                return 1;
+            }
+        }
+    }
+    if (dw8_archive_is_mounted()) {
+        uint32_t arc_idx = 0u;
+        uint64_t arc_sz = 0ull;
+        if (dw8_archive_lookup(utf8_path, &arc_idx, &arc_sz, NULL)) {
+            snprintf(out_host, cap, "@arc:%u:%llu", arc_idx, (unsigned long long)arc_sz);
+            return 1;
+        }
     }
     out_host[0] = '\0';
     return 0;
@@ -998,41 +1038,149 @@ static int open_audio_stream_on_fmt(dshow_graph_t *g, AVFormatContext *fmt, int 
     return 1;
 }
 
+typedef struct {
+    uint32_t entry_idx;
+    uint64_t size;
+    int64_t  pos;
+} dshow_arc_avio_t;
+
+static int dshow_arc_read_packet(void *opaque, uint8_t *buf, int buf_size) {
+    dshow_arc_avio_t *ctx = (dshow_arc_avio_t *)opaque;
+    if (!ctx || buf_size <= 0) return AVERROR_EOF;
+    if (ctx->pos < 0 || (uint64_t)ctx->pos >= ctx->size) return AVERROR_EOF;
+    ssize_t r = dw8_archive_pread_entry(ctx->entry_idx, buf, (size_t)buf_size, (uint64_t)ctx->pos);
+    if (r < 0) return AVERROR(EIO);
+    if (r == 0) return AVERROR_EOF;
+    ctx->pos += r;
+    return (int)r;
+}
+
+static int64_t dshow_arc_seek(void *opaque, int64_t offset, int whence) {
+    dshow_arc_avio_t *ctx = (dshow_arc_avio_t *)opaque;
+    if (!ctx) return AVERROR(EINVAL);
+    if (whence == AVSEEK_SIZE) {
+        return (int64_t)ctx->size;
+    }
+    int base_whence = whence & ~AVSEEK_FORCE;
+    int64_t target = 0;
+    if (base_whence == SEEK_SET) target = offset;
+    else if (base_whence == SEEK_CUR) target = ctx->pos + offset;
+    else if (base_whence == SEEK_END) target = (int64_t)ctx->size + offset;
+    else return AVERROR(EINVAL);
+
+    if (target < 0) return AVERROR(EINVAL);
+    ctx->pos = target;
+    return ctx->pos;
+}
+
+static void close_avformat_and_avio(AVFormatContext **pfmt, AVIOContext **pavio) {
+    if (pfmt && *pfmt) {
+        avformat_close_input(pfmt);
+    }
+    if (pavio && *pavio) {
+        free((*pavio)->opaque);
+        (*pavio)->opaque = NULL;
+        av_freep(&(*pavio)->buffer);
+        avio_context_free(pavio);
+    }
+}
+
+static int open_avformat_path_or_arc(AVFormatContext **out_fmt, AVIOContext **out_avio,
+                                     const char *resolved) {
+    *out_fmt = NULL;
+    *out_avio = NULL;
+    if (strncmp(resolved, "@arc:", 5) != 0) {
+        if (avformat_open_input(out_fmt, resolved, NULL, NULL) < 0 || !*out_fmt) {
+            *out_fmt = NULL;
+            return -1;
+        }
+        return 0;
+    }
+
+    uint32_t entry_idx = 0u;
+    unsigned long long entry_sz = 0ull;
+    if (sscanf(resolved + 5, "%u:%llu", &entry_idx, &entry_sz) != 2) {
+        return -1;
+    }
+
+    const int avio_buf_sz = 32768;
+    uint8_t *avio_buf = (uint8_t *)av_malloc((size_t)avio_buf_sz);
+    dshow_arc_avio_t *ctx = (dshow_arc_avio_t *)calloc(1, sizeof(dshow_arc_avio_t));
+    if (!avio_buf || !ctx) {
+        av_free(avio_buf);
+        free(ctx);
+        return -1;
+    }
+    ctx->entry_idx = entry_idx;
+    ctx->size = (uint64_t)entry_sz;
+    ctx->pos = 0;
+
+    AVIOContext *avio = avio_alloc_context(
+        avio_buf, avio_buf_sz, 0, ctx, dshow_arc_read_packet, NULL, dshow_arc_seek);
+    if (!avio) {
+        av_free(avio_buf);
+        free(ctx);
+        return -1;
+    }
+    AVFormatContext *fmt = avformat_alloc_context();
+    if (!fmt) {
+        free(avio->opaque);
+        avio->opaque = NULL;
+        av_freep(&avio->buffer);
+        avio_context_free(&avio);
+        return -1;
+    }
+    fmt->pb = avio;
+    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    if (avformat_open_input(&fmt, "dw8_movie.asf", NULL, NULL) < 0 || !fmt) {
+        if (fmt) avformat_free_context(fmt);
+        free(avio->opaque);
+        avio->opaque = NULL;
+        av_freep(&avio->buffer);
+        avio_context_free(&avio);
+        return -1;
+    }
+    *out_fmt = fmt;
+    *out_avio = avio;
+    return 0;
+}
+
 static int open_video_file(dshow_graph_t *g, const char *host_path) {
     AVFormatContext *fmt = NULL;
-    if (avformat_open_input(&fmt, host_path, NULL, NULL) < 0 || !fmt) {
+    AVIOContext *avio = NULL;
+    if (open_avformat_path_or_arc(&fmt, &avio, host_path) < 0 || !fmt) {
         return -1;
     }
     if (avformat_find_stream_info(fmt, NULL) < 0) {
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
     int v_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (v_idx < 0) {
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
     AVStream *vst = fmt->streams[v_idx];
     const AVCodec *vcodec = avcodec_find_decoder(vst->codecpar->codec_id);
     if (!vcodec) {
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
     AVCodecContext *vdec = avcodec_alloc_context3(vcodec);
     if (!vdec) {
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
     if (avcodec_parameters_to_context(vdec, vst->codecpar) < 0 || avcodec_open2(vdec, vcodec, NULL) < 0) {
         avcodec_free_context(&vdec);
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
     uint32_t w = (uint32_t)(vdec->width > 0 ? vdec->width : vst->codecpar->width);
     uint32_t h = (uint32_t)(vdec->height > 0 ? vdec->height : vst->codecpar->height);
     if (w == 0u || h == 0u) {
         avcodec_free_context(&vdec);
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
 
@@ -1041,10 +1189,11 @@ static int open_video_file(dshow_graph_t *g, const char *host_path) {
                                             SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) {
         avcodec_free_context(&vdec);
-        avformat_close_input(&fmt);
+        close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
 
+    g->v_avio       = avio;
     g->v_fmt        = fmt;
     g->v_dec        = vdec;
     g->sws          = sws;
@@ -1080,15 +1229,20 @@ static int open_video_file(dshow_graph_t *g, const char *host_path) {
 
 static void upload_frame_to_renderer(dshow_graph_t *g, const uint8_t *bgra,
                                      uint32_t w, uint32_t h, uint32_t stride) {
-#ifdef DW8_ENABLE_DXVK_NATIVE
     if (!g->renderer_va || !g->tex_initialized || !bgra) return;
     uint32_t tex_wrap_va = rd32(g->renderer_va + 0x160u);
     uint32_t d3d9_tex_va = (tex_wrap_va >= 0x10000u) ? rd32(tex_wrap_va + 0x08u) : 0u;
-    if (d3d9_tex_va >= 0x10000u) {
-        (void)dw8_dxvk_tex_upload_bgra_bottom_up(d3d9_tex_va, bgra, w, h, stride);
+    if (d3d9_tex_va < 0x10000u) return;
+
+    dw8_dshow_frame_upload_fn ext_cb = __atomic_load_n(&g_ext_frame_upload_cb, __ATOMIC_ACQUIRE);
+    if (ext_cb) {
+        (void)ext_cb(d3d9_tex_va, bgra, w, h, stride);
+        return;
     }
+#ifdef DW8_ENABLE_DXVK_NATIVE
+    (void)dw8_dxvk_tex_upload_bgra_bottom_up(d3d9_tex_va, bgra, w, h, stride);
 #else
-    (void)g; (void)bgra; (void)w; (void)h; (void)stride;
+    (void)w; (void)h; (void)stride;
 #endif
 }
 
@@ -1893,15 +2047,17 @@ static void graph_RenderFile(CPU *c) {
 #ifdef DW8_ENABLE_FFMPEG
         if (!g->a_open) {
             AVFormatContext *afmt = NULL;
-            if (avformat_open_input(&afmt, resolved, NULL, NULL) == 0 && afmt) {
+            AVIOContext *aavio = NULL;
+            if (open_avformat_path_or_arc(&afmt, &aavio, resolved) == 0 && afmt) {
                 if (avformat_find_stream_info(afmt, NULL) >= 0 &&
                     open_audio_stream_on_fmt(g, afmt, 1) > 0) {
+                    g->a_avio = aavio;
                     pthread_mutex_lock(&g->lock);
                     pthread_cond_broadcast(&g->cond);
                     pthread_mutex_unlock(&g->lock);
                     fprintf(stderr, "[dshow] Attached companion audio %s\n", resolved);
                 } else {
-                    avformat_close_input(&afmt);
+                    close_avformat_and_avio(&afmt, &aavio);
                 }
             }
         }

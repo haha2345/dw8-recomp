@@ -84,8 +84,18 @@ void     dw8_faudio_source_get_freq_ratio(uint32_t guest_voice, float *out_ratio
 uint32_t dw8_faudio_source_set_sample_rate(uint32_t guest_voice, uint32_t new_rate);
 
 /* Global teardown (stops callback dispatcher thread cleanly), pause/resume & stats */
+typedef struct dw8_faudio_master_stats {
+    float    peak_pre_limiter;
+    float    peak_post_limiter;
+    uint64_t limiter_active_blocks;
+    uint64_t clipped_samples;
+    uint64_t blocks_processed;
+    int      mastering_enabled;
+} dw8_faudio_master_stats_t;
+
 void     dw8_faudio_register_pause_cb(void (*cb)(int paused));
 void     dw8_faudio_set_paused(int paused);
+void     dw8_faudio_get_master_stats(dw8_faudio_master_stats_t *out_stats);
 void     dw8_faudio_shutdown(void);
 void     dw8_faudio_print_stats(void);
 

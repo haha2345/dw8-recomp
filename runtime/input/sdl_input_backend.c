@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "sdl_input_backend.h"
+#include "../d3d9_bridge/ui_glyphs.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -71,6 +72,164 @@ static dw8_inj_pad_t   g_inj_pads[DW8_INPUT_MAX_PADS] = {
     { {0}, {0}, {0}, 0xFFFFFFFFu, 0u, 0, 0, {0, 0} }
 };
 static dw8_rumble_cb_t g_rumble_cb = NULL;
+
+/* Y700 Tablet Touch Overlay lane + Physical Gamepad hot-plug auto-switch */
+typedef struct {
+    uint8_t  buttons[32];
+    int16_t  axes[6];
+    uint32_t pov;
+    uint32_t prev_xbtns;
+    uint32_t prev_pov;
+} dw8_touch_pad_t;
+
+static dw8_touch_pad_t g_touch_pad = { {0}, {0}, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu };
+static int             g_touch_active    = 0;
+static int             g_phys_pad_active = 0;
+static int             g_auto_glyph_sync = 1;
+
+static int16_t clamp_f_to_i16(float v, int is_trigger) {
+    if (is_trigger) {
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        long r = llround((double)v * 32767.0);
+        if (r < 0L) r = 0L;
+        if (r > 32767L) r = 32767L;
+        return (int16_t)r;
+    }
+    if (v < -1.0f) v = -1.0f;
+    if (v >  1.0f) v =  1.0f;
+    long r = llround((double)v * 32767.0);
+    if (r < -32767L) r = -32767L;
+    if (r >  32767L) r =  32767L;
+    return (int16_t)r;
+}
+
+static void sync_glyph_polarity_locked(void) {
+    if (!g_auto_glyph_sync) return;
+    if (dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_ORIG) return;
+    if (g_phys_pad_active) {
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_XBOX);
+    } else if (g_touch_active) {
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_TOUCH);
+    }
+}
+
+void dw8_input_set_auto_glyph_sync(int enabled) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_auto_glyph_sync = enabled ? 1 : 0;
+    if (g_auto_glyph_sync) {
+        sync_glyph_polarity_locked();
+    }
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+int dw8_input_get_auto_glyph_sync(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    int v = g_auto_glyph_sync;
+    pthread_mutex_unlock(&g_inj_lock);
+    return v;
+}
+
+void dw8_input_set_touch_active(int active) {
+    uint32_t ts = edge_now_ms();
+    pthread_mutex_lock(&g_inj_lock);
+    int a = active ? 1 : 0;
+    g_touch_active = a;
+    if (!a) {
+        for (uint32_t b = 0u; b < 16u; ++b) {
+            if (g_touch_pad.buttons[b]) {
+                edge_fifo_push(&g_pad_fifo[0], 0x30u + b, 0x00u, ts);
+            }
+        }
+        if (g_touch_pad.pov != 0xFFFFFFFFu) {
+            edge_fifo_push(&g_pad_fifo[0], 0x20u, 0xFFFFFFFFu, ts);
+        }
+        memset(&g_touch_pad, 0, sizeof(g_touch_pad));
+        g_touch_pad.pov = 0xFFFFFFFFu;
+        g_touch_pad.prev_pov = 0xFFFFFFFFu;
+    } else {
+        g_inj_pads[0].connected = 1;
+        g_inj_pads[0].ever      = 1;
+    }
+    sync_glyph_polarity_locked();
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+void dw8_input_set_physical_pad_active(int active) {
+    pthread_mutex_lock(&g_inj_lock);
+    g_phys_pad_active = active ? 1 : 0;
+    if (g_phys_pad_active) {
+        g_inj_pads[0].connected = 1;
+        g_inj_pads[0].ever      = 1;
+    }
+    sync_glyph_polarity_locked();
+    pthread_mutex_unlock(&g_inj_lock);
+}
+
+int dw8_input_get_active_mode(void) {
+    pthread_mutex_lock(&g_inj_lock);
+    int mode = g_phys_pad_active ? DW8_INPUT_MODE_GAMEPAD : DW8_INPUT_MODE_TOUCH;
+    pthread_mutex_unlock(&g_inj_lock);
+    return mode;
+}
+
+void dw8_input_set_touch_state(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt) {
+    static const struct { uint32_t mask; uint8_t di_btn; } kBtnMap[10] = {
+        { DW8_XBTN_A,              0u },
+        { DW8_XBTN_B,              1u },
+        { DW8_XBTN_X,              2u },
+        { DW8_XBTN_Y,              3u },
+        { DW8_XBTN_LEFT_SHOULDER,  4u },
+        { DW8_XBTN_RIGHT_SHOULDER, 5u },
+        { DW8_XBTN_BACK,           6u },
+        { DW8_XBTN_START,          7u },
+        { DW8_XBTN_LEFT_THUMB,     8u },
+        { DW8_XBTN_RIGHT_THUMB,    9u }
+    };
+
+    uint32_t ts = edge_now_ms();
+    int up    = (xbtns & DW8_XBTN_DPAD_UP)    != 0u;
+    int down  = (xbtns & DW8_XBTN_DPAD_DOWN)  != 0u;
+    int left  = (xbtns & DW8_XBTN_DPAD_LEFT)  != 0u;
+    int right = (xbtns & DW8_XBTN_DPAD_RIGHT) != 0u;
+    uint32_t pov = 0xFFFFFFFFu;
+    if      (up && right)   pov = 4500u;
+    else if (down && right) pov = 13500u;
+    else if (down && left)  pov = 22500u;
+    else if (up && left)    pov = 31500u;
+    else if (up)            pov = 0u;
+    else if (right)         pov = 9000u;
+    else if (down)          pov = 18000u;
+    else if (left)          pov = 27000u;
+
+    pthread_mutex_lock(&g_inj_lock);
+    g_touch_active = 1;
+    g_inj_pads[0].connected = 1;
+    g_inj_pads[0].ever      = 1;
+
+    for (size_t i = 0; i < sizeof(kBtnMap) / sizeof(kBtnMap[0]); ++i) {
+        uint8_t nv = (xbtns & kBtnMap[i].mask) ? 0x80u : 0x00u;
+        uint8_t bi = kBtnMap[i].di_btn;
+        if (g_touch_pad.buttons[bi] != nv) {
+            g_touch_pad.buttons[bi] = nv;
+            edge_fifo_push(&g_pad_fifo[0], 0x30u + (uint32_t)bi, (uint32_t)nv, ts);
+        }
+    }
+    if (g_touch_pad.pov != pov) {
+        g_touch_pad.pov = pov;
+        edge_fifo_push(&g_pad_fifo[0], 0x20u, pov, ts);
+    }
+    g_touch_pad.prev_xbtns = xbtns;
+    g_touch_pad.prev_pov   = pov;
+
+    g_touch_pad.axes[0] = clamp_f_to_i16(lx, 0);
+    g_touch_pad.axes[1] = clamp_f_to_i16(ly, 0);
+    g_touch_pad.axes[2] = clamp_f_to_i16(rx, 0);
+    g_touch_pad.axes[3] = clamp_f_to_i16(ry, 0);
+    g_touch_pad.axes[4] = clamp_f_to_i16(lt, 1);
+    g_touch_pad.axes[5] = clamp_f_to_i16(rt, 1);
+    pthread_mutex_unlock(&g_inj_lock);
+}
 
 void dw8_input_inject_key(uint8_t dik_code, int down) {
     uint8_t nv = down ? 0x80u : 0x00u;
@@ -225,16 +384,29 @@ void dw8_input_clear_injected(void) {
         p->trig_btn[0] = 0u;
         p->trig_btn[1] = 0u;
     }
+    for (uint32_t b = 0u; b < 32u; ++b) {
+        if (g_touch_pad.buttons[b]) {
+            edge_fifo_push(&g_pad_fifo[0], 0x30u + b, 0x00u, ts);
+        }
+    }
+    if (g_touch_pad.pov != 0xFFFFFFFFu) {
+        edge_fifo_push(&g_pad_fifo[0], 0x20u, 0xFFFFFFFFu, ts);
+    }
+    memset(&g_touch_pad, 0, sizeof(g_touch_pad));
+    g_touch_pad.pov = 0xFFFFFFFFu;
+    g_touch_pad.prev_pov = 0xFFFFFFFFu;
     pthread_mutex_unlock(&g_inj_lock);
 }
 
 int dw8_input_has_injected_gamepad(void) {
     pthread_mutex_lock(&g_inj_lock);
-    int used = 0;
-    for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
-        if (g_inj_pads[i].ever) {
-            used = 1;
-            break;
+    int used = g_touch_active ? 1 : 0;
+    if (!used) {
+        for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
+            if (g_inj_pads[i].ever) {
+                used = 1;
+                break;
+            }
         }
     }
     pthread_mutex_unlock(&g_inj_lock);
@@ -857,7 +1029,7 @@ void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int
         lt = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
         rt = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
 
-        /* Standard Xbox / Retroid Pocket 6 DirectInput button layout */
+        /* Standard Xbox / Y700 DirectInput button layout */
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))             btns[0]  = 0x80u;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))             btns[1]  = 0x80u;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))             btns[2]  = 0x80u;
@@ -886,7 +1058,7 @@ void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int
     }
     pthread_mutex_unlock(&g_sdl_lock);
 
-    /* Merge automated-test injected gamepad inputs per slot (0..1) */
+    /* Merge automated-test injected gamepad & Y700 Touch Overlay inputs per slot (0..1) */
     if (pad_idx >= 0 && pad_idx < DW8_INPUT_MAX_PADS) {
         pthread_mutex_lock(&g_inj_lock);
         const dw8_inj_pad_t *ip = &g_inj_pads[pad_idx];
@@ -900,6 +1072,18 @@ void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int
         if (ip->axis_active[4]) lt = ip->axes[4];
         if (ip->axis_active[5]) rt = ip->axes[5];
         if (ip->pov_active)     pov = ip->pov;
+        if (pad_idx == 0 && g_touch_active) {
+            for (int i = 0; i < 32; ++i) {
+                if (g_touch_pad.buttons[i]) btns[i] = 0x80u;
+            }
+            if (abs((int)g_touch_pad.axes[0]) > abs((int)lx)) lx = g_touch_pad.axes[0];
+            if (abs((int)g_touch_pad.axes[1]) > abs((int)ly)) ly = g_touch_pad.axes[1];
+            if (abs((int)g_touch_pad.axes[2]) > abs((int)rx)) rx = g_touch_pad.axes[2];
+            if (abs((int)g_touch_pad.axes[3]) > abs((int)ry)) ry = g_touch_pad.axes[3];
+            if (g_touch_pad.axes[4] > lt) lt = g_touch_pad.axes[4];
+            if (g_touch_pad.axes[5] > rt) rt = g_touch_pad.axes[5];
+            if (pov == 0xFFFFFFFFu && g_touch_pad.pov != 0xFFFFFFFFu) pov = g_touch_pad.pov;
+        }
         pthread_mutex_unlock(&g_inj_lock);
     }
 
@@ -1090,6 +1274,18 @@ void dw8_sdl_get_gamepad_state(int pad_idx, const int32_t axis_min[6], const int
             if (ip->axis_active[5]) rt = ip->axes[5];
             if (ip->pov_active)     pov = ip->pov;
         }
+        if (pad_idx == 0 && g_touch_active) {
+            for (int i = 0; i < 32; ++i) {
+                if (g_touch_pad.buttons[i]) btns[i] = 0x80u;
+            }
+            if (abs((int)g_touch_pad.axes[0]) > abs((int)lx)) lx = g_touch_pad.axes[0];
+            if (abs((int)g_touch_pad.axes[1]) > abs((int)ly)) ly = g_touch_pad.axes[1];
+            if (abs((int)g_touch_pad.axes[2]) > abs((int)rx)) rx = g_touch_pad.axes[2];
+            if (abs((int)g_touch_pad.axes[3]) > abs((int)ry)) ry = g_touch_pad.axes[3];
+            if (g_touch_pad.axes[4] > lt) lt = g_touch_pad.axes[4];
+            if (g_touch_pad.axes[5] > rt) rt = g_touch_pad.axes[5];
+            if (pov == 0xFFFFFFFFu && g_touch_pad.pov != 0xFFFFFFFFu) pov = g_touch_pad.pov;
+        }
         pthread_mutex_unlock(&g_inj_lock);
     }
 
@@ -1100,7 +1296,7 @@ int dw8_sdl_get_gamepad_count(void) {
     int count = 0;
     pthread_mutex_lock(&g_inj_lock);
     for (int i = 0; i < DW8_INPUT_MAX_PADS; ++i) {
-        if (g_inj_pads[i].connected) count = i + 1;
+        if (g_inj_pads[i].connected || (i == 0 && g_touch_active)) count = i + 1;
     }
     pthread_mutex_unlock(&g_inj_lock);
     return count;
@@ -1109,7 +1305,7 @@ int dw8_sdl_get_gamepad_count(void) {
 int dw8_sdl_is_gamepad_connected(int pad_idx) {
     if (pad_idx < 0 || pad_idx >= DW8_INPUT_MAX_PADS) return 0;
     pthread_mutex_lock(&g_inj_lock);
-    int c = g_inj_pads[pad_idx].connected;
+    int c = g_inj_pads[pad_idx].connected || (pad_idx == 0 && g_touch_active);
     pthread_mutex_unlock(&g_inj_lock);
     return c;
 }

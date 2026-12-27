@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "../runtime/core/cpu.h"
+#include "../runtime/core/dw8_abi.h"
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
@@ -17,8 +18,19 @@
 #ifdef DW8_ENABLE_SDL2
 #include "../runtime/input/sdl_input_backend.h"
 #endif
+#ifdef DW8_HAVE_Y700_SCHED
+#include "../runtime/sched/dw8_sched.h"
+#endif
+#ifdef DW8_HAVE_Y700_TELEMETRY
+#include "../runtime/sched/dw8_telemetry.h"
+#endif
+#if defined(DW8_ENABLE_VK_ADRENO) && !defined(DW8_ENABLE_DXVK_NATIVE)
+#include "../runtime/vk_adreno/vk_adreno_backend.h"
+#endif
+#include "../runtime/sim/y700_sim.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <execinfo.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -26,9 +38,202 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+
+static uint64_t g_host_start_ns = 0;
+static int      g_metrics_printed = 0;
+
+static uint64_t dw8_host_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void dw8_mkdir_p(const char *path) {
+    if (!path || !path[0]) return;
+    char tmp[4096];
+    size_t len = strlen(path);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, path, len + 1);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                /* keep going; leaf check handles fatal errors */
+            }
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
+}
+
+static double dw8_get_peak_rss_mb(void) {
+    FILE *fp = fopen("/proc/self/status", "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            if (strncmp(line, "VmHWM:", 6) == 0) {
+                unsigned long kb = strtoul(line + 6, NULL, 10);
+                fclose(fp);
+                return (double)kb / 1024.0;
+            }
+        }
+        fclose(fp);
+    }
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        return (double)ru.ru_maxrss / 1024.0;
+    }
+    return 0.0;
+}
+
+static int dw8_load_calibrated_perf_weights(double gpu_w[4], double watts_w[4], int *out_ver) {
+    /* Canonical real-Y700 (TB323FU / Adreno 840) v2 resolution-aware weights */
+    gpu_w[0]   = 1.50000; gpu_w[1]   = 1.55137; gpu_w[2]   = 0.67301; gpu_w[3]   = 1.08302;
+    watts_w[0] = 1.75000; watts_w[1] = 0.25000; watts_w[2] = 0.57301; watts_w[3] = 0.31361;
+    if (out_ver) *out_ver = 2;
+
+    const char *mpath = getenv("Y700_PERF_MODEL_JSON");
+    if (!mpath || !mpath[0]) return 0;
+    FILE *fp = fopen(mpath, "r");
+    if (!fp) return 0;
+    char buf[16384];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+
+    int loaded_v2 = 0;
+    const char *gp = strstr(buf, "\"gpu_ms_weights\"");
+    if (gp) {
+        gp = strchr(gp, '[');
+        if (gp) {
+            double a, b, c, d;
+            if (sscanf(gp + 1, " %lf , %lf , %lf , %lf", &a, &b, &c, &d) == 4) {
+                gpu_w[0] = a; gpu_w[1] = b; gpu_w[2] = c; gpu_w[3] = d;
+                loaded_v2 = 1;
+            } else if (sscanf(gp + 1, " %lf , %lf , %lf", &a, &b, &c) == 3) {
+                gpu_w[0] = a; gpu_w[1] = b; gpu_w[2] = c; gpu_w[3] = 0.0;
+                loaded_v2 = 0;
+            }
+        }
+    }
+    const char *wp = strstr(buf, "\"watts_weights\"");
+    if (wp) {
+        wp = strchr(wp, '[');
+        if (wp) {
+            double a, b, c, d;
+            if (sscanf(wp + 1, " %lf , %lf , %lf , %lf", &a, &b, &c, &d) == 4) {
+                watts_w[0] = a; watts_w[1] = b; watts_w[2] = c; watts_w[3] = d;
+            } else if (sscanf(wp + 1, " %lf , %lf , %lf", &a, &b, &c) == 3) {
+                watts_w[0] = a; watts_w[1] = b; watts_w[2] = c; watts_w[3] = 0.0;
+            }
+        }
+    }
+    if (out_ver) *out_ver = loaded_v2 ? 2 : 1;
+    return 1;
+}
+
+static void dw8_print_host_metrics(void) {
+    if (__atomic_exchange_n(&g_metrics_printed, 1, __ATOMIC_ACQ_REL) != 0) return;
+
+    uint32_t frames = 0;
+    double avg_ms = 0.0;
+    double p99_ms = 0.0;
+    double last_frame_ms = 0.0;
+    double sched_fps = 0.0;
+    double sched_p99_ms = 0.0;
+    uint32_t depth_fmt = 0u;
+    uint32_t swap_imgs = 0u;
+    uint64_t vk_vuid = 0u;
+    uint64_t vk_sim_viol = 0u;
+
+#if defined(DW8_ENABLE_VK_ADRENO) && !defined(DW8_ENABLE_DXVK_NATIVE)
+    dw8_vk_telemetry_t vt;
+    memset(&vt, 0, sizeof(vt));
+    if (dw8_vk_get_frame_telemetry(&vt)) {
+        frames = (uint32_t)vt.frames_presented;
+        last_frame_ms = vt.last_frame_ms;
+        depth_fmt = vt.depth_vk_format;
+        swap_imgs = vt.swapchain_image_count;
+        vk_vuid = vt.vuid_errors;
+        vk_sim_viol = vt.sim_violations;
+    }
+#endif
+#ifdef DW8_HAVE_Y700_SCHED
+    uint64_t sched_frames = 0;
+    dw8_sched_get_frame_metrics(&sched_fps, &sched_p99_ms, &sched_frames);
+    if (frames == 0 && sched_frames > 0) {
+        frames = (uint32_t)sched_frames;
+    }
+#endif
+
+    double elapsed_ms = 0.0;
+    if (g_host_start_ns > 0) {
+        uint64_t now_ns = dw8_host_now_ns();
+        if (now_ns > g_host_start_ns) {
+            elapsed_ms = (double)(now_ns - g_host_start_ns) / 1e6;
+        }
+    }
+    if (frames > 0 && elapsed_ms > 0.0) {
+        avg_ms = elapsed_ms / (double)frames;
+    } else if (sched_fps > 0.0) {
+        avg_ms = 1000.0 / sched_fps;
+    } else if (last_frame_ms > 0.0) {
+        avg_ms = last_frame_ms;
+    }
+
+    if (sched_p99_ms > 0.0) {
+        p99_ms = sched_p99_ms;
+    } else if (last_frame_ms > 0.0) {
+        p99_ms = last_frame_ms;
+    } else {
+        p99_ms = avg_ms;
+    }
+
+    double rss_mb = dw8_get_peak_rss_mb();
+    if (dw8_y700_sim_is_enabled()) {
+        (void)dw8_y700_sim_check_rss_budget(rss_mb);
+    }
+    uint32_t total_sim_viol = dw8_y700_sim_get_violation_count();
+    if (vk_sim_viol > (uint64_t)total_sim_viol) total_sim_viol = (uint32_t)vk_sim_viol;
+
+    /* Real-Y700 (TB323FU / Adreno 840) calibrated GPU ms & Board Watts estimate */
+    double gpu_w[4], watts_w[4];
+    int model_ver = 2;
+    (void)dw8_load_calibrated_perf_weights(gpu_w, watts_w, &model_ver);
+    uint32_t peak_draws = dw8_d3d9_get_peak_frame_draws();
+    uint32_t last_draws = dw8_d3d9_get_last_frame_draws();
+    uint32_t eff_draws  = (peak_draws > last_draws) ? peak_draws : last_draws;
+    uint32_t active_ib  = dw8_d3d9_get_active_ib_count();
+    double fdraws_k = (double)eff_draws / 1000.0;
+    double ib_k     = (double)active_ib / 1000.0;
+    double mpix_3d  = (3040.0 * 1904.0) / 1000000.0; /* 5.78816 MPix native Y700 */
+    double cal_gpu_ms = 0.0, cal_watts = 0.0;
+    if (model_ver == 2) {
+        cal_gpu_ms = gpu_w[0] + gpu_w[1] * mpix_3d + gpu_w[2] * fdraws_k + gpu_w[3] * ib_k;
+        cal_watts  = watts_w[0] + watts_w[1] * mpix_3d + watts_w[2] * fdraws_k + watts_w[3] * cal_gpu_ms;
+    } else {
+        cal_gpu_ms = gpu_w[0] + gpu_w[1] * fdraws_k + gpu_w[2] * ib_k;
+        cal_watts  = watts_w[0] + watts_w[1] * fdraws_k + watts_w[2] * ib_k;
+    }
+    if (cal_gpu_ms < 0.0) cal_gpu_ms = 0.0;
+    if (cal_watts  < 0.0) cal_watts  = 0.0;
+
+    fprintf(stderr,
+            "[y700_host_metrics] frames=%u rss_mb=%.1f avg_ms=%.3f p99_ms=%.3f "
+            "sim_viol=%u vuid=%llu depth_fmt=%u swap_imgs=%u ftz=%d cal_gpu_ms=%.2f cal_watts=%.2f\n",
+            frames, rss_mb, avg_ms, p99_ms,
+            total_sim_viol, (unsigned long long)vk_vuid,
+            depth_fmt, swap_imgs, dw8_y700_sim_is_ftz_enabled(),
+            cal_gpu_ms, cal_watts);
+    fflush(stderr);
+}
 
 /* Optional 1 kHz SIGPROF PC sampler when DW8_PROFILE_OUT=<path> is set (zero overhead when unset) */
 #if defined(__x86_64__)
@@ -152,7 +357,10 @@ static void dw8_install_crash_handler(void) {
 }
 
 int main(int argc, char **argv) {
+    g_host_start_ns = dw8_host_now_ns();
+
     const char *game_dir = NULL;
+    const char *writable_dir = NULL;
     int trace = 0;
     uint32_t max_frames = 0;
     struct { uint32_t frame; const char *path; } dumps[32];
@@ -163,16 +371,45 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
             trace = 1;
+        } else if (strcmp(argv[i], "--writable-dir") == 0 && i + 1 < argc) {
+            writable_dir = argv[++i];
+        } else if (strncmp(argv[i], "--writable-dir=", 15) == 0) {
+            writable_dir = argv[i] + 15;
         } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
             max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strncmp(argv[i], "--max-frames=", 13) == 0) {
             max_frames = (uint32_t)strtoul(argv[i] + 13, NULL, 10);
-        } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 2 < argc) {
-            uint32_t df = (uint32_t)strtoul(argv[++i], NULL, 10);
-            const char *dp = argv[++i];
-            if (df > 0 && dp && num_dumps < 32) {
-                dumps[num_dumps].frame = df;
-                dumps[num_dumps].path  = dp;
+        } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
+            /* Support both `--dump-frame N out.ppm` and `--dump-frame out.ppm` */
+            const char *a1 = argv[++i];
+            char *endp = NULL;
+            unsigned long parsed_n = strtoul(a1, &endp, 10);
+            if (endp && *endp == '\0' && a1[0] != '\0' && i + 1 < argc) {
+                uint32_t df = (uint32_t)parsed_n;
+                const char *dp = argv[++i];
+                if (df > 0 && dp && num_dumps < 32) {
+                    dumps[num_dumps].frame = df;
+                    dumps[num_dumps].path  = dp;
+                    num_dumps++;
+                }
+            } else if (num_dumps < 32) {
+                dumps[num_dumps].frame = 0u; /* resolved after max_frames is known */
+                dumps[num_dumps].path  = a1;
+                num_dumps++;
+            }
+        } else if (strncmp(argv[i], "--dump-frame=", 13) == 0) {
+            const char *spec = argv[i] + 13;
+            const char *colon = strchr(spec, ':');
+            if (colon && colon > spec) {
+                uint32_t df = (uint32_t)strtoul(spec, NULL, 10);
+                if (df > 0 && colon[1] != '\0' && num_dumps < 32) {
+                    dumps[num_dumps].frame = df;
+                    dumps[num_dumps].path  = colon + 1;
+                    num_dumps++;
+                }
+            } else if (spec[0] != '\0' && num_dumps < 32) {
+                dumps[num_dumps].frame = 0u;
+                dumps[num_dumps].path  = spec;
                 num_dumps++;
             }
         } else if (strcmp(argv[i], "--input-script") == 0 && i + 1 < argc) {
@@ -185,17 +422,92 @@ int main(int argc, char **argv) {
     }
 
     if (!game_dir) {
-        fprintf(stderr, "Usage: %s [--trace] [--max-frames N] [--dump-frame N out.ppm ...] [--input-script \"frame:key:dur,...\"] <path-to-DW8-dir>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--trace] [--writable-dir DIR] [--max-frames N] [--dump-frame [N] out.ppm ...] [--input-script \"frame:key:dur,...\"] <path-to-DW8-dir>\n", argv[0]);
         return 1;
+    }
+
+    const uint32_t default_dump_frame = max_frames ? max_frames : 30u;
+    static char dump_abs_paths[32][4096];
+    static char env_dump_abs[4096];
+    static char writable_abs[4096];
+    char startup_cwd[2048];
+    if (!getcwd(startup_cwd, sizeof(startup_cwd))) startup_cwd[0] = '\0';
+
+    /* Multi-instance writable isolation: keep game_dir read-only for Launch.exe/RES/RES_EMP/.dpk */
+    if (!writable_dir || !writable_dir[0]) {
+        const char *env_wdir = getenv("DW8_WRITABLE_DIR");
+        if (env_wdir && env_wdir[0]) writable_dir = env_wdir;
+    }
+    if (writable_dir && writable_dir[0]) {
+        if (writable_dir[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(writable_abs, sizeof(writable_abs), "%s/%s", startup_cwd, writable_dir);
+            writable_dir = writable_abs;
+        }
+        char save_dir[4096];
+        char ini_path[4096];
+        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", writable_dir);
+        snprintf(ini_path, sizeof(ini_path), "%s/dw8_config.ini", writable_dir);
+        dw8_mkdir_p(writable_dir);
+        dw8_mkdir_p(save_dir);
+        setenv("DW8_WRITABLE_DIR", writable_dir, 1);
+        setenv("DW8_DOCS_DIR", save_dir, 0);
+        setenv("DW8_CONFIG_INI", ini_path, 0);
+        fprintf(stderr, "[host] Isolated writable dir: %s (DW8_DOCS_DIR=%s DW8_CONFIG_INI=%s)\n",
+                writable_dir, getenv("DW8_DOCS_DIR"), getenv("DW8_CONFIG_INI"));
+    }
+
+    for (int i = 0; i < num_dumps; ++i) {
+        if (dumps[i].frame == 0u) dumps[i].frame = default_dump_frame;
+        if (dumps[i].path && dumps[i].path[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(dump_abs_paths[i], sizeof(dump_abs_paths[i]), "%s/%s",
+                     startup_cwd, dumps[i].path);
+            dumps[i].path = dump_abs_paths[i];
+        }
+    }
+    const char *env_dump_frame = getenv("Y700_SIM_DUMP_FRAME");
+    if (!env_dump_frame || !env_dump_frame[0]) {
+        env_dump_frame = getenv("DW8_Y700_SIM_DUMP_FRAME");
+    }
+    if (env_dump_frame && env_dump_frame[0] && env_dump_frame[0] != '/' && startup_cwd[0] != '\0') {
+        snprintf(env_dump_abs, sizeof(env_dump_abs), "%s/%s", startup_cwd, env_dump_frame);
+        setenv("DW8_Y700_SIM_DUMP_FRAME", env_dump_abs, 1);
+        env_dump_frame = getenv("DW8_Y700_SIM_DUMP_FRAME");
+    }
+    if (env_dump_frame && env_dump_frame[0] && num_dumps == 0) {
+        dumps[num_dumps].frame = default_dump_frame;
+        dumps[num_dumps].path  = env_dump_frame;
+        num_dumps++;
+    } else if (num_dumps > 0 && (!env_dump_frame || !env_dump_frame[0])) {
+        /* Propagate CLI --dump-frame path to vk_adreno when DW8_Y700_SIM_DUMP_FRAME is unset */
+        setenv("DW8_Y700_SIM_DUMP_FRAME", dumps[num_dumps - 1].path, 1);
     }
 
     dw8_install_crash_handler();
     dw8_install_profiler_if_enabled();
+    /* Registered before vk_adreno's atexit(dw8_vk_shutdown) so metrics print cleanly even on exit(0) */
+    atexit(dw8_print_host_metrics);
+
+    const char *sim_on = getenv("Y700_SIM");
+    if (!sim_on || !sim_on[0]) sim_on = getenv("DW8_Y700_SIM");
+    if (sim_on && strcmp(sim_on, "0") != 0) {
+        const char *allow_p = getenv("Y700_SIM_ALLOWLIST");
+        if (!allow_p || !allow_p[0]) allow_p = getenv("DW8_Y700_SIM_ALLOWLIST");
+        dw8_y700_sim_init(allow_p);
+        dw8_y700_sim_apply_thread_fp_env();
+    }
 
     if (dw8_mem_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize 4 GiB guest memory window\n");
         return 1;
     }
+    dw8_x28_ensure_base();
+
+#ifdef DW8_HAVE_Y700_SCHED
+    dw8_sched_init();
+#endif
+#ifdef DW8_HAVE_Y700_TELEMETRY
+    dw8_telemetry_init();
+#endif
 
     dw8_win32_set_game_dir(game_dir);
     dw8_d3d9_set_max_frames(max_frames);
@@ -273,7 +585,14 @@ int main(int argc, char **argv) {
 #ifdef DW8_ENABLE_SDL2
     dw8_sdl_shutdown();
 #endif
+#ifdef DW8_HAVE_Y700_TELEMETRY
+    dw8_telemetry_shutdown();
+#endif
+#ifdef DW8_HAVE_Y700_SCHED
+    dw8_sched_shutdown();
+#endif
     dw8_vcomp_shutdown();
+    dw8_print_host_metrics();
     dw8_win32_shutdown();
     dw8_dispatch_shutdown();
     dw8_mem_shutdown();

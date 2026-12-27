@@ -10,14 +10,35 @@
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
+#include "../runtime/hooks/dw8_hooks.h"
+#include "../runtime/sim/y700_sim.h"
+#include "../runtime/d3d9_bridge/ui_glyphs.h"
 #include "../runtime/win32/win32_common.h"
+#include "../runtime/win32/archive_vfs.h"
+#ifdef DW8_ENABLE_KTGL_HOOK
+#include "../runtime/ktgl_hook/ktgl_hook.h"
+#endif
+#ifdef DW8_HAVE_Y700_SCHED
+#include "../runtime/sched/dw8_sched.h"
+#endif
+#ifdef DW8_HAVE_Y700_TELEMETRY
+#include "../runtime/sched/dw8_telemetry.h"
+#endif
+/* seh_unwinder.h lives in runtime/win32 (weak so standalone M0 qemu harness links without M1 seh_unwinder.c) */
+#include "../runtime/win32/seh_unwinder.h"
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern int      dw8_seh_is_safeseh_enabled(void);
+__attribute__((weak)) extern uint32_t dw8_seh_get_safeseh_count(void);
+#endif
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 extern void dw8_d3d9_get_state_filter_stats(uint64_t *out_calls, uint64_t *out_hits);
 
@@ -943,6 +964,343 @@ int main(int argc, char **argv) {
         (void)unlink(tmp_file);
         (void)rmdir(tmp_sub);
         (void)rmdir(tmp_gdir);
+    }
+
+    /* 18. Test Split .zip.001/.zip.002 Archive VFS Direct Mount + Deflate Extract + Real RAR5 Mount */
+    {
+        /* Minimal ZIP writer helper in memory */
+        typedef struct {
+            const char *name;
+            const uint8_t *raw;
+            size_t raw_len;
+            uint16_t method;
+        } syn_zfile_t;
+
+        uint8_t payload_split[512];
+        for (size_t i = 0; i < sizeof(payload_split); ++i) payload_split[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+        const char *deflate_str = "Dynasty Warriors 8 XLCE Deflate CRC32 Test Payload!";
+        syn_zfile_t zfiles[2] = {
+            { "DW8/LINKDATA_SPLIT.BIN", payload_split, sizeof(payload_split), 0u },
+            { "DW8/RES/deflate.txt", (const uint8_t *)deflate_str, strlen(deflate_str), 8u }
+        };
+
+        /* Build both a Store+Deflate ZIP (for extraction) and a pure-Store ZIP (for direct mount) */
+        for (int mode = 0; mode < 2; ++mode) {
+            int num_f = (mode == 0) ? 2 : 1;
+            uint8_t arc_buf[4096];
+            uint8_t cd_buf[2048];
+            size_t arc_pos = 0u, cd_pos = 0u;
+
+            for (int fi = 0; fi < num_f; ++fi) {
+                const syn_zfile_t *zf = &zfiles[fi];
+                uint8_t comp_tmp[1024];
+                const uint8_t *pdata = zf->raw;
+                size_t psize = zf->raw_len;
+                uint32_t fcrc = (uint32_t)crc32(0L, zf->raw, (uInt)zf->raw_len);
+
+                if (zf->method == 8u) {
+                    z_stream zs;
+                    memset(&zs, 0, sizeof(zs));
+                    deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+                    zs.next_in = (Bytef *)zf->raw;
+                    zs.avail_in = (uInt)zf->raw_len;
+                    zs.next_out = comp_tmp;
+                    zs.avail_out = sizeof(comp_tmp);
+                    deflate(&zs, Z_FINISH);
+                    psize = sizeof(comp_tmp) - zs.avail_out;
+                    deflateEnd(&zs);
+                    pdata = comp_tmp;
+                }
+
+                uint32_t lhf_off = (uint32_t)arc_pos;
+                size_t nlen = strlen(zf->name);
+                /* LFH */
+                uint8_t *lh = arc_buf + arc_pos;
+                memset(lh, 0, 30);
+                lh[0]=0x50; lh[1]=0x4B; lh[2]=0x03; lh[3]=0x04;
+                lh[4]=20; lh[8]=(uint8_t)zf->method;
+                memcpy(lh + 14, &fcrc, 4);
+                uint32_t csz32 = (uint32_t)psize, usz32 = (uint32_t)zf->raw_len;
+                memcpy(lh + 18, &csz32, 4);
+                memcpy(lh + 22, &usz32, 4);
+                uint16_t nlen16 = (uint16_t)nlen;
+                memcpy(lh + 26, &nlen16, 2);
+                arc_pos += 30u;
+                memcpy(arc_buf + arc_pos, zf->name, nlen);
+                arc_pos += nlen;
+                memcpy(arc_buf + arc_pos, pdata, psize);
+                arc_pos += psize;
+
+                /* CD */
+                uint8_t *cd = cd_buf + cd_pos;
+                memset(cd, 0, 46);
+                cd[0]=0x50; cd[1]=0x4B; cd[2]=0x01; cd[3]=0x02;
+                cd[4]=20; cd[6]=20; cd[10]=(uint8_t)zf->method;
+                memcpy(cd + 16, &fcrc, 4);
+                memcpy(cd + 20, &csz32, 4);
+                memcpy(cd + 24, &usz32, 4);
+                memcpy(cd + 28, &nlen16, 2);
+                memcpy(cd + 42, &lhf_off, 4);
+                cd_pos += 46u;
+                memcpy(cd_buf + cd_pos, zf->name, nlen);
+                cd_pos += nlen;
+            }
+            uint32_t cd_off = (uint32_t)arc_pos;
+            memcpy(arc_buf + arc_pos, cd_buf, cd_pos);
+            arc_pos += cd_pos;
+
+            /* EOCD */
+            uint8_t *eo = arc_buf + arc_pos;
+            memset(eo, 0, 22);
+            eo[0]=0x50; eo[1]=0x4B; eo[2]=0x05; eo[3]=0x06;
+            uint16_t cnt16 = (uint16_t)num_f;
+            uint32_t cdsz32 = (uint32_t)cd_pos;
+            memcpy(eo + 8,  &cnt16, 2);
+            memcpy(eo + 10, &cnt16, 2);
+            memcpy(eo + 12, &cdsz32, 4);
+            memcpy(eo + 16, &cd_off, 4);
+            arc_pos += 22u;
+
+            /* Split cleanly right inside payload_split (offset 200) -> .zip.001 + .zip.002 */
+            size_t split_at = 200u;
+            char zdir[256], zp1[300], zp2[300], zout[300];
+            snprintf(zdir, sizeof(zdir), "/tmp/dw8_ztest_%d_%d", (int)getpid(), mode);
+            snprintf(zp1,  sizeof(zp1),  "%s/pack.zip.001", zdir);
+            snprintf(zp2,  sizeof(zp2),  "%s/pack.zip.002", zdir);
+            snprintf(zout, sizeof(zout), "%s/extracted", zdir);
+            mkdir(zdir, 0755);
+            FILE *f1 = fopen(zp1, "wb"); fwrite(arc_buf, 1, split_at, f1); fclose(f1);
+            FILE *f2 = fopen(zp2, "wb"); fwrite(arc_buf + split_at, 1, arc_pos - split_at, f2); fclose(f2);
+
+            dw8_archive_summary_t sum;
+            int irc = dw8_archive_inspect(zp2, &sum);
+            if (mode == 0) {
+                CHECK(irc == 0 && sum.ok && sum.volume_count == 2 && !sum.direct_play_supported &&
+                      sum.game_file_count == 2u,
+                      "Split .zip.001/.zip.002 Store+Deflate archive inspected accurately from part .002");
+                char eerr[256] = "";
+                CHECK(dw8_archive_extract_start(zp2, zout, eerr, sizeof(eerr)) == 0,
+                      "Started background Deflate+Store split ZIP extraction");
+                int st = 0;
+                for (int w = 0; w < 200; ++w) {
+                    dw8_archive_extract_get_progress(&st, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0);
+                    if (st != DW8_EXTRACT_RUNNING) break;
+                    struct timespec req = { 0, 10000000L };
+                    nanosleep(&req, NULL);
+                }
+                char ex_split[340], ex_def[340];
+                snprintf(ex_split, sizeof(ex_split), "%s/LINKDATA_SPLIT.BIN", zout);
+                snprintf(ex_def,   sizeof(ex_def),   "%s/RES/deflate.txt", zout);
+                FILE *df = fopen(ex_def, "rb");
+                char rdbuf[128] = "";
+                if (df) { fread(rdbuf, 1, sizeof(rdbuf) - 1, df); fclose(df); }
+                CHECK(st == DW8_EXTRACT_DONE && strcmp(rdbuf, deflate_str) == 0,
+                      "Background extractor auto-stripped DW8/ prefix and extracted Store+Deflate ZIP");
+                unlink(ex_split);
+                unlink(ex_def);
+                char zout_res[320];
+                snprintf(zout_res, sizeof(zout_res), "%s/RES", zout);
+                rmdir(zout_res);
+                rmdir(zout);
+            } else {
+                CHECK(irc == 0 && sum.ok && sum.volume_count == 2 && sum.direct_play_supported,
+                      "Split Store .zip.001/.zip.002 reported direct_play_supported=1");
+                dw8_win32_set_game_dir(zp2);
+                CHECK(dw8_archive_is_mounted() == 1,
+                      "dw8_win32_set_game_dir(.zip.002) normalized to .zip.001 and mounted VFS");
+                uint32_t fn_cf = dw8_lookup_proc_address("KERNEL32.dll", "CreateFileA");
+                uint32_t fn_rf = dw8_lookup_proc_address("KERNEL32.dll", "ReadFile");
+                uint32_t fn_sp = dw8_lookup_proc_address("KERNEL32.dll", "SetFilePointerEx");
+                uint32_t fn_ch = dw8_lookup_proc_address("KERNEL32.dll", "CloseHandle");
+                uint32_t p_str = dw8_guest_strdup("C:\\DW8\\LINKDATA_SPLIT.BIN");
+                push32(&cpu, 0u); push32(&cpu, 0x80u); push32(&cpu, 3u); push32(&cpu, 0u);
+                push32(&cpu, 1u); push32(&cpu, 0x80000000u); push32(&cpu, p_str);
+                push32(&cpu, 0x00401400u);
+                dispatch(&cpu, fn_cf);
+                uint32_t h_sp = cpu.eax;
+                uint32_t rd_va = dw8_heap_alloc(256u, 1);
+                uint32_t got_va = dw8_heap_alloc(4u, 1);
+                push32(&cpu, 0u); push32(&cpu, 0u); push32(&cpu, 0u); push32(&cpu, 100u); push32(&cpu, h_sp);
+                push32(&cpu, 0x00401404u);
+                dispatch(&cpu, fn_sp);
+                push32(&cpu, 0u); push32(&cpu, got_va); push32(&cpu, 256u); push32(&cpu, rd_va); push32(&cpu, h_sp);
+                push32(&cpu, 0x00401408u);
+                dispatch(&cpu, fn_rf);
+                int seam_match = (rd32(got_va) == 256u &&
+                                  memcmp(DW8_PTR(rd_va), payload_split + 100u, 256u) == 0);
+                push32(&cpu, h_sp); push32(&cpu, 0x0040140Cu); dispatch(&cpu, fn_ch);
+                CHECK(h_sp != 0xFFFFFFFFu && seam_match && cpu.esp == esp0,
+                      "Win32 CreateFileA/SetFilePointerEx/ReadFile read across .zip.001/.zip.002 boundary");
+                dw8_archive_unmount();
+            }
+            unlink(zp1);
+            unlink(zp2);
+            rmdir(zdir);
+        }
+
+        /* Optional live check against generated 20.16 GiB 6-volume RAR5 pack if present */
+        const char *real_part3 = "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_DataPack_v1.0.0/DW8_RP6_FullPack_v1.0.0.part3.rar";
+        const char *real_ref_b1 = "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8/LINKDATA1.BIN";
+        if (access(real_part3, F_OK) == 0 && access(real_ref_b1, F_OK) == 0) {
+            dw8_archive_summary_t rsum;
+            CHECK(dw8_archive_inspect(real_part3, &rsum) == 0 && rsum.ok &&
+                  rsum.format == DW8_ARC_FMT_RAR5 && rsum.volume_count == 6 &&
+                  rsum.direct_play_supported == 1 && rsum.has_core_files == 1 &&
+                  rsum.dpk_parts == 4 && rsum.dpk_entries == 12137ull,
+                  "Real 6-volume RAR5 pack inspected (6 vols, Store, 4 DPK / 12137 DLC entries)");
+
+            dw8_win32_set_game_dir(real_part3);
+            CHECK(dw8_archive_is_mounted() == 1,
+                  "Mounted 20.16 GiB 6-volume RAR5 pack directly from .part3.rar");
+
+            dw8_pe_info_t rpe;
+            memset(&rpe, 0, sizeof(rpe));
+            CHECK(dw8_pe_load("/nonexistent_dir/Launch.exe", &rpe) == 0 &&
+                  rpe.resolved_imports == 201u && rpe.total_imports == 201u,
+                  "Loaded Launch.exe PE32 directly from RAR5 part4.rar (201/201 imports)");
+
+            int dpk_parts = 0, dpk_entries = 0;
+            dw8_vfs_get_dpk_stats(&dpk_parts, &dpk_entries);
+            CHECK(dpk_parts == 4 && dpk_entries == 12137 &&
+                  dw8_vfs_file_exists("RES/D00000E.bin") == 1,
+                  "Mounted 4 nested DW8_DLC_00..03.dpk packs inside RAR5 (12,137 DLC entries)");
+
+            /* Verify Win32 ReadFile across part4.rar -> part5.rar split boundary of LINKDATA1.BIN (1215796575) */
+            uint32_t fn_cf = dw8_lookup_proc_address("KERNEL32.dll", "CreateFileA");
+            uint32_t fn_sp = dw8_lookup_proc_address("KERNEL32.dll", "SetFilePointerEx");
+            uint32_t fn_rf = dw8_lookup_proc_address("KERNEL32.dll", "ReadFile");
+            uint32_t fn_sz = dw8_lookup_proc_address("KERNEL32.dll", "GetFileSizeEx");
+            uint32_t fn_ch = dw8_lookup_proc_address("KERNEL32.dll", "CloseHandle");
+
+            uint32_t b1_str = dw8_guest_strdup("C:\\DW8\\LINKDATA1.BIN");
+            push32(&cpu, 0u); push32(&cpu, 0x80u); push32(&cpu, 3u); push32(&cpu, 0u);
+            push32(&cpu, 1u); push32(&cpu, 0x80000000u); push32(&cpu, b1_str);
+            push32(&cpu, 0x00401420u);
+            dispatch(&cpu, fn_cf);
+            uint32_t h_b1 = cpu.eax;
+            uint32_t seam_off = 1215796575u - 64u;
+            uint32_t dst_va = dw8_heap_alloc(128u, 1);
+            uint32_t got_va = dw8_heap_alloc(4u, 1);
+            push32(&cpu, 0u); push32(&cpu, 0u); push32(&cpu, 0u); push32(&cpu, seam_off); push32(&cpu, h_b1);
+            push32(&cpu, 0x00401424u);
+            dispatch(&cpu, fn_sp);
+            push32(&cpu, 0u); push32(&cpu, got_va); push32(&cpu, 128u); push32(&cpu, dst_va); push32(&cpu, h_b1);
+            push32(&cpu, 0x00401428u);
+            dispatch(&cpu, fn_rf);
+            push32(&cpu, h_b1); push32(&cpu, 0x0040142Cu); dispatch(&cpu, fn_ch);
+
+            uint8_t ref_seam[128];
+            FILE *rfp = fopen(real_ref_b1, "rb");
+            if (rfp) {
+                fseeko(rfp, (off_t)seam_off, SEEK_SET);
+                fread(ref_seam, 1, 128, rfp);
+                fclose(rfp);
+            }
+            CHECK(h_b1 != 0xFFFFFFFFu && rd32(got_va) == 128u &&
+                  memcmp(DW8_PTR(dst_va), ref_seam, 128u) == 0 && cpu.esp == esp0,
+                  "LINKDATA1.BIN ReadFile crossed RAR5 part4->part5 volume split seam byte-for-byte");
+
+            /* Verify SD movie fallback RES\H00000.bin -> RES/M00000.bin (688,072 bytes) inside RAR5 part6 */
+            uint32_t mv_str = dw8_guest_strdup("RES\\H00000.bin");
+            push32(&cpu, 0u); push32(&cpu, 0x80u); push32(&cpu, 3u); push32(&cpu, 0u);
+            push32(&cpu, 1u); push32(&cpu, 0x80000000u); push32(&cpu, mv_str);
+            push32(&cpu, 0x00401430u);
+            dispatch(&cpu, fn_cf);
+            uint32_t h_mv = cpu.eax;
+            uint32_t mvsz_va = dw8_heap_alloc(8u, 1);
+            push32(&cpu, mvsz_va); push32(&cpu, h_mv);
+            push32(&cpu, 0x00401434u);
+            dispatch(&cpu, fn_sz);
+            push32(&cpu, h_mv); push32(&cpu, 0x00401438u); dispatch(&cpu, fn_ch);
+            CHECK(h_mv != 0xFFFFFFFFu && rd64(mvsz_va) == 688072ull && cpu.esp == esp0,
+                  "RES\\H00000.bin resolved to SD fallback RES/M00000.bin (688,072 B) in RAR5 part6");
+
+            dw8_archive_unmount();
+        }
+    }
+
+    /* 19. Integrated M0-M4 Y700 Subsystem Smoke Checks */
+    {
+        /* M1: SafeSEH table populated from Launch.exe LoadConfig (128 entries) */
+        if (dw8_seh_is_safeseh_enabled && dw8_seh_get_safeseh_count) {
+            CHECK(dw8_seh_is_safeseh_enabled() && dw8_seh_get_safeseh_count() == 128u,
+                  "M1 SafeSEH table loaded from Launch.exe LoadConfig (128 handlers)");
+        }
+
+        /* M2: 640 MiB streaming isolation pool + level-transition reclamation + <2GiB guard */
+        uint32_t sp_va = dw8_stream_pool_alloc(1024u * 1024u, 1);
+        CHECK(sp_va >= DW8_STREAM_POOL_BASE && sp_va < DW8_STREAM_POOL_END &&
+              dw8_stream_pool_size(sp_va) == 1024u * 1024u,
+              "M2 640 MiB streaming isolation pool alloc/size");
+        CHECK(dw8_stream_pool_free(sp_va) == 1, "M2 streaming pool free");
+        dw8_mem_on_level_transition();
+        CHECK(dw8_mem_check_guest_range(0x80000000ULL, 4096ULL) != 0 &&
+              dw8_mem_check_guest_range(0x7FFF0000ULL, 4096ULL) == 0,
+              "M2 <0x80000000 guest address boundary enforced");
+
+        /* M4: Pack-7 UI glyph polarity switching */
+        int saved_glyph = dw8_ui_get_glyph_layout();
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_XBOX);
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_XBOX,
+              "M4 Pack-7 UI glyph layout polarity switching (Touch/Xbox)");
+        dw8_ui_set_glyph_layout(saved_glyph);
+
+#ifdef DW8_ENABLE_KTGL_HOOK
+        /* M3: ktgl_hook 5-pass classification, 16:10 Hor+ projection, dirty UBO coalescing */
+        CHECK(dw8_ktgl_hook_init() >= 0, "M3 ktgl_hook initialized");
+        dw8_ktgl_begin_frame(3040u, 1904u);
+        dw8_ktgl_enter_pass(DW8_KTGL_PASS_SHADOW_LSP);
+        dw8_ktgl_enter_pass(DW8_KTGL_PASS_GBUFFER_MODEL);
+        {
+            float proj_in[16] = {0}, proj_out[16] = {0};
+            proj_in[0] = 1.0f; proj_in[5] = 1.7777778f; proj_in[10] = 1.0f; proj_in[11] = 1.0f; proj_in[14] = -0.1f;
+            int fixed = dw8_ktgl_on_set_transform(3u /* D3DTS_PROJECTION */, proj_in, proj_out);
+            CHECK(fixed == 0 && proj_out[0] == proj_in[0],
+                  "M3 ktgl_hook keeps 16:10 Hor+ disabled by default for deferred lighting alignment");
+        }
+        dw8_ktgl_enter_pass(DW8_KTGL_PASS_EFFECT);
+        dw8_ktgl_enter_pass(DW8_KTGL_PASS_POST_EFFECT);
+        dw8_ktgl_enter_pass(DW8_KTGL_PASS_UI_2D);
+        CHECK(dw8_ktgl_is_3d_scene_ended() && dw8_ktgl_is_ui_pass(),
+              "M3 ktgl_hook split 3D scene and 2D UI pass cleanly");
+        {
+            float c4[8] = {1,2,3,4, 5,6,7,8};
+            uint32_t vs_min = 0, vs_cnt = 0, ps_min = 0, ps_cnt = 0;
+            dw8_ktgl_const_set_vs_f(4u, c4, 2u);
+            int dmask = dw8_ktgl_coalesce_dirty_constants(&vs_min, &vs_cnt, &ps_min, &ps_cnt);
+            CHECK((dmask & 1) != 0 && vs_min == 4u && vs_cnt == 2u,
+                  "M3 ktgl_hook coalesced dirty VS constant interval");
+        }
+        dw8_ktgl_end_frame();
+        dw8_ktgl_hook_shutdown();
+#endif
+
+#ifdef DW8_HAVE_Y700_SCHED
+        /* M4: Oryon 2+6 scheduler, 120Hz 2:1 ADPF target, rumble ring */
+        CHECK(dw8_sched_init() == 0, "M4 Oryon 2+6 scheduler initialized");
+        {
+            dw8_cpu_topo_t topo;
+            dw8_sched_get_topology(&topo);
+            CHECK(topo.probed && dw8_sched_target_ns_for_fps(60) == DW8_ADPF_TARGET_60HZ_NS,
+                  "M4 Oryon 2+6 topology & 60 FPS ADPF target (13.33 ms) verified");
+            CHECK(dw8_rumble_push(12000u, 8000u, 50u) == 0, "M4 lock-free rumble push");
+            dw8_rumble_event_t rev;
+            CHECK(dw8_rumble_pop(&rev) == 1 && rev.left_motor == 12000u && rev.right_motor == 8000u,
+                  "M4 lock-free rumble pop");
+        }
+        dw8_sched_shutdown();
+#endif
+
+#ifdef DW8_HAVE_Y700_TELEMETRY
+        /* M4: Y700 thermal & power telemetry */
+        CHECK(dw8_telemetry_init() == 0, "M4 Y700 telemetry initialized");
+        {
+            dw8_telemetry_snapshot_t snap;
+            dw8_telemetry_poll_once(&snap);
+            CHECK(snap.sample_count >= 1ull, "M4 Y700 telemetry snapshot sampled");
+        }
+        dw8_telemetry_shutdown();
+#endif
     }
 
     dw8_dispatch_shutdown();

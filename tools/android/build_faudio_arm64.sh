@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/android/build_faudio_arm64.sh
 #
-# Cross-compiles FAudio (third_party/FAudio) as a static PIC library for
+# Cross-compiles FAudio (third_party/FAudio) as a static PIC library fo
 # Android arm64-v8a (android-29) against our cross-compiled ARM64 SDL2.
 #
 # Output:
@@ -11,7 +11,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-NDK_HOME="${ANDROID_NDK_HOME:-/opt/android-ndk/current}"
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
+    NDK_HOME="${ANDROID_NDK_HOME}"
+elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
+    NDK_HOME="${SDK_HOME}/ndk/28.2.13676358"
+else
+    NDK_HOME="/opt/android-ndk/current"
+fi
+if [[ ! -f "$NDK_HOME/source.properties" ]] || ! grep -q "28.2.13676358" "$NDK_HOME/source.properties"; then
+    echo "[ERR] Expected Android NDK 28.2.13676358 at $NDK_HOME"
+    exit 1
+fi
 TOOLCHAIN_CMAKE="$NDK_HOME/build/cmake/android.toolchain.cmake"
 READELF_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 NM_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
@@ -129,7 +140,7 @@ cmake -G Ninja \
     -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_FLAGS="-O3 -fPIC -march=armv8.2-a+crypto+fp16" \
+    -DCMAKE_C_FLAGS="-O3 -fPIC -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_SDL3=OFF \
     -DBUILD_TESTS=OFF \
@@ -165,6 +176,10 @@ fi
 
 echo "NEON SIMD symbols found ($NEON_COUNT):"
 printf '%s\n' "$NEON_SYMS" | head -n 15
+
+echo ""
+echo "=== Running ARM64 ISA Gate (Zero SVE/MOPS/CSSC) ==="
+DW8_REQUIRE_NDK_28=1 ANDROID_NDK_HOME="$NDK_HOME" bash "$SCRIPT_DIR/check_arm64_isa.sh" "$FAUDIO_A"
 
 echo ""
 echo "[OK] FAudio Android arm64-v8a build succeeded:"

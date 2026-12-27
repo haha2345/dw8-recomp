@@ -25,6 +25,8 @@ typedef struct {
     uint32_t total_imports;
     uint32_t resolved_imports;
     uint32_t unresolved_imports;
+    uint32_t seh_table_va;
+    uint32_t seh_handler_count;
 } dw8_pe_info_t;
 
 /* Loads a PE32 executable into guest memory at its native ImageBase. */

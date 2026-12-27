@@ -4,14 +4,80 @@
  * O(1) lifted function lookup table + IAT import thunk router + COM vtable router.
  */
 #include "dispatch.h"
+#include "dw8_abi.h"
 #include "mem.h"
-#include "../d3d9_bridge/rp6_glyphs.h"
+#include "../d3d9_bridge/ui_glyphs.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+
+uint32_t g_dw8_force_orig = 0u;
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern void dw8_register_seh_shims(void);
+__attribute__((weak)) extern void dw8_crt_neon_memcpy(CPU *c);
+__attribute__((weak)) extern void dw8_crt_neon_memmove(CPU *c);
+__attribute__((weak)) extern void dw8_crt_neon_memset(CPU *c);
+__attribute__((weak)) extern void L_005B1DD0_orig(CPU *c);
+__attribute__((weak)) extern void L_005B3A90_orig(CPU *c);
+__attribute__((weak)) extern void L_005B3910_orig(CPU *c);
+__attribute__((weak)) extern dw8_lifted_fn dw8_resolve_hook(uint32_t va, dw8_lifted_fn fallback_orig);
+__attribute__((weak)) extern int           dw8_hook_is_disabled(const char *name);
+#else
+extern void dw8_register_seh_shims(void);
+#endif
+
+#ifdef __aarch64__
+DW8_NOINLINE uint64_t dw8_x28_enter_host(void) {
+    uint64_t val = 0u;
+    __asm__ volatile("mov %0, x28" : "=r"(val) :: "memory");
+    return val;
+}
+
+DW8_NOINLINE void dw8_x28_exit_host(uint64_t saved_x28) {
+    __asm__ volatile("mov x28, %0" :: "r"(saved_x28) : "memory");
+}
+
+DW8_NOINLINE void dw8_x28_reload_base(void) {
+    uint8_t *base = g_dw8_mem_base;
+    __asm__ volatile("mov x28, %0" :: "r"(base) : "memory");
+}
+
+DW8_NOINLINE void dw8_x28_ensure_base(void) {
+    uint8_t *base = g_dw8_mem_base;
+    if (DW8_LIKELY(base != NULL)) {
+        uint8_t *cur = NULL;
+        __asm__ volatile("mov %0, x28" : "=r"(cur));
+        if (DW8_UNLIKELY(cur != base)) {
+            __asm__ volatile("mov x28, %0" :: "r"(base) : "memory");
+        }
+    }
+}
+
+DW8_NOINLINE void dw8_x28_trampoline(void (*fn)(void *), void *arg) {
+    uint64_t saved = dw8_x28_enter_host();
+    dw8_x28_reload_base();
+    if (fn) fn(arg);
+    dw8_x28_exit_host(saved);
+}
+
+DW8_NOINLINE void dw8_x28_call_guest(dw8_lifted_fn fn, CPU *c) {
+    uint64_t saved = dw8_x28_enter_host();
+    dw8_x28_reload_base();
+    if (fn) fn(c);
+    dw8_x28_exit_host(saved);
+}
+
+DW8_NOINLINE void dw8_x28_dispatch(CPU *c, uint32_t target_va) {
+    uint64_t saved = dw8_x28_enter_host();
+    dw8_x28_reload_base();
+    dispatch(c, target_va);
+    dw8_x28_exit_host(saved);
+}
+#endif
 
 /* ---- Lifted function open-addressing hash table ---- */
 typedef struct {
@@ -60,26 +126,104 @@ void dw8_dispatch_set_trace(int enabled) {
 }
 
 /* ---- Native CRT overrides for MSVC asm memcpy/memmove/memset (which use inline .text jump tables) ---- */
-void dw8_crt_native_memmove(CPU *c) {
+static inline void dw8_crt_scalar_memmove(CPU *c) {
     uint32_t dst = rd32(c->esp + 4u);
     uint32_t src = rd32(c->esp + 8u);
     uint32_t len = rd32(c->esp + 12u);
-    if (len > 0 && dst && src) {
+    if (len > 0u && dst && src) {
         memmove(DW8_PTR(dst), DW8_PTR(src), (size_t)len);
     }
     c->eax = dst;
     c->esp += 4u;
 }
 
-void dw8_crt_native_memset(CPU *c) {
+static inline void dw8_crt_scalar_memset(CPU *c) {
     uint32_t dst = rd32(c->esp + 4u);
     uint32_t val = rd32(c->esp + 8u);
     uint32_t len = rd32(c->esp + 12u);
-    if (len > 0 && dst) {
+    if (len > 0u && dst) {
         memset(DW8_PTR(dst), (int)(val & 0xFFu), (size_t)len);
     }
     c->eax = dst;
     c->esp += 4u;
+}
+
+void dw8_crt_native_memcpy(CPU *c) {
+    if (DW8_UNLIKELY(g_dw8_force_orig)) {
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)L_005B1DD0_orig != 0u) {
+            L_005B1DD0_orig(c);
+            return;
+        }
+#endif
+        dw8_crt_scalar_memmove(c);
+        return;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crt_neon_memcpy != 0u) {
+        dw8_crt_neon_memcpy(c);
+        return;
+    }
+    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memcpy")) {
+        if ((uintptr_t)L_005B1DD0_orig != 0u) {
+            L_005B1DD0_orig(c);
+            return;
+        }
+    }
+#endif
+    dw8_crt_scalar_memmove(c);
+}
+
+void dw8_crt_native_memmove(CPU *c) {
+    if (DW8_UNLIKELY(g_dw8_force_orig)) {
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)L_005B3A90_orig != 0u) {
+            L_005B3A90_orig(c);
+            return;
+        }
+#endif
+        dw8_crt_scalar_memmove(c);
+        return;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crt_neon_memmove != 0u) {
+        dw8_crt_neon_memmove(c);
+        return;
+    }
+    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memmove")) {
+        if ((uintptr_t)L_005B3A90_orig != 0u) {
+            L_005B3A90_orig(c);
+            return;
+        }
+    }
+#endif
+    dw8_crt_scalar_memmove(c);
+}
+
+void dw8_crt_native_memset(CPU *c) {
+    if (DW8_UNLIKELY(g_dw8_force_orig)) {
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)L_005B3910_orig != 0u) {
+            L_005B3910_orig(c);
+            return;
+        }
+#endif
+        dw8_crt_scalar_memset(c);
+        return;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crt_neon_memset != 0u) {
+        dw8_crt_neon_memset(c);
+        return;
+    }
+    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memset")) {
+        if ((uintptr_t)L_005B3910_orig != 0u) {
+            L_005B3910_orig(c);
+            return;
+        }
+    }
+#endif
+    dw8_crt_scalar_memset(c);
 }
 
 static dw8_lifted_fn g_orig_key_config_fmt = NULL;
@@ -94,8 +238,12 @@ static dw8_lifted_fn lookup_lifted_fn(uint32_t va) {
     return NULL;
 }
 
-/* Override for Launch.exe Key Config row label formatter (0x009C1380, __cdecl) */
+    /* Override for Launch.exe Key Config row label formatter (0x009C1380, __cdecl) */
 void dw8_key_config_format_override(CPU *c) {
+    if (DW8_UNLIKELY(g_dw8_force_orig) && g_orig_key_config_fmt) {
+        g_orig_key_config_fmt(c);
+        return;
+    }
     int layout = dw8_rp6_get_glyph_layout();
     uint32_t entry_va = DW8_ARG(c, 0);
     uint32_t out_ptr  = DW8_ARG(c, 1);
@@ -189,6 +337,9 @@ int dw8_dispatch_init(void) {
     if (env && env[0] == '1') {
         g_trace_imports = 1;
     }
+    const char *force_orig = getenv("DW8_FORCE_ORIG");
+    g_dw8_force_orig = (force_orig && force_orig[0] != '\0' && force_orig[0] != '0') ? 1u : 0u;
+    dw8_x28_ensure_base();
 
     if (g_fn_table) {
         free(g_fn_table);
@@ -226,13 +377,27 @@ int dw8_dispatch_init(void) {
     }
 
     /* Replace MSVC 2010 hand-written asm memcpy/memmove/memset (which embed
-       inline .text jump tables) with native C implementations when running Launch.exe */
+       inline .text jump tables) with native/NEON or _orig scalar implementations */
     if (count > 16u) {
-        override_lifted_fn(0x005B1DD0u, dw8_crt_native_memmove); /* memcpy */
-        override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove); /* memmove */
-        override_lifted_fn(0x005B3910u, dw8_crt_native_memset);  /* memset */
+        if (g_dw8_force_orig) {
+#if defined(__GNUC__) || defined(__clang__)
+            override_lifted_fn(0x005B1DD0u, (uintptr_t)L_005B1DD0_orig ? L_005B1DD0_orig : dw8_crt_native_memcpy);
+            override_lifted_fn(0x005B3A90u, (uintptr_t)L_005B3A90_orig ? L_005B3A90_orig : dw8_crt_native_memmove);
+            override_lifted_fn(0x005B3910u, (uintptr_t)L_005B3910_orig ? L_005B3910_orig : dw8_crt_native_memset);
+#else
+            override_lifted_fn(0x005B1DD0u, dw8_crt_native_memcpy);
+            override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove);
+            override_lifted_fn(0x005B3910u, dw8_crt_native_memset);
+#endif
+        } else {
+            override_lifted_fn(0x005B1DD0u, dw8_crt_native_memcpy);  /* memcpy */
+            override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove); /* memmove */
+            override_lifted_fn(0x005B3910u, dw8_crt_native_memset);  /* memset */
+        }
         g_orig_key_config_fmt = lookup_lifted_fn(0x009C1380u);
-        override_lifted_fn(0x009C1380u, dw8_key_config_format_override);
+        if (!g_dw8_force_orig) {
+            override_lifted_fn(0x009C1380u, dw8_key_config_format_override);
+        }
     }
     return 0;
 }
@@ -368,10 +533,46 @@ void dw8_recomp_todo(uint32_t va, const char *text) {
     fflush(stderr);
 }
 
+dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va) {
+    if (!va || !g_dw8_lifted_count) return NULL;
+    uint32_t lo = 0u;
+    uint32_t hi = g_dw8_lifted_count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        uint32_t mva = g_dw8_lifted_funcs[mid].va;
+        if (mva == va) return g_dw8_lifted_funcs[mid].fn;
+        if (mva < va) lo = mid + 1u;
+        else          hi = mid;
+    }
+    if (g_dw8_lifted_count <= 64u) {
+        for (uint32_t i = 0u; i < g_dw8_lifted_count; ++i) {
+            if (g_dw8_lifted_funcs[i].va == va) return g_dw8_lifted_funcs[i].fn;
+        }
+    }
+    return NULL;
+}
+
+static inline dw8_lifted_fn resolve_with_hooks(uint32_t va, dw8_lifted_fn fallback_fn) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (DW8_UNLIKELY((uintptr_t)dw8_resolve_hook != 0u)) {
+        return dw8_resolve_hook(va, fallback_fn);
+    }
+#else
+    (void)va;
+#endif
+    return fallback_fn;
+}
+
+dw8_lifted_fn dw8_lookup_fn(uint32_t va) {
+    return resolve_with_hooks(va, lookup_lifted_fn(va));
+}
+
+#ifndef DW8_NOINLINE
 #if defined(__GNUC__) || defined(__clang__)
 #define DW8_NOINLINE __attribute__((noinline))
 #else
 #define DW8_NOINLINE
+#endif
 #endif
 
 static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
@@ -423,10 +624,20 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
         uint32_t idx = hash_va(target_va);
         while (g_fn_table[idx].va != 0u) {
             if (g_fn_table[idx].va == target_va) {
-                g_fn_table[idx].fn(c);
+                dw8_lifted_fn fn = resolve_with_hooks(target_va, g_fn_table[idx].fn);
+                fn(c);
                 return;
             }
             idx = (idx + 1u) & g_fn_mask;
+        }
+    }
+
+    /* Check dynamic dw8_hooks override even if VA is absent from g_fn_table */
+    {
+        dw8_lifted_fn hook = resolve_with_hooks(target_va, NULL);
+        if (hook != NULL) {
+            hook(c);
+            return;
         }
     }
 
@@ -435,34 +646,111 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
 }
 
 void dispatch(CPU *c, uint32_t target_va) {
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+    uint8_t *base = g_dw8_mem_base;
+    uint8_t *saved_x28 = dw8_x28_base;
+    int need_restore = (base != NULL && saved_x28 != base);
+    if (DW8_UNLIKELY(need_restore)) {
+        dw8_x28_base = base;
+    }
+#endif
     /* 1. Fast path: lifted .text functions (all below DW8_IAT_THUNK_BASE = 0x0E000000) */
     if (DW8_LIKELY(target_va < DW8_IAT_THUNK_BASE)) {
         fn_slot_t *tbl = g_fn_table;
         if (DW8_LIKELY(tbl != NULL && target_va != 0u)) {
             uint32_t idx = hash_va(target_va);
             if (DW8_LIKELY(tbl[idx].va == target_va)) {
-                tbl[idx].fn(c);
+                dw8_lifted_fn fn = resolve_with_hooks(target_va, tbl[idx].fn);
+                fn(c);
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+                if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
+#endif
                 return;
             }
             uint32_t mask = g_fn_mask;
             while (tbl[idx].va != 0u) {
                 idx = (idx + 1u) & mask;
                 if (tbl[idx].va == target_va) {
-                    tbl[idx].fn(c);
+                    dw8_lifted_fn fn = resolve_with_hooks(target_va, tbl[idx].fn);
+                    fn(c);
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+                    if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
+#endif
                     return;
                 }
             }
         }
     }
     dispatch_slow(c, target_va);
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+    if (DW8_UNLIKELY(need_restore)) {
+        dw8_x28_base = saved_x28;
+    }
+#endif
 }
 
 void dispatch_jmp(CPU *c, uint32_t target_va) {
     dispatch(c, target_va);
 }
 
+static int ic_try_fill(dw8_ic_slot_t *slot, uint32_t target_va, dw8_lifted_fn fn) {
+    uint32_t expected = 0u;
+    if (__atomic_compare_exchange_n(&slot->cached_va, &expected, DW8_IC_BUSY_VA, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&slot->fn, fn, __ATOMIC_RELAXED);
+        dw8_ic_store_rel_u32(&slot->cached_va, target_va);
+        return 1;
+    }
+    return 0;
+}
+
+DW8_NOINLINE void dw8_ic_miss_resolve(CPU *c, dw8_ic_slot_t *slot, uint32_t target_va) {
+    if (DW8_LIKELY(target_va != 0u && target_va < DW8_IAT_THUNK_BASE)) {
+        dw8_lifted_fn orig_fn = lookup_lifted_fn(target_va);
+        dw8_lifted_fn fn = resolve_with_hooks(target_va, orig_fn);
+        if (DW8_LIKELY(fn != NULL)) {
+            if (fn == orig_fn) {
+                if (!ic_try_fill(slot, target_va, fn)) {
+                    __atomic_fetch_add(&slot->miss_cnt, 1u, __ATOMIC_RELAXED);
+                }
+            } else {
+                __atomic_fetch_add(&slot->miss_cnt, 1u, __ATOMIC_RELAXED);
+            }
+            fn(c);
+            return;
+        }
+    }
+    __atomic_fetch_add(&slot->miss_cnt, 1u, __ATOMIC_RELAXED);
+    dispatch(c, target_va);
+}
+
+DW8_NOINLINE void dw8_ic2_miss_resolve(CPU *c, dw8_ic_bimorphic_t *bic, uint32_t target_va) {
+    if (DW8_LIKELY(target_va != 0u && target_va < DW8_IAT_THUNK_BASE)) {
+        dw8_lifted_fn orig_fn = lookup_lifted_fn(target_va);
+        dw8_lifted_fn fn = resolve_with_hooks(target_va, orig_fn);
+        if (DW8_LIKELY(fn != NULL)) {
+            if (fn == orig_fn) {
+                if (!ic_try_fill(&bic->primary, target_va, fn)) {
+                    if (!ic_try_fill(&bic->secondary, target_va, fn)) {
+                        __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
+                    }
+                }
+            } else {
+                __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
+            }
+            fn(c);
+            return;
+        }
+    }
+    __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
+    dispatch(c, target_va);
+}
+
 void dw8_register_all_shims(void) {
     dw8_register_kernel32_shims();
+    if ((uintptr_t)dw8_register_seh_shims != 0u) {
+        dw8_register_seh_shims();
+    }
     dw8_register_user32_gdi32_shims();
     dw8_register_advapi32_shell32_winmm_ole32_shims();
     dw8_register_steam_shims();

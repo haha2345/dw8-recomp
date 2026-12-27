@@ -19,6 +19,14 @@ CHUNK_SIZE="${DW8_CHUNK_SIZE:-500}"
 JOBS="${DW8_JOBS:-$(nproc)}"
 OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
 SKIP_RELIFT="${DW8_SKIP_RELIFT:-0}"
+CLUSTER_CG="${DW8_CLUSTER_CG:-1}"
+export DW8_HOT_ABI="${DW8_HOT_ABI:-1}"
+
+ARCH_FLAGS=""
+HOST_ARCH="$(uname -m)"
+if [[ "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ]]; then
+    ARCH_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28 -DDW8_USE_FIXED_X28=1"
+fi
 
 if command -v llvm-ar >/dev/null 2>&1; then
     AR_BIN="llvm-ar"
@@ -30,11 +38,16 @@ if [[ "$SKIP_RELIFT" == "1" ]]; then
     echo "[1/4] DW8_SKIP_RELIFT=1: reusing existing C chunks in $CHUNKS_DIR..."
 else
     echo "[1/4] Lifting Launch.exe (.text) into chunked C sources..."
+    LIFT_EXTRA=()
+    if [[ "$CLUSTER_CG" == "1" ]]; then
+        LIFT_EXTRA+=(--cluster-cg)
+    fi
     "$PYTHON_BIN" "$SCRIPT_DIR/dw8_lift.py" \
         --pe "$PE_PATH" \
         --funcs "$FUNCS_TXT" \
         --out-dir "$CHUNKS_DIR" \
-        --chunk-size "$CHUNK_SIZE"
+        --chunk-size "$CHUNK_SIZE" \
+        "${LIFT_EXTRA[@]}"
 fi
 
 echo "[2/4] Verifying RECOMP_TODO count across generated/chunks/..."
@@ -49,12 +62,12 @@ echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN $O
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR" "$BUILD_DIR"
 
-export CLANG_BIN REPO_ROOT OBJ_DIR OPT_LEVEL
+export CLANG_BIN REPO_ROOT OBJ_DIR OPT_LEVEL ARCH_FLAGS
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
     xargs -0 -P "$JOBS" -I {} bash -c '
         src="$1"
         base="$(basename "$src" .c)"
-        "$CLANG_BIN" $OPT_LEVEL -std=c11 \
+        "$CLANG_BIN" $OPT_LEVEL -std=c11 $ARCH_FLAGS \
             -ffunction-sections -fdata-sections \
             -I"$REPO_ROOT/runtime/core" \
             -Wno-unused-label \

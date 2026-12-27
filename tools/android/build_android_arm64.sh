@@ -2,15 +2,23 @@
 # tools/android/build_android_arm64.sh
 #
 # Cross-compiles ALL lifted DW8 functions (74 chunks + dw8_lifted_table.c = 75 objects)
-# to Android arm64-v8a (aarch64-linux-android29, Cortex-X3/A715/A510 ARMv8.2-A+crypto+fp16
-# for Retroid Pocket 6 / Snapdragon 8 Gen 2) and archives them into:
+# to Android arm64-v8a (aarch64-linux-android29, Oryon 2+6 ARMv9.2-A
+# +crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve, tuned cortex-x4 for Lenovo
+# Legion Y700 Gen 5 / Snapdragon 8 Elite Gen 5 SM8850P) and archives them into:
 #   build/android_arm64/libdw8_lifted_arm64.a
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-NDK_HOME="${ANDROID_NDK_HOME:-/opt/android-ndk/current}"
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
+    NDK_HOME="${ANDROID_NDK_HOME}"
+elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
+    NDK_HOME="${SDK_HOME}/ndk/28.2.13676358"
+else
+    NDK_HOME="/opt/android-ndk/current"
+fi
 TOOLCHAIN_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 CLANG_BIN="${DW8_ANDROID_CLANG:-$TOOLCHAIN_BIN/aarch64-linux-android29-clang}"
 AR_BIN="${DW8_ANDROID_AR:-$TOOLCHAIN_BIN/llvm-ar}"
@@ -18,12 +26,13 @@ READELF_BIN="${DW8_ANDROID_READELF:-$TOOLCHAIN_BIN/llvm-readelf}"
 
 CHUNKS_DIR="$REPO_ROOT/generated/chunks"
 BUILD_DIR="$REPO_ROOT/build/android_arm64"
-OBJ_DIR="$BUILD_DIR/obj"
-LOG_DIR="$BUILD_DIR/logs"
-ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted_arm64.a"
+OBJ_DIR="${DW8_ANDROID_OBJ_DIR:-$BUILD_DIR/obj}"
+LOG_DIR="${DW8_ANDROID_LOG_DIR:-$BUILD_DIR/logs}"
+ARCHIVE_PATH="${DW8_ANDROID_ARCHIVE_OUT:-$BUILD_DIR/libdw8_lifted_arm64.a}"
 JOBS="${DW8_JOBS:-16}"
 OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
-ARCH_FLAGS="${DW8_ARCH_FLAGS:--march=armv8.5-a+crypto+fp16+dotprod -mtune=cortex-x3}"
+ARCH_FLAGS="${DW8_ARCH_FLAGS:--march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28 -DDW8_USE_FIXED_X28=1}"
+PGO_CFLAGS="${DW8_PGO_CFLAGS:-}"
 ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
 LTO_FLAGS=""
 if [[ "$ENABLE_THINLTO" == "1" || "$ENABLE_THINLTO" == "ON" ]]; then
@@ -51,17 +60,18 @@ fi
 echo "=== DW8-Recomp Android ARM64 Lifted Cross-Compilation ==="
 echo "NDK:      $NDK_HOME"
 echo "Compiler: $CLANG_BIN"
-echo "Flags:    $OPT_LEVEL -std=c11 $ARCH_FLAGS -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections $LTO_FLAGS"
+echo "Flags:    $OPT_LEVEL -std=c11 $ARCH_FLAGS -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections $LTO_FLAGS $PGO_CFLAGS"
+echo "Archive:  $ARCHIVE_PATH"
 echo "Sources:  $SRC_COUNT C files in $CHUNKS_DIR"
 echo "Jobs:     $JOBS"
 echo ""
 
 rm -rf "$OBJ_DIR" "$LOG_DIR"
-mkdir -p "$OBJ_DIR" "$LOG_DIR" "$BUILD_DIR"
+mkdir -p "$OBJ_DIR" "$LOG_DIR" "$(dirname "$ARCHIVE_PATH")"
 
 START_NS="$(date +%s%N)"
 
-export CLANG_BIN REPO_ROOT OBJ_DIR LOG_DIR OPT_LEVEL ARCH_FLAGS LTO_FLAGS
+export CLANG_BIN REPO_ROOT OBJ_DIR LOG_DIR OPT_LEVEL ARCH_FLAGS LTO_FLAGS PGO_CFLAGS
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
     xargs -0 -P "$JOBS" -I {} bash -c '
         set -euo pipefail
@@ -71,7 +81,7 @@ find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
             $ARCH_FLAGS \
             -fPIC -fvisibility=hidden \
             -ffunction-sections -fdata-sections \
-            $LTO_FLAGS \
+            $LTO_FLAGS $PGO_CFLAGS \
             -I"$REPO_ROOT/runtime/core" \
             -Wno-unused-label \
             -Wno-unused-variable \
@@ -111,6 +121,16 @@ else
         echo "[ERR] ELF verification failed! Expected $OBJ_COUNT AArch64 objects, got $AARCH64_COUNT (non-AArch64: $NON_AARCH64)"
         exit 1
     fi
+fi
+
+# [gate] SIGILL scan: forbidden SVE/MOPS/CSSC instructions must not appear.
+# Under ThinLTO the archive holds LLVM bitcode (not disassemblable), so the
+# authoritative gate runs at CMake link time on libdw8recomp.so (POST_BUILD).
+if [[ -n "$LTO_FLAGS" ]]; then
+    echo "[gate] ThinLTO archive: SIGILL gate deferred to CMake POST_BUILD on libdw8recomp.so"
+else
+    echo "[gate] Scanning archive for SVE/MOPS/CSSC via check_arm64_isa.sh..."
+    bash "$SCRIPT_DIR/check_arm64_isa.sh" "$ARCHIVE_PATH"
 fi
 
 echo ""

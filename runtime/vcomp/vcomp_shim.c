@@ -16,7 +16,9 @@
 #define _GNU_SOURCE
 
 #include "../core/dispatch.h"
+#include "../core/dw8_abi.h"
 #include "../core/mem.h"
+#include "../sim/y700_sim.h"
 #include "../win32/win32_common.h"
 
 #include <errno.h>
@@ -86,27 +88,50 @@ static pthread_once_t  g_cfg_once        = PTHREAD_ONCE_INIT;
 static int32_t         g_pool_max_procs  = 1;
 static int32_t         g_default_threads = 1;
 
-/* Dynamic ARM64/Linux big.LITTLE / tri-cluster CPU topology */
-#define DW8_TOPO_MAX_CPUS 64
+/* Oryon 2+6 (SM8850P, silver_count == 0) CPU topology:
+ *   CPU 7 (0x80): DW8_Main (Prime)
+ *   CPU 6 (0x40): DW8_Render (Prime)
+ *   CPU 5 (0x20): DW8_VkEnc (Perf)
+ *   CPU 1..4 (0x1E): VCOMP OpenMP workers + VFS/FFmpeg (Perf)
+ *   CPU 0 (0x01): ART / background / rumble (Perf)
+ */
+#define DW8_TOPO_MAX_CPUS      64
+#define DW8_ORYON_MAIN_CPU     7
+#define DW8_ORYON_VCOMP_MASK   0x1Eu /* CPU 1..4 */
+#define DW8_ORYON_BG_MASK      0x01u /* CPU 0 */
+
 typedef struct {
     int      probed;
     int      heterogeneous;
     int      total_online;
+    int      main_cpus[DW8_TOPO_MAX_CPUS];
+    int      main_count;
     int      prime_cpus[DW8_TOPO_MAX_CPUS];
     int      prime_count;
-    int      gold_cpus[DW8_TOPO_MAX_CPUS];
-    int      gold_count;
-    int      silver_cpus[DW8_TOPO_MAX_CPUS];
+    int      perf_cpus[DW8_TOPO_MAX_CPUS];
+    int      perf_count;
+    int      vcomp_cpus[DW8_TOPO_MAX_CPUS];
+    int      vcomp_count;
+    int      bg_cpus[DW8_TOPO_MAX_CPUS];
+    int      bg_count;
     int      silver_count;
+    uint32_t vcomp_mask;
     unsigned long prime_khz;
-    unsigned long gold_khz;
-    unsigned long silver_khz;
+    unsigned long perf_khz;
 } dw8_cpu_topo_t;
 
 static pthread_once_t g_topo_once = PTHREAD_ONCE_INIT;
 static dw8_cpu_topo_t g_topo;
 
 static int read_sysfs_ulong(const char *path, unsigned long *out_val) {
+    if (dw8_y700_sim_is_enabled()) {
+        char buf[64];
+        if (dw8_y700_sim_read_sysfs(path, buf, sizeof(buf)) == 0) {
+            unsigned long v = strtoul(buf, NULL, 10);
+            if (out_val) *out_val = v;
+            return 1;
+        }
+    }
     FILE *fp = fopen(path, "r");
     if (!fp) return 0;
     unsigned long val = 0;
@@ -120,75 +145,129 @@ static void vcomp_probe_topology_once(void) {
     memset(&g_topo, 0, sizeof(g_topo));
     g_topo.probed = 1;
 
+    dw8_y700_sim_topo_t sim_topo;
+    int use_sim = (dw8_y700_sim_is_enabled() && dw8_y700_sim_get_topology(&sim_topo) == 0);
+
     int online_ids[DW8_TOPO_MAX_CPUS];
     unsigned long freqs[DW8_TOPO_MAX_CPUS];
     int count = 0;
     unsigned long max_khz = 0;
     unsigned long min_khz = ULONG_MAX;
 
-    int limit = CPU_SETSIZE < DW8_TOPO_MAX_CPUS ? CPU_SETSIZE : DW8_TOPO_MAX_CPUS;
-    for (int cpu = 0; cpu < limit; ++cpu) {
-        char online_path[128];
-        unsigned long on = 1;
-        snprintf(online_path, sizeof(online_path), "/sys/devices/system/cpu/cpu%d/online", cpu);
-        if (read_sysfs_ulong(online_path, &on) && on == 0ul) {
-            continue;
+    if (use_sim) {
+        for (int cpu = 0; cpu < 8; ++cpu) {
+            if (!(sim_topo.online_cpus > (uint32_t)cpu)) continue;
+            online_ids[count] = cpu;
+            freqs[count] = ((sim_topo.prime_mask & (1u << cpu)) != 0u)
+                               ? (unsigned long)sim_topo.prime_max_khz
+                               : (unsigned long)sim_topo.perf_max_khz;
+            if (freqs[count] > max_khz) max_khz = freqs[count];
+            if (freqs[count] < min_khz) min_khz = freqs[count];
+            count++;
         }
-        char freq_path[128];
-        unsigned long khz = 0;
-        snprintf(freq_path, sizeof(freq_path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-        if (!read_sysfs_ulong(freq_path, &khz) || khz == 0ul) {
-            continue;
+    } else {
+        int limit = CPU_SETSIZE < DW8_TOPO_MAX_CPUS ? CPU_SETSIZE : DW8_TOPO_MAX_CPUS;
+        for (int cpu = 0; cpu < limit; ++cpu) {
+            char online_path[128];
+            unsigned long on = 1;
+            snprintf(online_path, sizeof(online_path), "/sys/devices/system/cpu/cpu%d/online", cpu);
+            if (read_sysfs_ulong(online_path, &on) && on == 0ul) {
+                continue;
+            }
+            char freq_path[128];
+            unsigned long khz = 0;
+            snprintf(freq_path, sizeof(freq_path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+            if (!read_sysfs_ulong(freq_path, &khz) || khz == 0ul) {
+                continue;
+            }
+            online_ids[count] = cpu;
+            freqs[count] = khz;
+            if (khz > max_khz) max_khz = khz;
+            if (khz < min_khz) min_khz = khz;
+            count++;
         }
-        online_ids[count] = cpu;
-        freqs[count] = khz;
-        if (khz > max_khz) max_khz = khz;
-        if (khz < min_khz) min_khz = khz;
-        count++;
     }
 
     g_topo.total_online = count;
     if (count < 2 || max_khz == 0ul || min_khz >= max_khz) {
         g_topo.heterogeneous = 0;
+        if (count >= 8) {
+            /* Even if cpufreq sysfs is absent/homogeneous (e.g. QEMU/WSL2), honor CPU 1..4 mask if 8 online */
+            for (int c = 1; c <= 4; ++c) {
+                g_topo.vcomp_cpus[g_topo.vcomp_count++] = c;
+                g_topo.vcomp_mask |= (1u << c);
+            }
+            g_topo.bg_cpus[g_topo.bg_count++] = 0;
+            g_topo.main_cpus[g_topo.main_count++] = DW8_ORYON_MAIN_CPU;
+        } else {
+            for (int i = 0; i < count; ++i) {
+                g_topo.vcomp_cpus[g_topo.vcomp_count++] = online_ids[i];
+                if (online_ids[i] < 32) g_topo.vcomp_mask |= (1u << online_ids[i]);
+            }
+        }
         return;
     }
 
     g_topo.heterogeneous = 1;
     g_topo.prime_khz = max_khz;
-    g_topo.silver_khz = min_khz;
+    g_topo.perf_khz  = min_khz;
+    g_topo.silver_count = 0; /* Oryon 2+6 has zero Silver cores */
+
     for (int i = 0; i < count; ++i) {
         if (freqs[i] == max_khz) {
             g_topo.prime_cpus[g_topo.prime_count++] = online_ids[i];
-        } else if (freqs[i] == min_khz) {
-            g_topo.silver_cpus[g_topo.silver_count++] = online_ids[i];
         } else {
-            g_topo.gold_cpus[g_topo.gold_count++] = online_ids[i];
-            if (freqs[i] > g_topo.gold_khz) g_topo.gold_khz = freqs[i];
+            g_topo.perf_cpus[g_topo.perf_count++] = online_ids[i];
+            if (freqs[i] > g_topo.perf_khz) g_topo.perf_khz = freqs[i];
         }
     }
 
-    /* Fallback for 2-cluster SoCs (no intermediate Gold tier) */
-    if (g_topo.gold_count == 0) {
-        for (int i = 1; i < g_topo.prime_count; ++i) {
-            g_topo.gold_cpus[g_topo.gold_count++] = g_topo.prime_cpus[i];
+    /* DW8_Main -> highest Prime core (CPU 7 on Oryon 2+6; never CPU 6 DW8_Render) */
+    if (g_topo.prime_count > 0) {
+        g_topo.main_cpus[g_topo.main_count++] = g_topo.prime_cpus[g_topo.prime_count - 1];
+    }
+
+    /* Oryon 2+6 Perf partition: CPU 0 = ART/BG, CPU 1..4 = VCOMP (0x1E), CPU 5 = VkEnc */
+    if (g_topo.perf_count >= 6) {
+        g_topo.bg_cpus[g_topo.bg_count++] = g_topo.perf_cpus[0]; /* CPU 0 */
+        for (int i = 1; i <= 4; ++i) {
+            int cpu_id = g_topo.perf_cpus[i];
+            g_topo.vcomp_cpus[g_topo.vcomp_count++] = cpu_id;
+            if (cpu_id >= 0 && cpu_id < 32) g_topo.vcomp_mask |= (1u << cpu_id);
         }
-        for (int i = 0; i < g_topo.silver_count; ++i) {
-            g_topo.gold_cpus[g_topo.gold_count++] = g_topo.silver_cpus[i];
+    } else if (g_topo.perf_count > 0) {
+        g_topo.bg_cpus[g_topo.bg_count++] = g_topo.perf_cpus[0];
+        int start = (g_topo.perf_count > 2) ? 1 : 0;
+        int end   = (g_topo.perf_count > 2) ? (g_topo.perf_count - 1) : g_topo.perf_count;
+        for (int i = start; i < end; ++i) {
+            int cpu_id = g_topo.perf_cpus[i];
+            g_topo.vcomp_cpus[g_topo.vcomp_count++] = cpu_id;
+            if (cpu_id >= 0 && cpu_id < 32) g_topo.vcomp_mask |= (1u << cpu_id);
         }
-        g_topo.gold_khz = (g_topo.prime_count > 1) ? max_khz : min_khz;
     }
 
     fprintf(stderr,
-            "[vcomp] Topology: online=%d Prime=%d(%luMHz) Gold=%d(%luMHz) Silver=%d(%luMHz)\n",
+            "[vcomp] Oryon 2+6 Topology: online=%d Prime=%d(%luMHz) Perf=%d(%luMHz) Silver=%d VCOMP_mask=0x%02X\n",
             g_topo.total_online,
             g_topo.prime_count, g_topo.prime_khz / 1000ul,
-            g_topo.gold_count, g_topo.gold_khz / 1000ul,
-            g_topo.silver_count, g_topo.silver_khz / 1000ul);
+            g_topo.perf_count,  g_topo.perf_khz / 1000ul,
+            g_topo.silver_count,
+            g_topo.vcomp_mask);
 }
 
 static int try_set_cpu_affinity_list(const int *cpus, int count) {
 #if defined(__linux__) || defined(__ANDROID__)
     if (!cpus || count <= 0) return 0;
+    if (dw8_y700_sim_is_enabled()) {
+        /* In offline sim, virtual CPU ids may exceed host/QEMU online set; do best-effort */
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int i = 0; i < count; ++i) {
+            if (cpus[i] >= 0 && cpus[i] < CPU_SETSIZE) CPU_SET(cpus[i], &set);
+        }
+        (void)sched_setaffinity(0, sizeof(set), &set);
+        return 1;
+    }
     cpu_set_t set;
     CPU_ZERO(&set);
     int added = 0;
@@ -220,11 +299,11 @@ static void apply_cpu_affinity_list(const int *cpus, int count, const char *labe
 
 static int build_perf_cluster_cpus(int *out_cpus, int max_cpus) {
     int cnt = 0;
-    for (int i = 0; i < g_topo.prime_count && cnt < max_cpus; ++i) {
-        out_cpus[cnt++] = g_topo.prime_cpus[i];
+    for (int i = 0; i < g_topo.main_count && cnt < max_cpus; ++i) {
+        out_cpus[cnt++] = g_topo.main_cpus[i];
     }
-    for (int i = 0; i < g_topo.gold_count && cnt < max_cpus; ++i) {
-        out_cpus[cnt++] = g_topo.gold_cpus[i];
+    for (int i = 0; i < g_topo.vcomp_count && cnt < max_cpus; ++i) {
+        out_cpus[cnt++] = g_topo.vcomp_cpus[i];
     }
     return cnt;
 }
@@ -245,27 +324,26 @@ void dw8_cpu_pin_main_perf_cluster(void) {
 
 void dw8_cpu_pin_main_thread(void) {
     pthread_once(&g_topo_once, vcomp_probe_topology_once);
-    if (!g_topo.heterogeneous || g_topo.prime_count <= 0) return;
+    if (!g_topo.heterogeneous || g_topo.main_count <= 0) return;
 
-    if (try_set_cpu_affinity_list(g_topo.prime_cpus, g_topo.prime_count)) {
+    if (try_set_cpu_affinity_list(g_topo.main_cpus, g_topo.main_count)) {
         __atomic_store_n(&g_main_on_prime, 1, __ATOMIC_RELEASE);
         if (!__atomic_exchange_n(&g_main_logged_prime, 1, __ATOMIC_RELAXED)) {
             fprintf(stderr, "[vcomp] Pinned DW8_Main exclusively to Prime CPU %d (%lu MHz)\n",
-                    g_topo.prime_cpus[0], g_topo.prime_khz / 1000ul);
+                    g_topo.main_cpus[0], g_topo.prime_khz / 1000ul);
         }
         return;
     }
 
-    /* Qualcomm core_ctl often keeps Prime CPU paused (EINVAL) until load arrives;
-     * immediately exclude Silver cores (0..2) via Prime+Gold (3..7) and promote later. */
+    /* Qualcomm core_ctl may keep Prime CPU paused briefly at startup; fall back to Main+VCOMP Perf */
     __atomic_store_n(&g_main_on_prime, 0, __ATOMIC_RELEASE);
     int perf_cpus[DW8_TOPO_MAX_CPUS];
     int perf_cnt = build_perf_cluster_cpus(perf_cpus, DW8_TOPO_MAX_CPUS);
     if (perf_cnt > 0 && try_set_cpu_affinity_list(perf_cpus, perf_cnt)) {
         if (!__atomic_exchange_n(&g_main_logged_perf_fallback, 1, __ATOMIC_RELAXED)) {
             fprintf(stderr,
-                    "[vcomp] Prime CPU %d paused at startup; pinned DW8_Main to Prime+Gold (will promote when active)\n",
-                    g_topo.prime_cpus[0]);
+                    "[vcomp] Prime CPU %d paused at startup; pinned DW8_Main to Perf fallback (will promote)\n",
+                    g_topo.main_cpus[0]);
         }
     }
 }
@@ -276,33 +354,29 @@ int dw8_cpu_is_main_on_prime(void) {
 
 void dw8_cpu_pin_background_thread(void) {
     pthread_once(&g_topo_once, vcomp_probe_topology_once);
-    if (g_topo.heterogeneous && g_topo.silver_count > 0) {
-        apply_cpu_affinity_list(g_topo.silver_cpus, g_topo.silver_count, "bg->Silver");
+    if (g_topo.bg_count > 0) {
+        apply_cpu_affinity_list(g_topo.bg_cpus, g_topo.bg_count, "bg->CPU0");
     }
 }
 
 void dw8_cpu_pin_guest_worker_thread(void) {
     pthread_once(&g_topo_once, vcomp_probe_topology_once);
-    if (!g_topo.heterogeneous) return;
-
-    int non_prime[DW8_TOPO_MAX_CPUS];
-    int cnt = 0;
-    for (int i = 0; i < g_topo.gold_count && cnt < DW8_TOPO_MAX_CPUS; ++i) {
-        non_prime[cnt++] = g_topo.gold_cpus[i];
-    }
-    for (int i = 0; i < g_topo.silver_count && cnt < DW8_TOPO_MAX_CPUS; ++i) {
-        non_prime[cnt++] = g_topo.silver_cpus[i];
-    }
-    if (cnt > 0) {
-        (void)try_set_cpu_affinity_list(non_prime, cnt);
+    if (g_topo.vcomp_count > 0) {
+        (void)try_set_cpu_affinity_list(g_topo.vcomp_cpus, g_topo.vcomp_count);
     }
 }
 
 static void vcomp_pin_worker_thread(void) {
     pthread_once(&g_topo_once, vcomp_probe_topology_once);
-    if (g_topo.heterogeneous && g_topo.gold_count > 0) {
-        apply_cpu_affinity_list(g_topo.gold_cpus, g_topo.gold_count, "worker->Gold");
+    if (g_topo.vcomp_count > 0) {
+        apply_cpu_affinity_list(g_topo.vcomp_cpus, g_topo.vcomp_count, "worker->OryonPerf(1..4)");
     }
+}
+
+int dw8_vcomp_get_worker_cpu_mask(uint32_t *out_mask) {
+    pthread_once(&g_topo_once, vcomp_probe_topology_once);
+    if (out_mask) *out_mask = g_topo.vcomp_mask;
+    return (g_topo.silver_count == 0) ? 0 : -1;
 }
 
 static pthread_mutex_t g_fork_serial_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -450,6 +524,8 @@ static void vcomp_team_barrier(vcomp_team_t *team) {
 }
 
 static void *vcomp_worker_main(void *arg) {
+    DW8_X28_ENTER_HOST();
+    dw8_x28_ensure_base();
     vcomp_worker_t *w = (vcomp_worker_t *)arg;
     int32_t tid = w->tid;
 
@@ -508,7 +584,9 @@ static void *vcomp_worker_main(void *arg) {
         }
         push32(&wcpu, 0x0EFFFFFCu);
 
-        dispatch(&wcpu, microtask);
+        dw8_y700_sim_apply_thread_fp_env();
+        dw8_x28_ensure_base();
+        dw8_x28_dispatch(&wcpu, microtask);
 
         /* Reset per-worker TLS outside parallel region */
         g_tls_team            = NULL;
@@ -524,6 +602,7 @@ static void *vcomp_worker_main(void *arg) {
             pthread_mutex_unlock(&g_pool_mtx);
         }
     }
+    DW8_X28_EXIT_HOST();
     return NULL;
 }
 
@@ -559,7 +638,15 @@ static void vcomp_ensure_pool_started(void) {
         w->stack_bottom = sbot;
         w->tib_va       = tib;
 
-        if (pthread_create(&w->thread, NULL, vcomp_worker_main, w) != 0) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        size_t wstack = dw8_y700_sim_get_worker_stack_size();
+        if (wstack > 0u) {
+            (void)pthread_attr_setstacksize(&attr, wstack);
+        }
+        int pc_rc = pthread_create(&w->thread, &attr, vcomp_worker_main, w);
+        pthread_attr_destroy(&attr);
+        if (pc_rc != 0) {
             fprintf(stderr, "[vcomp] Warning: pthread_create failed for worker %d\n", tid);
             dw8_tib_free(tib);
             dw8_stack_free(sbot, DW8_VCOMP_WORKER_STACK_SIZE);
@@ -583,13 +670,13 @@ static void vcomp_ensure_pool_started(void) {
 void dw8_cpu_refresh_main_affinity(int force) {
 #if defined(__linux__) || defined(__ANDROID__)
     pthread_once(&g_topo_once, vcomp_probe_topology_once);
-    if (!g_topo.heterogeneous || g_topo.prime_count <= 0) return;
+    if (!g_topo.heterogeneous || g_topo.main_count <= 0) return;
 
     cpu_set_t prime_set;
     CPU_ZERO(&prime_set);
-    for (int i = 0; i < g_topo.prime_count; ++i) {
-        if (g_topo.prime_cpus[i] >= 0 && g_topo.prime_cpus[i] < CPU_SETSIZE) {
-            CPU_SET(g_topo.prime_cpus[i], &prime_set);
+    for (int i = 0; i < g_topo.main_count; ++i) {
+        if (g_topo.main_cpus[i] >= 0 && g_topo.main_cpus[i] < CPU_SETSIZE) {
+            CPU_SET(g_topo.main_cpus[i], &prime_set);
         }
     }
 
@@ -606,7 +693,7 @@ void dw8_cpu_refresh_main_affinity(int force) {
         int was_on_prime = __atomic_exchange_n(&g_main_on_prime, 1, __ATOMIC_ACQ_REL);
         if (!__atomic_exchange_n(&g_main_logged_prime, 1, __ATOMIC_RELAXED) || !was_on_prime) {
             fprintf(stderr, "[vcomp] Promoted DW8_Main exclusively to Prime CPU %d (%lu MHz)\n",
-                    g_topo.prime_cpus[0], g_topo.prime_khz / 1000ul);
+                    g_topo.main_cpus[0], g_topo.prime_khz / 1000ul);
         }
     } else {
         __atomic_store_n(&g_main_on_prime, 0, __ATOMIC_RELEASE);
@@ -617,19 +704,19 @@ void dw8_cpu_refresh_main_affinity(int force) {
         }
     }
 
-    if (force && __atomic_load_n(&g_pool_initialized, __ATOMIC_ACQUIRE) && g_topo.gold_count > 0) {
-        cpu_set_t gold_set;
-        CPU_ZERO(&gold_set);
-        for (int i = 0; i < g_topo.gold_count; ++i) {
-            if (g_topo.gold_cpus[i] >= 0 && g_topo.gold_cpus[i] < CPU_SETSIZE) {
-                CPU_SET(g_topo.gold_cpus[i], &gold_set);
+    if (force && __atomic_load_n(&g_pool_initialized, __ATOMIC_ACQUIRE) && g_topo.vcomp_count > 0) {
+        cpu_set_t vcomp_set;
+        CPU_ZERO(&vcomp_set);
+        for (int i = 0; i < g_topo.vcomp_count; ++i) {
+            if (g_topo.vcomp_cpus[i] >= 0 && g_topo.vcomp_cpus[i] < CPU_SETSIZE) {
+                CPU_SET(g_topo.vcomp_cpus[i], &vcomp_set);
             }
         }
         int32_t workers = __atomic_load_n(&g_pool_active_workers, __ATOMIC_ACQUIRE);
         for (int32_t i = 1; i <= workers && i < DW8_VCOMP_MAX_THREADS; ++i) {
             int32_t ktid = __atomic_load_n(&g_workers[i].ktid, __ATOMIC_ACQUIRE);
             if (ktid > 0) {
-                (void)sched_setaffinity((pid_t)ktid, sizeof(gold_set), &gold_set);
+                (void)sched_setaffinity((pid_t)ktid, sizeof(vcomp_set), &vcomp_set);
             }
         }
     }

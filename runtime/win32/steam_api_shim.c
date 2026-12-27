@@ -122,7 +122,7 @@ static void steam_get_ach_ini_path(char *out, size_t cap) {
         snprintf(out, cap, "%s/dw8_achievements.ini", docs);
     } else {
         char save_dir[1024];
-        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_game_dir());
+        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_writable_base_dir());
         steam_mkdir_p(save_dir);
         snprintf(out, cap, "%s/dw8_achievements.ini", save_dir);
     }
@@ -734,6 +734,146 @@ static void st_SteamUtils(CPU *c) {
     DW8_RET_CDECL(c, g_steam_utils_obj);
 }
 
+static void st_SteamAPI_IsSteamRunning(CPU *c) {
+    DW8_RET_CDECL(c, 1u);
+}
+
+static void st_SteamAPI_RestartAppIfNecessary(CPU *c) {
+    DW8_RET_CDECL(c, 0u);
+}
+
+/* ============================================================================
+ * Offline DNS / Winsock2 / WinHTTP / WinINet Instant-Reject Shims
+ * Guarantees zero blocking DNS lookups or network stalls on Y700.
+ * ============================================================================ */
+static _Thread_local uint32_t g_tls_wsa_last_error = DW8_WSAHOST_NOT_FOUND;
+
+static void wsa_WSAStartup(CPU *c) {
+    uint32_t data_va = DW8_ARG(c, 1);
+    if (data_va >= 0x10000u) {
+        memset(DW8_PTR(data_va), 0, 400u);
+        wr16(data_va + 0u, 0x0202u);
+        wr16(data_va + 2u, 0x0202u);
+    }
+    g_tls_wsa_last_error = 0u;
+    DW8_RET_STDCALL(c, 2, 0u);
+}
+
+static void wsa_WSACleanup(CPU *c) {
+    DW8_RET_STDCALL(c, 0, 0u);
+}
+
+static void wsa_WSAGetLastError(CPU *c) {
+    DW8_RET_STDCALL(c, 0, g_tls_wsa_last_error);
+}
+
+static void wsa_WSASetLastError(CPU *c) {
+    g_tls_wsa_last_error = DW8_ARG(c, 0);
+    DW8_RET_STDCALL_VOID(c, 1);
+}
+
+static void wsa_getaddrinfo(CPU *c) {
+    uint32_t res_va = DW8_ARG(c, 3);
+    if (res_va >= 0x10000u) wr32(res_va, 0u);
+    g_tls_wsa_last_error = DW8_WSAHOST_NOT_FOUND;
+    dw8_set_last_error(c, DW8_WSAHOST_NOT_FOUND);
+    DW8_RET_STDCALL(c, 4, DW8_WSAHOST_NOT_FOUND);
+}
+
+static void wsa_freeaddrinfo(CPU *c) {
+    DW8_RET_STDCALL_VOID(c, 1);
+}
+
+static void wsa_gethostbyname(CPU *c) {
+    g_tls_wsa_last_error = DW8_WSAHOST_NOT_FOUND;
+    dw8_set_last_error(c, DW8_WSAHOST_NOT_FOUND);
+    DW8_RET_STDCALL(c, 1, 0u);
+}
+
+static void wsa_socket(CPU *c) {
+    g_tls_wsa_last_error = DW8_WSAENETUNREACH;
+    dw8_set_last_error(c, DW8_WSAENETUNREACH);
+    DW8_RET_STDCALL(c, 3, 0xFFFFFFFFu); /* INVALID_SOCKET */
+}
+
+static void wsa_connect(CPU *c) {
+    g_tls_wsa_last_error = DW8_WSAENETUNREACH;
+    dw8_set_last_error(c, DW8_WSAENETUNREACH);
+    DW8_RET_STDCALL(c, 3, 0xFFFFFFFFu); /* SOCKET_ERROR */
+}
+
+static void wsa_send_recv(CPU *c) {
+    g_tls_wsa_last_error = DW8_WSAENETUNREACH;
+    DW8_RET_STDCALL(c, 4, 0xFFFFFFFFu);
+}
+
+static void wsa_closesocket(CPU *c) {
+    DW8_RET_STDCALL(c, 1, 0u);
+}
+
+static void wsa_select(CPU *c) {
+    g_tls_wsa_last_error = DW8_WSAENETUNREACH;
+    DW8_RET_STDCALL(c, 5, 0u);
+}
+
+static void net_winhttp_fail_5(CPU *c) {
+    dw8_set_last_error(c, 12007u); /* ERROR_WINHTTP_NAME_NOT_RESOLVED */
+    DW8_RET_STDCALL(c, 5, 0u);
+}
+
+static void net_winhttp_fail_4(CPU *c) {
+    dw8_set_last_error(c, 12007u);
+    DW8_RET_STDCALL(c, 4, 0u);
+}
+
+static void net_winhttp_fail_7(CPU *c) {
+    dw8_set_last_error(c, 12007u);
+    DW8_RET_STDCALL(c, 7, 0u);
+}
+
+static void net_wininet_fail_5(CPU *c) {
+    dw8_set_last_error(c, 12007u); /* ERROR_INTERNET_NAME_NOT_RESOLVED */
+    DW8_RET_STDCALL(c, 5, 0u);
+}
+
+static void net_wininet_fail_6(CPU *c) {
+    dw8_set_last_error(c, 12007u);
+    DW8_RET_STDCALL(c, 6, 0u);
+}
+
+static void net_close_handle(CPU *c) {
+    DW8_RET_STDCALL(c, 1, 1u);
+}
+
+void dw8_register_network_offline_shims(void) {
+    dw8_register_import("ws2_32.dll",  "WSAStartup",       wsa_WSAStartup);
+    dw8_register_import("ws2_32.dll",  "WSACleanup",       wsa_WSACleanup);
+    dw8_register_import("ws2_32.dll",  "WSAGetLastError",  wsa_WSAGetLastError);
+    dw8_register_import("ws2_32.dll",  "WSASetLastError",  wsa_WSASetLastError);
+    dw8_register_import("ws2_32.dll",  "getaddrinfo",      wsa_getaddrinfo);
+    dw8_register_import("ws2_32.dll",  "GetAddrInfoW",     wsa_getaddrinfo);
+    dw8_register_import("ws2_32.dll",  "freeaddrinfo",     wsa_freeaddrinfo);
+    dw8_register_import("ws2_32.dll",  "FreeAddrInfoW",    wsa_freeaddrinfo);
+    dw8_register_import("ws2_32.dll",  "gethostbyname",    wsa_gethostbyname);
+    dw8_register_import("ws2_32.dll",  "socket",           wsa_socket);
+    dw8_register_import("ws2_32.dll",  "connect",          wsa_connect);
+    dw8_register_import("ws2_32.dll",  "send",             wsa_send_recv);
+    dw8_register_import("ws2_32.dll",  "recv",             wsa_send_recv);
+    dw8_register_import("ws2_32.dll",  "closesocket",      wsa_closesocket);
+    dw8_register_import("ws2_32.dll",  "select",           wsa_select);
+
+    dw8_register_import("winhttp.dll", "WinHttpOpen",        net_winhttp_fail_5);
+    dw8_register_import("winhttp.dll", "WinHttpConnect",     net_winhttp_fail_4);
+    dw8_register_import("winhttp.dll", "WinHttpOpenRequest", net_winhttp_fail_7);
+    dw8_register_import("winhttp.dll", "WinHttpCloseHandle", net_close_handle);
+
+    dw8_register_import("wininet.dll", "InternetOpenA",       net_wininet_fail_5);
+    dw8_register_import("wininet.dll", "InternetOpenW",       net_wininet_fail_5);
+    dw8_register_import("wininet.dll", "InternetOpenUrlA",    net_wininet_fail_6);
+    dw8_register_import("wininet.dll", "InternetOpenUrlW",    net_wininet_fail_6);
+    dw8_register_import("wininet.dll", "InternetCloseHandle", net_close_handle);
+}
+
 void dw8_steam_reset(void) {
     memset(g_steam_cbs, 0, sizeof(g_steam_cbs));
     g_pending_stats_recv   = 0;
@@ -757,13 +897,16 @@ void dw8_steam_reset(void) {
 }
 
 void dw8_register_steam_shims(void) {
-    dw8_register_import("steam_api.dll", "SteamAPI_Init",               st_SteamAPI_Init);
-    dw8_register_import("steam_api.dll", "SteamAPI_Shutdown",           st_SteamAPI_Shutdown);
-    dw8_register_import("steam_api.dll", "SteamAPI_RunCallbacks",       st_SteamAPI_RunCallbacks);
-    dw8_register_import("steam_api.dll", "SteamAPI_RegisterCallback",   st_SteamAPI_RegisterCallback);
-    dw8_register_import("steam_api.dll", "SteamAPI_UnregisterCallback", st_SteamAPI_UnregisterCallback);
-    dw8_register_import("steam_api.dll", "SteamApps",                   st_SteamApps);
-    dw8_register_import("steam_api.dll", "SteamUser",                   st_SteamUser);
-    dw8_register_import("steam_api.dll", "SteamUserStats",              st_SteamUserStats);
-    dw8_register_import("steam_api.dll", "SteamUtils",                  st_SteamUtils);
+    dw8_register_import("steam_api.dll", "SteamAPI_Init",                  st_SteamAPI_Init);
+    dw8_register_import("steam_api.dll", "SteamAPI_Shutdown",              st_SteamAPI_Shutdown);
+    dw8_register_import("steam_api.dll", "SteamAPI_RunCallbacks",          st_SteamAPI_RunCallbacks);
+    dw8_register_import("steam_api.dll", "SteamAPI_RegisterCallback",      st_SteamAPI_RegisterCallback);
+    dw8_register_import("steam_api.dll", "SteamAPI_UnregisterCallback",    st_SteamAPI_UnregisterCallback);
+    dw8_register_import("steam_api.dll", "SteamAPI_IsSteamRunning",        st_SteamAPI_IsSteamRunning);
+    dw8_register_import("steam_api.dll", "SteamAPI_RestartAppIfNecessary", st_SteamAPI_RestartAppIfNecessary);
+    dw8_register_import("steam_api.dll", "SteamApps",                      st_SteamApps);
+    dw8_register_import("steam_api.dll", "SteamUser",                      st_SteamUser);
+    dw8_register_import("steam_api.dll", "SteamUserStats",                 st_SteamUserStats);
+    dw8_register_import("steam_api.dll", "SteamUtils",                     st_SteamUtils);
+    dw8_register_network_offline_shims();
 }

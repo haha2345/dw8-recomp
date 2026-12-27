@@ -1,0 +1,97 @@
+/*
+ * runtime/sched/dw8_telemetry.h
+ *
+ * Exact Lenovo Legion Y700 Gen 5 (TB323FU) power, thermal & KGSL telemetry
+ * poller and thermal governor (CPU 0 background thread, 200-500 ms cadence).
+ *
+ * Uses direct sysfs paths verified in y700_extra_dump/sys/thermal_power_kgsl.txt
+ * (never readdir's power_supply/usb, power_supply/wireless, or kgsl-3d0/).
+ */
+#ifndef DW8_TELEMETRY_H
+#define DW8_TELEMETRY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Y700 Gen 5 hard thermal & sustained power limits (SPEC §1 / §4.5.3) */
+#define DW8_THERM_LIMIT_BATTERY_C      36.0f
+#define DW8_THERM_LIMIT_SKIN_C         40.0f
+#define DW8_POWER_LIMIT_WATTS           7.0f
+
+/* Governor action thresholds */
+#define DW8_THERM_WARN_BATTERY_C       35.0f
+#define DW8_THERM_WARN_SKIN_C          38.5f
+#define DW8_THERM_CRIT_BATTERY_C       35.8f
+#define DW8_THERM_CRIT_SKIN_C          39.5f
+
+#define DW8_TELEMETRY_DEFAULT_POLL_MS  250u
+#define DW8_TELEMETRY_MIN_POLL_MS      200u
+#define DW8_TELEMETRY_MAX_POLL_MS      500u
+
+typedef enum {
+    DW8_THERM_LEVEL_NORMAL = 0,
+    DW8_THERM_LEVEL_ELEVATED,
+    DW8_THERM_LEVEL_CRITICAL
+} dw8_therm_level_t;
+
+typedef struct {
+    int   prefer_power_efficiency;
+    int   enable_fdm_32x32;
+    int   enable_drs_sgsr;
+    dw8_therm_level_t level;
+} dw8_governor_action_t;
+
+typedef struct {
+    uint64_t timestamp_ns;
+    uint64_t sample_count;
+
+    float    battery_temp_c;
+    float    skin_front_c;
+    float    skin_back_c;
+    float    skin_user_c;
+    float    skin_max_c;
+    float    soc_ap_c;
+    float    cpu_prime_max_c;
+    float    gpu_max_c;
+
+    float    voltage_v;
+    float    current_ma;
+    float    power_w;
+    int      bypass_charging;
+    char     battery_status[32];
+
+    char     gpu_model[32];
+    int      gpu_busy_pct;
+    uint64_t kgsl_busy_us;
+    uint64_t kgsl_total_us;
+
+    int      simulated;
+    dw8_governor_action_t governor;
+} dw8_telemetry_snapshot_t;
+
+typedef void (*dw8_telemetry_governor_cb_t)(const dw8_governor_action_t *action,
+                                            const dw8_telemetry_snapshot_t *snap,
+                                            void *user);
+
+int  dw8_telemetry_init(void);
+void dw8_telemetry_shutdown(void);
+
+int  dw8_telemetry_start_poller(uint32_t interval_ms);
+void dw8_telemetry_stop_poller(void);
+
+int  dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap);
+void dw8_telemetry_get_latest(dw8_telemetry_snapshot_t *out_snap);
+void dw8_telemetry_get_governor_state(dw8_governor_action_t *out_action);
+
+void dw8_telemetry_register_governor_cb(dw8_telemetry_governor_cb_t cb, void *user);
+void dw8_telemetry_format_summary(const dw8_telemetry_snapshot_t *snap, char *out_buf, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DW8_TELEMETRY_H */

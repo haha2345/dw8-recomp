@@ -51,6 +51,8 @@ android/keystore/*.jks
 android/keystore/*.keystore
 *.jks
 *.keystore
+keystore.properties
+*.pass
 
 # === IDE / OS ===
 .vscode/

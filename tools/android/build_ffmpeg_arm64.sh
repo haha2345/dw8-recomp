@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
 # tools/android/build_ffmpeg_arm64.sh
 #
-# Cross-compiles minimal LGPL v2.1+ FFmpeg 6.1.2 static PIC libraries for
+# Cross-compiles minimal LGPL v2.1+ FFmpeg 6.1.2 static PIC libraries fo
 # Android arm64-v8a (android-29) into build/android_arm64/ffmpeg/{include,lib}.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-NDK_HOME="${ANDROID_NDK_HOME:-/opt/android-ndk/current}"
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
+    NDK_HOME="${ANDROID_NDK_HOME}"
+elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
+    NDK_HOME="${SDK_HOME}/ndk/28.2.13676358"
+else
+    NDK_HOME="/opt/android-ndk/current"
+fi
+if [[ ! -f "${NDK_HOME}/source.properties" ]] || ! grep -q "28.2.13676358" "${NDK_HOME}/source.properties"; then
+    echo "[build_ffmpeg_arm64] ERROR: Expected Android NDK 28.2.13676358 at ${NDK_HOME}" >&2
+    exit 1
+fi
 TOOLCHAIN_BIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 CC_BIN="${TOOLCHAIN_BIN}/aarch64-linux-android29-clang"
 CXX_BIN="${TOOLCHAIN_BIN}/aarch64-linux-android29-clang++"
@@ -91,7 +102,7 @@ cd "${WORK_DIR}"
     --ranlib="${RANLIB_BIN}" \
     --strip="${STRIP_BIN}" \
     --nm="${NM_BIN}" \
-    --extra-cflags="-O3 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -march=armv8.2-a+crypto+fp16+dotprod+rcpc" \
+    --extra-cflags="-O3 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4" \
     --enable-static \
     --disable-shared \
     --enable-pic \
@@ -136,6 +147,15 @@ for lib in libavformat.a libavcodec.a libswresample.a libswscale.a libavutil.a; 
     fi
     echo "  [OK] ${lib}: ${AARCH64_COUNT} AArch64 ELF64 objects"
 done
+
+echo ""
+echo "=== Running ARM64 ISA Gate (Zero SVE/MOPS/CSSC) ==="
+DW8_REQUIRE_NDK_28=1 ANDROID_NDK_HOME="${NDK_HOME}" bash "${SCRIPT_DIR}/check_arm64_isa.sh" \
+    "${PREFIX}/lib/libavformat.a" \
+    "${PREFIX}/lib/libavcodec.a" \
+    "${PREFIX}/lib/libswresample.a" \
+    "${PREFIX}/lib/libswscale.a" \
+    "${PREFIX}/lib/libavutil.a"
 
 echo "[build_ffmpeg_arm64] Done:"
 ls -lh "${PREFIX}/lib/"*.a

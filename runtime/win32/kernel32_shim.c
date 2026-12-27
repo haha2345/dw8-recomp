@@ -6,10 +6,15 @@
  */
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
+#define _LARGEFILE64_SOURCE
 
 #include "win32_common.h"
+#include "archive_vfs.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_abi.h"
 #include "../core/mem.h"
+#include "../hooks/dw8_hooks.h"
+#include "../sim/y700_sim.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -23,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -30,12 +36,18 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 __attribute__((weak)) extern uint32_t dw8_misc_get_language_id(void);
+__attribute__((weak)) extern uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns);
 
 /* ============================================================================
  * Global process/path state & helpers
  * ============================================================================ */
 static char g_game_dir[1024] = ".";
+static char g_game_writable_dir[1024] = ".";
 static char g_cwd_win[1024]  = "C:\\DW8";
 static char g_exe_win[1024]  = "C:\\DW8\\Launch.exe";
 
@@ -229,11 +241,36 @@ static void dpk_invalidate(void);
 
 void dw8_win32_set_game_dir(const char *dir) {
     if (dir && dir[0]) {
-        snprintf(g_game_dir, sizeof(g_game_dir), "%s", dir);
-        size_t n = strlen(g_game_dir);
-        while (n > 1 && g_game_dir[n - 1] == '/') g_game_dir[--n] = '\0';
-        if (chdir(g_game_dir) != 0) {
-            /* best-effort host CWD sync */
+        struct stat dir_st;
+        int is_arc = dw8_archive_is_archive_path(dir) ||
+                     (stat(dir, &dir_st) == 0 && S_ISREG(dir_st.st_mode));
+        if (is_arc) {
+            char first_vol[1024];
+            char mount_err[512] = "";
+            if (dw8_archive_normalize_first_volume(dir, first_vol, sizeof(first_vol)) != 0) {
+                snprintf(first_vol, sizeof(first_vol), "%s", dir);
+            }
+            snprintf(g_game_dir, sizeof(g_game_dir), "%s", first_vol);
+            snprintf(g_game_writable_dir, sizeof(g_game_writable_dir), "%s", first_vol);
+            char *slash = strrchr(g_game_writable_dir, '/');
+            if (slash && slash != g_game_writable_dir) *slash = '\0';
+            else if (slash == g_game_writable_dir) g_game_writable_dir[1] = '\0';
+            else snprintf(g_game_writable_dir, sizeof(g_game_writable_dir), ".");
+            if (dw8_archive_mount(first_vol, mount_err, sizeof(mount_err)) != 0) {
+                fprintf(stderr, "[vfs] Failed to mount archive \"%s\": %s\n", first_vol, mount_err);
+            }
+            if (chdir(g_game_writable_dir) != 0) {
+                /* best-effort host CWD sync */
+            }
+        } else {
+            dw8_archive_unmount();
+            snprintf(g_game_dir, sizeof(g_game_dir), "%s", dir);
+            size_t n = strlen(g_game_dir);
+            while (n > 1 && g_game_dir[n - 1] == '/') g_game_dir[--n] = '\0';
+            snprintf(g_game_writable_dir, sizeof(g_game_writable_dir), "%s", g_game_dir);
+            if (chdir(g_game_dir) != 0) {
+                /* best-effort host CWD sync */
+            }
         }
         dw8_win32_invalidate_path_cache();
         dpk_invalidate();
@@ -242,6 +279,10 @@ void dw8_win32_set_game_dir(const char *dir) {
 
 const char *dw8_win32_get_game_dir(void) {
     return g_game_dir;
+}
+
+const char *dw8_win32_get_writable_base_dir(void) {
+    return g_game_writable_dir;
 }
 
 void dw8_win32_set_exe_path(const char *win_path) {
@@ -408,6 +449,8 @@ int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int
     /* Strip \\?\ prefix if present */
     if (strncmp(p, "\\\\?\\", 4) == 0) p += 4;
 
+    const char *base_dir = (dw8_archive_is_mounted() && for_write) ? g_game_writable_dir : g_game_dir;
+
     /* Map "C:\DW8\..." or "C:\Users\...\Documents\..." cleanly */
     if (isalpha((unsigned char)p[0]) && p[1] == ':') {
         const char *after = p + 2;
@@ -415,16 +458,29 @@ int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int
         if (strncasecmp(after, "DW8\\", 4) == 0 || strncasecmp(after, "DW8/", 4) == 0) {
             p = after + 4;
         } else if (strncasecmp(after, "DW8", 3) == 0 && after[3] == '\0') {
-            snprintf(out_host, cap, "%s", g_game_dir);
+            snprintf(out_host, cap, "%s", base_dir);
             return 0;
         } else if (strncasecmp(after, "save", 4) == 0 || strncasecmp(after, "Users", 5) == 0) {
-            /* Redirect Documents/save paths into <game_dir>/dw8_save */
+            /* Redirect Documents/save paths into <writable_base>/dw8_save (preserving TecmoKoei/...) */
             char save_base[1024];
-            snprintf(save_base, sizeof(save_base), "%s/dw8_save", g_game_dir);
+            snprintf(save_base, sizeof(save_base), "%s/dw8_save", g_game_writable_dir);
             mkdir(save_base, 0755);
-            const char *sub = strrchr(after, '\\');
-            if (!sub) sub = strrchr(after, '/');
-            snprintf(out_host, cap, "%s/%s", save_base, sub ? sub + 1 : after);
+            const char *tk = strcasestr(after, "TecmoKoei");
+            const char *docs = strcasestr(after, "Documents");
+            const char *sub = tk ? tk : (docs ? docs + 9 : NULL);
+            if (sub && (*sub == '\\' || *sub == '/')) sub++;
+            if (!sub || !sub[0]) {
+                const char *last = strrchr(after, '\\');
+                if (!last) last = strrchr(after, '/');
+                sub = last ? (last + 1) : after;
+            }
+            char sub_norm[512];
+            size_t si = 0u;
+            for (const char *sp = sub; *sp && si + 1u < sizeof(sub_norm); ++sp) {
+                sub_norm[si++] = (*sp == '\\') ? '/' : *sp;
+            }
+            sub_norm[si] = '\0';
+            snprintf(out_host, cap, "%s/%s", save_base, sub_norm);
             return 0;
         } else {
             p = after;
@@ -437,7 +493,7 @@ int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int
     norm[j] = '\0';
 
     if (norm[0] == '\0' || strcmp(norm, ".") == 0) {
-        snprintf(out_host, cap, "%s", g_game_dir);
+        snprintf(out_host, cap, "%s", base_dir);
         return 0;
     }
 
@@ -445,7 +501,7 @@ int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int
     if (norm[0] == '/') {
         resolve_case_insensitive("/", norm, out_host, cap, for_write);
     } else {
-        resolve_case_insensitive(g_game_dir, norm, out_host, cap, for_write);
+        resolve_case_insensitive(base_dir, norm, out_host, cap, for_write);
     }
 
     /* SD movie fallback/preference: when reading RES/H*.bin, substitute RES/M*.bin
@@ -507,6 +563,9 @@ typedef struct {
             int      is_std;
             int      writable;
             int      is_dpk;
+            int      is_arc_vfs;
+            uint32_t arc_entry_idx;
+            uint32_t arc_mtime;
             int      dpk_fd;
             uint64_t dpk_base;
             uint64_t dpk_size;
@@ -870,6 +929,8 @@ static void guest_thread_mark_exited(kobj_t *obj, uint32_t exit_code) {
 }
 
 static void *guest_thread_trampoline(void *arg) {
+    DW8_X28_ENTER_HOST();
+    dw8_x28_ensure_base();
     thread_boot_t *tb = (thread_boot_t *)arg;
     kobj_t *obj = tb->obj;
     uint32_t stack_size = tb->stack_size;
@@ -885,6 +946,7 @@ static void *guest_thread_trampoline(void *arg) {
     if (dw8_win32_is_shutting_down()) {
         pthread_mutex_unlock(&obj->u.thread.mtx);
         guest_thread_mark_exited(obj, 0u);
+        DW8_X28_EXIT_HOST();
         return NULL;
     }
     int init_prio = obj->u.thread.priority;
@@ -896,6 +958,7 @@ static void *guest_thread_trampoline(void *arg) {
     g_tls_tid = tid;
     g_tls_thread_obj = obj;
     g_tls_thread_priority = init_prio;
+    dw8_x28_ensure_base();
 #if defined(__linux__) || defined(__ANDROID__)
     {
         char tname[16];
@@ -918,6 +981,7 @@ static void *guest_thread_trampoline(void *arg) {
         if (tib_va) dw8_tib_free(tib_va);
         if (stack_bottom) dw8_stack_free(stack_bottom, alloc_stack_size);
         guest_thread_mark_exited(obj, 1u);
+        DW8_X28_EXIT_HOST();
         return NULL;
     }
     g_tls_tib_va       = tib_va;
@@ -932,10 +996,11 @@ static void *guest_thread_trampoline(void *arg) {
     /* __stdcall DWORD ThreadProc(LPVOID lpParameter) */
     push32(&cpu, param);
     push32(&cpu, 0x0EFFFFF0u); /* sentinel return address */
-    dispatch(&cpu, start_va);
+    dw8_x28_dispatch(&cpu, start_va);
 
     guest_thread_release_resources();
     guest_thread_mark_exited(obj, cpu.eax);
+    DW8_X28_EXIT_HOST();
     return NULL;
 }
 
@@ -1300,30 +1365,45 @@ _Static_assert(sizeof(dpk_header_t) == 32, "dpk_header_t must be 32 bytes");
 _Static_assert(sizeof(dpk_toc_entry_t) == 64, "dpk_toc_entry_t must be 64 bytes");
 
 typedef struct {
-    int              fd;
-    uint64_t         file_size;
-    uint32_t         entry_count;
-    dpk_toc_entry_t *entries;
+    int                    fd;
+    int                    is_arc;
+    uint32_t               arc_entry_idx;
+    uint64_t               file_size;
+    uint32_t               entry_count;
+    const dpk_toc_entry_t *entries;
+    dpk_toc_entry_t       *heap_entries;
+    void                  *toc_mmap;
+    size_t                 toc_mmap_len;
 } dpk_part_t;
 
 typedef struct {
     int      fd;
+    int      is_arc;
+    uint32_t arc_entry_idx;
     uint64_t offset;
     uint64_t size;
 } dpk_hit_t;
 
-static pthread_mutex_t g_dpk_lock = PTHREAD_MUTEX_INITIALIZER;
-static dpk_part_t      g_dpk_parts[DW8_DPK_MAX_PARTS];
-static uint32_t        g_dpk_part_count    = 0u;
-static uint32_t        g_dpk_total_entries = 0u;
-static int             g_dpk_loaded        = 0;
-static char            g_dpk_loaded_dir[1024] = "";
+static pthread_rwlock_t g_dpk_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+static dpk_part_t       g_dpk_parts[DW8_DPK_MAX_PARTS];
+static uint32_t         g_dpk_part_count    = 0u;
+static uint32_t         g_dpk_total_entries = 0u;
+static int              g_dpk_loaded        = 0;
+static char             g_dpk_loaded_dir[1024] = "";
 
-static int dpk_pread_full(int fd, void *buf, size_t nbytes, off_t off) {
+static inline ssize_t k32_pread64(int fd, void *buf, size_t nbytes, uint64_t off) {
+#if defined(__linux__) || defined(__ANDROID__)
+    return pread64(fd, buf, nbytes, (off64_t)off);
+#else
+    return pread(fd, buf, nbytes, (off_t)off);
+#endif
+}
+
+static int dpk_pread_full(int fd, void *buf, size_t nbytes, uint64_t off) {
     uint8_t *dst = (uint8_t *)buf;
     size_t done = 0;
     while (done < nbytes) {
-        ssize_t r = pread(fd, dst + done, nbytes - done, off + (off_t)done);
+        ssize_t r = k32_pread64(fd, dst + done, nbytes - done, off + (uint64_t)done);
         if (r < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -1336,51 +1416,92 @@ static int dpk_pread_full(int fd, void *buf, size_t nbytes, off_t off) {
 
 static void dpk_unload_locked(void) {
     for (uint32_t i = 0u; i < g_dpk_part_count; ++i) {
+        if (g_dpk_parts[i].toc_mmap && g_dpk_parts[i].toc_mmap_len > 0u) {
+            munmap(g_dpk_parts[i].toc_mmap, g_dpk_parts[i].toc_mmap_len);
+            g_dpk_parts[i].toc_mmap = NULL;
+            g_dpk_parts[i].toc_mmap_len = 0u;
+        }
+        free(g_dpk_parts[i].heap_entries);
+        g_dpk_parts[i].heap_entries = NULL;
+        g_dpk_parts[i].entries = NULL;
         if (g_dpk_parts[i].fd >= 0) {
             close(g_dpk_parts[i].fd);
             g_dpk_parts[i].fd = -1;
         }
-        free(g_dpk_parts[i].entries);
-        g_dpk_parts[i].entries = NULL;
     }
     g_dpk_part_count = 0u;
     g_dpk_total_entries = 0u;
-    g_dpk_loaded = 0;
+    __atomic_store_n(&g_dpk_loaded, 0, __ATOMIC_RELEASE);
     g_dpk_loaded_dir[0] = '\0';
 }
 
 static void dpk_invalidate(void) {
-    pthread_mutex_lock(&g_dpk_lock);
-    g_dpk_loaded = 0;
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_wrlock(&g_dpk_rwlock);
+    __atomic_store_n(&g_dpk_loaded, 0, __ATOMIC_RELEASE);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
+}
+
+static int dpk_read_at(int is_arc, uint32_t arc_entry_idx, int fd,
+                       void *buf, size_t nbytes, uint64_t off) {
+    if (is_arc) {
+        ssize_t got = dw8_archive_pread_entry(arc_entry_idx, buf, nbytes, off);
+        return (got >= 0 && (size_t)got == nbytes) ? 0 : -1;
+    }
+    return dpk_pread_full(fd, buf, nbytes, off);
 }
 
 static void dpk_ensure_loaded(void) {
-    pthread_mutex_lock(&g_dpk_lock);
+    if (__atomic_load_n(&g_dpk_loaded, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    pthread_rwlock_wrlock(&g_dpk_rwlock);
     if (g_dpk_loaded && strcmp(g_dpk_loaded_dir, g_game_dir) == 0) {
-        pthread_mutex_unlock(&g_dpk_lock);
+        pthread_rwlock_unlock(&g_dpk_rwlock);
         return;
     }
     dpk_unload_locked();
 
+    /* Wire io_uring EACCES fault-injection awareness cleanly */
+    if (dw8_y700_sim_fault_io_uring() == -1 && errno == EACCES) {
+        fprintf(stderr, "[vfs] io_uring DENIED (EACCES); mounting DPK/BIN via lock-free pread64 + mmap\n");
+    }
+
+    int arc_mounted = dw8_archive_is_mounted();
+
     for (uint32_t p = 0u; p < DW8_DPK_MAX_PARTS; ++p) {
         char path[1104];
+        int is_arc = 0;
+        uint32_t arc_idx = 0u;
+        uint64_t fsz = 0ull;
+        int fd = -1;
+
         snprintf(path, sizeof(path), "%s/DW8_DLC_%02u.dpk", g_game_dir, p);
-        int fd = open(path, O_RDONLY);
+        fd = open(path, O_RDONLY);
         if (fd < 0) {
             snprintf(path, sizeof(path), "%s/dw8_dlc_%02u.dpk", g_game_dir, p);
             fd = open(path, O_RDONLY);
         }
-        if (fd < 0) continue;
-
-        struct stat st;
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(dpk_header_t)) {
-            close(fd);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(dpk_header_t)) {
+                close(fd);
+                continue;
+            }
+            fsz = (uint64_t)st.st_size;
+        } else if (arc_mounted) {
+            char rel_dpk[64];
+            snprintf(rel_dpk, sizeof(rel_dpk), "DW8_DLC_%02u.dpk", p);
+            if (!dw8_archive_lookup(rel_dpk, &arc_idx, &fsz, NULL) ||
+                fsz < sizeof(dpk_header_t)) {
+                continue;
+            }
+            is_arc = 1;
+        } else {
             continue;
         }
-        uint64_t fsz = (uint64_t)st.st_size;
+
         dpk_header_t hdr;
-        if (dpk_pread_full(fd, &hdr, sizeof(hdr), 0) != 0 ||
+        if (dpk_read_at(is_arc, arc_idx, fd, &hdr, sizeof(hdr), 0ull) != 0 ||
             memcmp(hdr.magic, DW8_DPK_MAGIC, 8) != 0 ||
             hdr.version != DW8_DPK_VERSION ||
             hdr.entry_count == 0u ||
@@ -1391,40 +1512,69 @@ static void dpk_ensure_loaded(void) {
             hdr.data_offset > fsz ||
             hdr.toc_offset + (uint64_t)hdr.entry_count * sizeof(dpk_toc_entry_t) > hdr.data_offset) {
             fprintf(stderr, "[vfs] Invalid DPK header in \"%s\"\n", path);
-            close(fd);
+            if (fd >= 0) close(fd);
             continue;
         }
 
         size_t toc_bytes = (size_t)hdr.entry_count * sizeof(dpk_toc_entry_t);
-        dpk_toc_entry_t *entries = (dpk_toc_entry_t *)malloc(toc_bytes);
+        const dpk_toc_entry_t *entries = NULL;
+        dpk_toc_entry_t *heap_entries = NULL;
+        void *toc_mmap = NULL;
+        size_t toc_mmap_len = 0u;
+
+        if (!is_arc && fd >= 0) {
+            long ps = sysconf(_SC_PAGESIZE);
+            uint64_t page_sz = (ps > 0) ? (uint64_t)ps : 4096ull;
+            uint64_t aligned_off = hdr.toc_offset & ~(page_sz - 1ull);
+            uint64_t delta = hdr.toc_offset - aligned_off;
+            toc_mmap_len = (size_t)(delta + toc_bytes);
+#if defined(__linux__) || defined(__ANDROID__)
+            void *mp = mmap(NULL, toc_mmap_len, PROT_READ, MAP_SHARED, fd, (off64_t)aligned_off);
+#else
+            void *mp = mmap(NULL, toc_mmap_len, PROT_READ, MAP_SHARED, fd, (off_t)aligned_off);
+#endif
+            if (mp != MAP_FAILED) {
+                toc_mmap = mp;
+                entries = (const dpk_toc_entry_t *)((const uint8_t *)mp + delta);
+            }
+        }
         if (!entries) {
-            close(fd);
-            continue;
-        }
-        if (dpk_pread_full(fd, entries, toc_bytes, (off_t)hdr.toc_offset) != 0) {
-            free(entries);
-            close(fd);
-            continue;
-        }
-        for (uint32_t i = 0u; i < hdr.entry_count; ++i) {
-            entries[i].rel_path_lower[47] = '\0';
+            heap_entries = (dpk_toc_entry_t *)malloc(toc_bytes);
+            if (!heap_entries) {
+                if (fd >= 0) close(fd);
+                continue;
+            }
+            if (dpk_read_at(is_arc, arc_idx, fd, heap_entries, toc_bytes, hdr.toc_offset) != 0) {
+                free(heap_entries);
+                if (fd >= 0) close(fd);
+                continue;
+            }
+            for (uint32_t i = 0u; i < hdr.entry_count; ++i) {
+                heap_entries[i].rel_path_lower[47] = '\0';
+            }
+            entries = heap_entries;
         }
 
         dpk_part_t *part = &g_dpk_parts[g_dpk_part_count++];
-        part->fd          = fd;
-        part->file_size   = fsz;
-        part->entry_count = hdr.entry_count;
-        part->entries     = entries;
+        part->fd            = fd;
+        part->is_arc        = is_arc;
+        part->arc_entry_idx = arc_idx;
+        part->file_size     = fsz;
+        part->entry_count   = hdr.entry_count;
+        part->entries       = entries;
+        part->heap_entries  = heap_entries;
+        part->toc_mmap      = toc_mmap;
+        part->toc_mmap_len  = toc_mmap_len;
         g_dpk_total_entries += hdr.entry_count;
     }
 
-    g_dpk_loaded = 1;
     snprintf(g_dpk_loaded_dir, sizeof(g_dpk_loaded_dir), "%s", g_game_dir);
+    __atomic_store_n(&g_dpk_loaded, 1, __ATOMIC_RELEASE);
     if (g_dpk_part_count > 0u) {
-        fprintf(stderr, "[vfs] Mounted %u DPK pack(s), %u virtual DLC entries from \"%s\"\n",
+        fprintf(stderr, "[vfs] Mounted %u DPK pack(s), %u virtual DLC entries (pread64+mmap) from \"%s\"\n",
                 g_dpk_part_count, g_dpk_total_entries, g_game_dir);
     }
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
 }
 
 static int dpk_cmp_unsigned(const char *a, const char *b) {
@@ -1516,21 +1666,23 @@ static int dpk_lookup(const char *win_path, dpk_hit_t *out) {
     if (!dpk_normalize_rel_path(win_path, key, sizeof(key), 0)) return 0;
     dpk_ensure_loaded();
 
-    pthread_mutex_lock(&g_dpk_lock);
+    pthread_rwlock_rdlock(&g_dpk_rwlock);
     for (uint32_t p = 0u; p < g_dpk_part_count; ++p) {
         const dpk_part_t *part = &g_dpk_parts[p];
         const dpk_toc_entry_t *e = dpk_bsearch_part(part, key);
         if (e && e->offset <= part->file_size && e->size <= part->file_size - e->offset) {
             if (out) {
-                out->fd     = part->fd;
-                out->offset = e->offset;
-                out->size   = e->size;
+                out->fd            = part->fd;
+                out->is_arc        = part->is_arc;
+                out->arc_entry_idx = part->arc_entry_idx;
+                out->offset        = e->offset;
+                out->size          = e->size;
             }
-            pthread_mutex_unlock(&g_dpk_lock);
+            pthread_rwlock_unlock(&g_dpk_rwlock);
             return 1;
         }
     }
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
     return 0;
 }
 
@@ -1550,43 +1702,82 @@ static int dpk_is_dir_prefix(const char *win_path) {
         plen = (size_t)n;
     }
 
-    pthread_mutex_lock(&g_dpk_lock);
+    pthread_rwlock_rdlock(&g_dpk_rwlock);
     for (uint32_t p = 0u; p < g_dpk_part_count; ++p) {
         const dpk_part_t *part = &g_dpk_parts[p];
         if (part->entry_count == 0u) continue;
         if (plen == 0u) {
-            pthread_mutex_unlock(&g_dpk_lock);
+            pthread_rwlock_unlock(&g_dpk_rwlock);
             return 1;
         }
         uint32_t idx = dpk_lower_bound_part(part, prefix);
         if (idx < part->entry_count &&
             strncmp(part->entries[idx].rel_path_lower, prefix, plen) == 0) {
-            pthread_mutex_unlock(&g_dpk_lock);
+            pthread_rwlock_unlock(&g_dpk_rwlock);
             return 1;
         }
     }
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
     return 0;
+}
+
+static int archive_lookup_with_sd_fallback(const char *win_path, uint32_t *out_idx,
+                                         uint64_t *out_sz, uint32_t *out_mtime) {
+    if (!dw8_archive_is_mounted()) return 0;
+
+    char rel[256];
+    if (dpk_normalize_rel_path(win_path, rel, sizeof(rel), 0)) {
+        size_t rlen = strlen(rel);
+        if (rlen >= 9u && strncasecmp(rel, "res/h", 5) == 0 &&
+            strchr(rel + 5, '/') == NULL && strcasecmp(rel + rlen - 4u, ".bin") == 0) {
+            const char *pref = getenv("DW8_PREFER_SD_MOVIES");
+            int prefer_sd = (pref && pref[0] == '1' && pref[1] == '\0');
+            if (prefer_sd) {
+                char alt[256];
+                snprintf(alt, sizeof(alt), "res/m%s", rel + 5);
+                if (dw8_archive_lookup(alt, out_idx, out_sz, out_mtime)) return 1;
+            }
+            if (dw8_archive_lookup(rel, out_idx, out_sz, out_mtime)) return 1;
+            char alt[256];
+            snprintf(alt, sizeof(alt), "res/m%s", rel + 5);
+            if (dw8_archive_lookup(alt, out_idx, out_sz, out_mtime)) return 1;
+            return 0;
+        }
+        if (rlen >= 9u && strncasecmp(rel, "res/e", 5) == 0 &&
+            strchr(rel + 5, '/') == NULL && strcasecmp(rel + rlen - 4u, ".bin") == 0) {
+            if (dw8_archive_lookup(rel, out_idx, out_sz, out_mtime)) return 1;
+            char alt[256];
+            snprintf(alt, sizeof(alt), "res/j%s", rel + 5);
+            if (dw8_archive_lookup(alt, out_idx, out_sz, out_mtime)) return 1;
+            return 0;
+        }
+    }
+    return dw8_archive_lookup(win_path, out_idx, out_sz, out_mtime);
 }
 
 int dw8_vfs_file_exists(const char *rel_path) {
     if (!rel_path || !rel_path[0]) return 0;
     char host_path[1024];
     if (dw8_win32_resolve_path(rel_path, host_path, sizeof(host_path), 0) == 0) {
-        struct stat st;
-        if (stat(host_path, &st) == 0 && S_ISREG(st.st_mode)) {
-            return 1;
+        if (!dw8_archive_is_mounted() || strcmp(host_path, g_game_dir) != 0) {
+            struct stat st;
+            if (stat(host_path, &st) == 0 && S_ISREG(st.st_mode)) {
+                return 1;
+            }
         }
+    }
+    if (archive_lookup_with_sd_fallback(rel_path, NULL, NULL, NULL)) {
+        return 1;
     }
     return dpk_lookup(rel_path, NULL);
 }
 
 int dw8_vfs_get_dpk_stats(int *out_part_count, int *out_entry_count) {
     dpk_ensure_loaded();
-    pthread_mutex_lock(&g_dpk_lock);
+    pthread_rwlock_rdlock(&g_dpk_rwlock);
     if (out_part_count)  *out_part_count  = (int)g_dpk_part_count;
     if (out_entry_count) *out_entry_count = (int)g_dpk_total_entries;
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
     return 0;
 }
 
@@ -1596,10 +1787,21 @@ static int is_critical_save_basename(const char *path) {
     const char *base2 = strrchr(path, '\\');
     if (base2 && (!base || base2 > base)) base = base2;
     base = base ? (base + 1) : path;
-    return (strcasecmp(base, "save.dat") == 0 ||
-            strcasecmp(base, "inputmap1.dat") == 0 ||
-            strcasecmp(base, "inputmap2.dat") == 0 ||
-            strcasecmp(base, "inputmapm.dat") == 0);
+    if (strcasecmp(base, "save.dat") == 0 ||
+        strcasecmp(base, "inputmap1.dat") == 0 ||
+        strcasecmp(base, "inputmap2.dat") == 0 ||
+        strcasecmp(base, "inputmapm.dat") == 0) {
+        return 1;
+    }
+    if ((strcasestr(path, "dw8_save") != NULL || strcasestr(path, "TecmoKoei") != NULL) &&
+        strcasestr(base, ".tmp") == NULL && strcasestr(base, ".bak") == NULL) {
+        size_t blen = strlen(base);
+        if (blen >= 4u && (strcasecmp(base + blen - 4u, ".dat") == 0 ||
+                           strcasecmp(base + blen - 4u, ".sav") == 0)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void fsync_parent_dir(const char *file_path) {
@@ -1751,10 +1953,33 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
         save_maybe_recover_from_bak(host_path);
     }
 
-    /* Mod override priority: check loose file on disk first; if missing & read-only, try virtual .dpk */
+    /* Mod override priority: check loose file on disk first; if missing & read-only, try mounted archive -> virtual .dpk */
     if (!is_writable_open && (disp == 3 || disp == 4)) {
         struct stat loose_st;
-        if (stat(host_path, &loose_st) != 0 || !S_ISREG(loose_st.st_mode)) {
+        int on_disk = (!dw8_archive_is_mounted() || strcmp(host_path, g_game_dir) != 0) &&
+                      (stat(host_path, &loose_st) == 0 && S_ISREG(loose_st.st_mode));
+        if (!on_disk) {
+            uint32_t arc_idx = 0u, arc_mtime = 0u;
+            uint64_t arc_sz = 0ull;
+            if (archive_lookup_with_sd_fallback(win_path, &arc_idx, &arc_sz, &arc_mtime)) {
+                kobj_t *obj = NULL;
+                uint32_t h = htbl_alloc(HOBJ_FILE, &obj);
+                if (!h) {
+                    dw8_set_last_error(c, DW8_ERROR_NOT_ENOUGH_MEMORY);
+                    return 0xFFFFFFFFu;
+                }
+                obj->u.file.fd            = -1;
+                obj->u.file.is_dpk        = 1;
+                obj->u.file.is_arc_vfs    = 1;
+                obj->u.file.arc_entry_idx = arc_idx;
+                obj->u.file.arc_mtime     = arc_mtime;
+                obj->u.file.dpk_fd        = -1;
+                obj->u.file.dpk_base      = 0ull;
+                obj->u.file.dpk_size      = arc_sz;
+                obj->u.file.dpk_pos       = 0ull;
+                dw8_set_last_error(c, DW8_ERROR_SUCCESS);
+                return h;
+            }
             dpk_hit_t hit;
             if (dpk_lookup(win_path, &hit)) {
                 kobj_t *obj = NULL;
@@ -1763,12 +1988,15 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
                     dw8_set_last_error(c, DW8_ERROR_NOT_ENOUGH_MEMORY);
                     return 0xFFFFFFFFu;
                 }
-                obj->u.file.fd       = -1;
-                obj->u.file.is_dpk   = 1;
-                obj->u.file.dpk_fd   = hit.fd;
-                obj->u.file.dpk_base = hit.offset;
-                obj->u.file.dpk_size = hit.size;
-                obj->u.file.dpk_pos  = 0ull;
+                obj->u.file.fd            = -1;
+                obj->u.file.is_dpk        = 1;
+                obj->u.file.is_arc_vfs    = hit.is_arc;
+                obj->u.file.arc_entry_idx = hit.arc_entry_idx;
+                obj->u.file.arc_mtime     = 0u;
+                obj->u.file.dpk_fd        = hit.fd;
+                obj->u.file.dpk_base      = hit.offset;
+                obj->u.file.dpk_size      = hit.size;
+                obj->u.file.dpk_pos       = 0ull;
                 dw8_set_last_error(c, DW8_ERROR_SUCCESS);
                 return h;
             }
@@ -1796,6 +2024,17 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
     int fd = -1;
     char tmp_save[1040] = "";
     if (atomic_save) {
+        struct stat st_exist;
+        int exists_on_disk = (stat(host_path, &st_exist) == 0);
+        if (disp == 1 /* CREATE_NEW */ && exists_on_disk) {
+            dw8_set_last_error(c, DW8_ERROR_FILE_EXISTS);
+            return 0xFFFFFFFFu;
+        }
+        if ((disp == 3 /* OPEN_EXISTING */ || disp == 5 /* TRUNCATE_EXISTING */) &&
+            !exists_on_disk) {
+            dw8_set_last_error(c, DW8_ERROR_FILE_NOT_FOUND);
+            return 0xFFFFFFFFu;
+        }
         snprintf(tmp_save, sizeof(tmp_save), "%s.tmp", host_path);
         int tmp_flags = (flags & O_ACCMODE) | O_CREAT | O_TRUNC;
         fd = open(tmp_save, tmp_flags, 0644);
@@ -1804,6 +2043,7 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
             if (orig_fd >= 0) {
                 (void)copy_file_contents_fd(orig_fd, fd);
                 close(orig_fd);
+                (void)lseek(fd, 0, SEEK_SET);
             }
         }
     } else {
@@ -1813,7 +2053,10 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
     if (fd < 0) {
         fprintf(stderr, "[file] CreateFile(\"%s\" -> \"%s\") FAILED (%s)\n",
                 win_path, host_path, strerror(errno));
-        dw8_set_last_error(c, (errno == ENOENT) ? DW8_ERROR_FILE_NOT_FOUND : DW8_ERROR_ACCESS_DENIED);
+        uint32_t err = DW8_ERROR_ACCESS_DENIED;
+        if (errno == ENOENT) err = DW8_ERROR_FILE_NOT_FOUND;
+        else if (errno == EEXIST) err = DW8_ERROR_FILE_EXISTS;
+        dw8_set_last_error(c, err);
         return 0xFFFFFFFFu; /* INVALID_HANDLE_VALUE */
     }
 
@@ -1916,6 +2159,18 @@ static void find_add_item_unique(kobj_t *obj, const char *name, uint32_t attrs, 
     it->mtime = mtime;
 }
 
+typedef struct {
+    kobj_t     *obj;
+    const char *pat_part;
+} find_arc_ctx_t;
+
+static void find_arc_enum_cb(const char *name, int is_dir, uint64_t size, uint32_t mtime, void *ud) {
+    find_arc_ctx_t *ctx = (find_arc_ctx_t *)ud;
+    if (fnmatch(ctx->pat_part, name, FNM_CASEFOLD) == 0) {
+        find_add_item_unique(ctx->obj, name, is_dir ? 0x10u : 0x80u, size, (uint64_t)mtime);
+    }
+}
+
 static int find_collect_matches(kobj_t *obj, const char *wp) {
     char dir_part[1024], pat_part[256], hp[1024];
     const char *sep = strrchr(wp, '\\');
@@ -1957,7 +2212,15 @@ static int find_collect_matches(kobj_t *obj, const char *wp) {
         closedir(d);
     }
 
-    /* 2. Virtual .dpk entries (deduplicated against loose hits) */
+    /* 2. Mounted archive entries */
+    if (dw8_archive_is_mounted()) {
+        find_arc_ctx_t ctx = { obj, pat_part };
+        if (dw8_archive_enum_dir(dir_part, find_arc_enum_cb, &ctx)) {
+            any_source = 1;
+        }
+    }
+
+    /* 3. Virtual .dpk entries (deduplicated against loose hits) */
     char dir_key[64];
     if (dpk_normalize_rel_path(dir_part, dir_key, sizeof(dir_key), 1)) {
         dpk_ensure_loaded();
@@ -1970,7 +2233,7 @@ static int find_collect_matches(kobj_t *obj, const char *wp) {
             int n = snprintf(prefix, sizeof(prefix), "%s/", dir_key);
             if (n > 0 && (size_t)n < sizeof(prefix)) plen = (size_t)n;
         }
-        pthread_mutex_lock(&g_dpk_lock);
+        pthread_rwlock_rdlock(&g_dpk_rwlock);
         for (uint32_t p = 0u; p < g_dpk_part_count; ++p) {
             const dpk_part_t *part = &g_dpk_parts[p];
             uint32_t idx = (plen > 0u) ? dpk_lower_bound_part(part, prefix) : 0u;
@@ -1997,7 +2260,7 @@ static int find_collect_matches(kobj_t *obj, const char *wp) {
                 }
             }
         }
-        pthread_mutex_unlock(&g_dpk_lock);
+        pthread_rwlock_unlock(&g_dpk_rwlock);
     }
 
     return any_source;
@@ -2307,9 +2570,10 @@ void dw8_win32_shutdown(void) {
     dw8_misc_win32_reset();
     dw8_steam_reset();
 
-    pthread_mutex_lock(&g_dpk_lock);
+    pthread_rwlock_wrlock(&g_dpk_rwlock);
     dpk_unload_locked();
-    pthread_mutex_unlock(&g_dpk_lock);
+    pthread_rwlock_unlock(&g_dpk_rwlock);
+    dw8_archive_unmount();
 
     __atomic_store_n(&g_exit_requested, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_exit_code, 0, __ATOMIC_RELAXED);
@@ -2486,6 +2750,7 @@ static void k32_HeapAlloc(CPU *c) {
     uint32_t flags = DW8_ARG(c, 1);
     uint32_t bytes = DW8_ARG(c, 2);
     uint32_t ptr = dw8_heap_alloc(bytes, (flags & 0x08u) != 0); /* HEAP_ZERO_MEMORY */
+    if (!ptr) dw8_set_last_error(c, DW8_ERROR_NOT_ENOUGH_MEMORY);
     DW8_RET_STDCALL(c, 3, ptr);
 }
 
@@ -2494,6 +2759,7 @@ static void k32_HeapReAlloc(CPU *c) {
     uint32_t mem   = DW8_ARG(c, 2);
     uint32_t bytes = DW8_ARG(c, 3);
     uint32_t ptr = dw8_heap_realloc(mem, bytes, (flags & 0x08u) != 0);
+    if (!ptr) dw8_set_last_error(c, DW8_ERROR_NOT_ENOUGH_MEMORY);
     DW8_RET_STDCALL(c, 4, ptr);
 }
 
@@ -2512,6 +2778,7 @@ static void k32_GlobalAlloc(CPU *c) {
     uint32_t flags = DW8_ARG(c, 0);
     uint32_t bytes = DW8_ARG(c, 1);
     uint32_t ptr = dw8_heap_alloc(bytes, (flags & 0x40u) != 0); /* GMEM_ZEROINIT */
+    if (!ptr) dw8_set_last_error(c, DW8_ERROR_NOT_ENOUGH_MEMORY);
     DW8_RET_STDCALL(c, 2, ptr);
 }
 
@@ -3061,12 +3328,21 @@ static void k32_QueryPerformanceCounter(CPU *c) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    if (dw8_dt_advance_monotonic_ns) {
+        ns = dw8_dt_advance_monotonic_ns(ns);
+    }
     if (va) wr64(va, ns);
     DW8_RET_STDCALL(c, 1, 1);
 }
 
 static void k32_GetTickCount(CPU *c) {
-    DW8_RET_STDCALL(c, 0, (uint32_t)dw8_monotonic_ms());
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint32_t ms = dw8_dt_advance_monotonic_ns
+                      ? (uint32_t)(dw8_dt_advance_monotonic_ns(ns) / 1000000ull)
+                      : (uint32_t)dw8_monotonic_ms();
+    DW8_RET_STDCALL(c, 0, ms);
 }
 
 static void k32_GetSystemTimeAsFileTime(CPU *c) {
@@ -3295,11 +3571,14 @@ static void k32_ReadFile(CPU *c) {
         uint64_t avail = (cur_off < obj->u.file.dpk_size) ? (obj->u.file.dpk_size - cur_off) : 0ull;
         size_t want = ((uint64_t)nbytes < avail) ? (size_t)nbytes : (size_t)avail;
         while (done < want) {
-            ssize_t r = pread(obj->u.file.dpk_fd, dst + done, want - done,
-                              (off_t)(obj->u.file.dpk_base + cur_off + (uint64_t)done));
+            ssize_t r = obj->u.file.is_arc_vfs
+                ? dw8_archive_pread_entry(obj->u.file.arc_entry_idx, dst + done, want - done,
+                                          obj->u.file.dpk_base + cur_off + (uint64_t)done)
+                : k32_pread64(obj->u.file.dpk_fd, dst + done, want - done,
+                              obj->u.file.dpk_base + cur_off + (uint64_t)done);
             if (r < 0) {
-                if (errno == EINTR) continue;
-                saved_errno = errno;
+                if (!obj->u.file.is_arc_vfs && errno == EINTR) continue;
+                saved_errno = obj->u.file.is_arc_vfs ? EIO : errno;
                 err = 1;
                 break;
             }
@@ -3319,7 +3598,7 @@ static void k32_ReadFile(CPU *c) {
         int fd = obj->u.file.fd;
         uint64_t off = ((uint64_t)rd32(ovl_va + 12u) << 32) | (uint64_t)rd32(ovl_va + 8u);
         while (done < (size_t)nbytes) {
-            ssize_t r = pread(fd, dst + done, (size_t)nbytes - done, (off_t)(off + done));
+            ssize_t r = k32_pread64(fd, dst + done, (size_t)nbytes - done, off + (uint64_t)done);
             if (r < 0) {
                 if (errno == EINTR) continue;
                 saved_errno = errno;
@@ -3664,6 +3943,17 @@ static void k32_GetFileTime(CPU *c) {
         DW8_RET_STDCALL(c, 4, 0);
         return;
     }
+    if (obj->u.file.is_arc_vfs) {
+        uint64_t ft = obj->u.file.arc_mtime
+            ? unix_to_filetime((time_t)obj->u.file.arc_mtime, 0)
+            : unix_to_filetime((time_t)1700000000LL, 0);
+        htbl_release(obj);
+        if (c_va) wr64(c_va, ft);
+        if (a_va) wr64(a_va, ft);
+        if (w_va) wr64(w_va, ft);
+        DW8_RET_STDCALL(c, 4, 1);
+        return;
+    }
     int fd = obj->u.file.is_dpk ? obj->u.file.dpk_fd : obj->u.file.fd;
     struct stat st;
     int rc = fstat(fd, &st);
@@ -3695,9 +3985,18 @@ static uint32_t query_file_attributes_common(CPU *c, const char *wp) {
     char hp[1024];
     dw8_win32_resolve_path(wp, hp, sizeof(hp), 0);
     save_maybe_recover_from_bak(hp);
+    if (dw8_archive_is_mounted() && strcmp(hp, g_game_dir) == 0) {
+        return 0x10u; /* Mounted archive root behaves as directory */
+    }
     struct stat st;
     if (stat(hp, &st) == 0) {
         return S_ISDIR(st.st_mode) ? 0x10u : 0x80u;
+    }
+    if (archive_lookup_with_sd_fallback(wp, NULL, NULL, NULL)) {
+        return 0x80u; /* FILE_ATTRIBUTE_NORMAL */
+    }
+    if (dw8_archive_is_dir_prefix(wp)) {
+        return 0x10u; /* FILE_ATTRIBUTE_DIRECTORY */
     }
     if (dpk_lookup(wp, NULL)) {
         return 0x80u; /* FILE_ATTRIBUTE_NORMAL */
@@ -4533,9 +4832,187 @@ static void k32_lstrcmpW(CPU *c) {
 }
 
 /* ============================================================================
- * Registration of all 122 KERNEL32.dll imports
+ * Bionic / ARMv9.2 NEON CRT Overrides (+nosve, zero MOPS, _orig fallback)
+ * ============================================================================ */
+void *dw8_neon_memcpy(void *dst, const void *src, size_t len) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (len >= 64u) {
+        uint8x16x4_t v = vld1q_u8_x4(s);
+        vst1q_u8_x4(d, v);
+        s += 64u;
+        d += 64u;
+        len -= 64u;
+    }
+    while (len >= 16u) {
+        vst1q_u8(d, vld1q_u8(s));
+        s += 16u;
+        d += 16u;
+        len -= 16u;
+    }
+    while (len > 0u) {
+        *d++ = *s++;
+        len--;
+    }
+    return dst;
+#else
+    return memcpy(dst, src, len);
+#endif
+}
+
+void *dw8_neon_memmove(void *dst, const void *src, size_t len) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d == s || len == 0u) return dst;
+    if (d < s || d >= s + len) {
+        return dw8_neon_memcpy(dst, src, len);
+    }
+    d += len;
+    s += len;
+    while (len >= 64u) {
+        s -= 64u;
+        d -= 64u;
+        uint8x16x4_t v = vld1q_u8_x4(s);
+        vst1q_u8_x4(d, v);
+        len -= 64u;
+    }
+    while (len >= 16u) {
+        s -= 16u;
+        d -= 16u;
+        vst1q_u8(d, vld1q_u8(s));
+        len -= 16u;
+    }
+    while (len > 0u) {
+        *--d = *--s;
+        len--;
+    }
+    return dst;
+#else
+    return memmove(dst, src, len);
+#endif
+}
+
+void *dw8_neon_memset(void *dst, int val, size_t len) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    uint8_t *d = (uint8_t *)dst;
+    uint8_t b = (uint8_t)(val & 0xFF);
+    if (len >= 16u) {
+        uint8x16_t v = vdupq_n_u8(b);
+        uint8x16x4_t v4 = { { v, v, v, v } };
+        while (len >= 64u) {
+            vst1q_u8_x4(d, v4);
+            d += 64u;
+            len -= 64u;
+        }
+        while (len >= 16u) {
+            vst1q_u8(d, v);
+            d += 16u;
+            len -= 16u;
+        }
+    }
+    while (len > 0u) {
+        *d++ = b;
+        len--;
+    }
+    return dst;
+#else
+    return memset(dst, val, len);
+#endif
+}
+
+DW8_WEAK_ORIG void L_005B1DD0_orig(CPU *c) {
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t src = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0u && dst && src &&
+        dw8_mem_check_guest_range((uint64_t)dst, (uint64_t)len) == 0 &&
+        dw8_mem_check_guest_range((uint64_t)src, (uint64_t)len) == 0) {
+        memmove(DW8_PTR(dst), DW8_PTR(src), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+DW8_WEAK_ORIG void L_005B3A90_orig(CPU *c) {
+    L_005B1DD0_orig(c);
+}
+
+DW8_WEAK_ORIG void L_005B3910_orig(CPU *c) {
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t val = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0u && dst &&
+        dw8_mem_check_guest_range((uint64_t)dst, (uint64_t)len) == 0) {
+        memset(DW8_PTR(dst), (int)(val & 0xFFu), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+void dw8_crt_neon_memcpy(CPU *c) {
+    if (dw8_hook_is_disabled("crt_memcpy")) {
+        L_005B1DD0_orig(c);
+        return;
+    }
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t src = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0u && dst && src &&
+        dw8_mem_check_guest_range((uint64_t)dst, (uint64_t)len) == 0 &&
+        dw8_mem_check_guest_range((uint64_t)src, (uint64_t)len) == 0) {
+        dw8_neon_memmove(DW8_PTR(dst), DW8_PTR(src), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+void dw8_crt_neon_memmove(CPU *c) {
+    if (dw8_hook_is_disabled("crt_memmove")) {
+        L_005B3A90_orig(c);
+        return;
+    }
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t src = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0u && dst && src &&
+        dw8_mem_check_guest_range((uint64_t)dst, (uint64_t)len) == 0 &&
+        dw8_mem_check_guest_range((uint64_t)src, (uint64_t)len) == 0) {
+        dw8_neon_memmove(DW8_PTR(dst), DW8_PTR(src), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+void dw8_crt_neon_memset(CPU *c) {
+    if (dw8_hook_is_disabled("crt_memset")) {
+        L_005B3910_orig(c);
+        return;
+    }
+    uint32_t dst = rd32(c->esp + 4u);
+    uint32_t val = rd32(c->esp + 8u);
+    uint32_t len = rd32(c->esp + 12u);
+    if (len > 0u && dst &&
+        dw8_mem_check_guest_range((uint64_t)dst, (uint64_t)len) == 0) {
+        dw8_neon_memset(DW8_PTR(dst), (int)(val & 0xFFu), (size_t)len);
+    }
+    c->eax = dst;
+    c->esp += 4u;
+}
+
+/* ============================================================================
+ * Registration of all 122 KERNEL32.dll imports + NEON CRT hooks
  * ============================================================================ */
 void dw8_register_kernel32_shims(void) {
+    {
+        dw8_lifted_fn orig_mcpy = L_005B1DD0_orig;
+        dw8_lifted_fn orig_mmov = L_005B3A90_orig;
+        dw8_lifted_fn orig_mset = L_005B3910_orig;
+        (void)dw8_register_hook("crt_memcpy",  0x005B1DD0u, dw8_crt_neon_memcpy,  &orig_mcpy);
+        (void)dw8_register_hook("crt_memmove", 0x005B3A90u, dw8_crt_neon_memmove, &orig_mmov);
+        (void)dw8_register_hook("crt_memset",  0x005B3910u, dw8_crt_neon_memset,  &orig_mset);
+    }
 #define REG_K32(fn) dw8_register_import("KERNEL32.dll", #fn, k32_##fn)
     REG_K32(CloseHandle);
     REG_K32(CreateEventA);

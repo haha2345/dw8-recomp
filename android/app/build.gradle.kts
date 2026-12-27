@@ -7,19 +7,19 @@ plugins {
 
 android {
     namespace = "com.dw8recomp"
-    compileSdk = 34
-    ndkVersion = "27.2.12479018"
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     val prebuiltJniLibsDir = providers.gradleProperty("dw8PrebuiltJniLibs").orNull
 
     defaultConfig {
         applicationId = "com.dw8recomp"
         minSdk = 29
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 1
-        versionName = "0.2.0-rp6"
+        versionName = "0.3.0-y700"
 
-        // Retroid Pocket 6 (Snapdragon 8 Gen 2 / Adreno 740) is strictly arm64-v8a.
+        // Lenovo Legion Y700 Gen 5 (Snapdragon 8 Elite Gen 5 / Adreno 840) is strictly arm64-v8a.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -31,15 +31,14 @@ android {
                     arguments(
                         "-DANDROID_STL=c++_shared",
                         "-DANDROID_PLATFORM=android-29",
-                        "-DDW8_ENABLE_DXVK_NATIVE=ON",
                         "-DDW8_ENABLE_FAUDIO=ON",
                         "-DDW8_ENABLE_SDL2=ON",
                         "-DDW8_ENABLE_FFMPEG=ON",
                         "-DDW8_ENABLE_THINLTO=ON",
                         "-DDW8_LINK_LIFTED_ARCHIVE=ON"
                     )
-                    cFlags("-O3", "-march=armv8.5-a+crypto+fp16+dotprod", "-mtune=cortex-x3")
-                    cppFlags("-O3", "-std=c++20", "-march=armv8.5-a+crypto+fp16+dotprod", "-mtune=cortex-x3")
+                    cFlags("-O3", "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve", "-mtune=cortex-x4")
+                    cppFlags("-O3", "-std=c++20", "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve", "-mtune=cortex-x4")
                 }
             }
         }
@@ -54,16 +53,16 @@ android {
             }
             val ksPath = System.getenv("DW8_KEYSTORE_PATH")
                 ?: ksProps.getProperty("storeFile")
-                ?: rootProject.file("keystore/dw8_rp6_release.jks").absolutePath
+                ?: "${System.getProperty("user.home")}/.android/debug.keystore"
             val ksFile = file(ksPath)
             if (ksFile.exists()) {
                 storeFile = ksFile
                 storePassword = System.getenv("DW8_KEYSTORE_PASS")
                     ?: ksProps.getProperty("storePassword")
-                    ?: "dw8recomp_rp6_release"
+                    ?: "android"
                 keyAlias = System.getenv("DW8_KEY_ALIAS")
                     ?: ksProps.getProperty("keyAlias")
-                    ?: "dw8rp6"
+                    ?: "androiddebugkey"
                 keyPassword = System.getenv("DW8_KEY_PASS")
                     ?: ksProps.getProperty("keyPassword")
                     ?: storePassword
@@ -89,11 +88,8 @@ android {
         }
     }
 
-    // CRITICAL for bylaws/libadrenotools:
-    // libadrenotools installs hook libraries (libmain_hook.so, libhook_impl.so,
-    // libfile_redirect_hook.so, libgsl_alloc_hook.so) into applicationInfo.nativeLibraryDir.
-    // useLegacyPackaging = true ensures Android extracts all .so files from the APK into
-    // nativeLibraryDir at install time instead of mmap'ing them directly from the APK.
+    // Extract native .so libraries into nativeLibraryDir at install time
+    // (compatible with prebuilt libSDL2.so / libc++_shared.so / libdw8recomp.so).
     packaging {
         jniLibs {
             useLegacyPackaging = true

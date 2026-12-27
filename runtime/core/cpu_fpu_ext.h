@@ -1,18 +1,156 @@
 /*
  * runtime/core/cpu_fpu_ext.h
  *
- * Extended x87 FPU, BCD, and indirect-jump helpers for dw8-recomp lifted C
- * translation units. Kept separate from runtime/core/cpu.h so lifted chunks
- * can evolve independently of the shared core CPU header.
+ * Extended x87 FPU, BCD, Fast/Strict dual-mode (__float128 / 128-bit long double),
+ * and indirect-jump helpers for dw8-recomp lifted C translation units.
  */
 #ifndef DW8_RECOMP_CPU_FPU_EXT_H
 #define DW8_RECOMP_CPU_FPU_EXT_H
 
+#include <float.h>
 #include "cpu.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* ---- 128-bit extended precision type for DW8_X87_STRICT mode ----
+ * On AArch64 (Android/Linux AAPCS64), `long double` is IEEE 754 binary128
+ * (LDBL_MANT_DIG == 113). On x86_64, `__float128` provides binary128. */
+#if defined(__aarch64__) || (defined(__LDBL_MANT_DIG__) && (__LDBL_MANT_DIG__ >= 113))
+typedef long double dw8_fpu_ext_t;
+#elif defined(__SIZEOF_FLOAT128__)
+typedef __float128 dw8_fpu_ext_t;
+#else
+typedef long double dw8_fpu_ext_t;
+#endif
+
+static inline int dw8_x87_is_strict(void) {
+#ifdef DW8_X87_STRICT
+    return 1;
+#else
+    static int cached = -1;
+    if (DW8_UNLIKELY(cached < 0)) {
+        const char *e = getenv("DW8_X87_STRICT");
+        cached = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+    }
+    return cached;
+#endif
+}
+
+/* Thread-local 128-bit x87 shadow stack for Strict mode */
+static _Thread_local dw8_fpu_ext_t g_dw8_x87_ext[8];
+static _Thread_local uint64_t      g_dw8_x87_shadow_bits[8];
+
+static inline dw8_fpu_ext_t dw8_x87_get_ext(const CPU *c, int rel_idx) {
+    int phys = (c->fpu_top + rel_idx) & 7;
+    uint64_t cur_bits = 0;
+    memcpy(&cur_bits, &c->st[phys], sizeof(double));
+    if (g_dw8_x87_shadow_bits[phys] == cur_bits) {
+        return g_dw8_x87_ext[phys];
+    }
+    return (dw8_fpu_ext_t)c->st[phys];
+}
+
+static inline void dw8_x87_set_ext(CPU *c, int rel_idx, dw8_fpu_ext_t val) {
+    int phys = (c->fpu_top + rel_idx) & 7;
+    double d = (double)val;
+    c->st[phys] = d;
+    g_dw8_x87_ext[phys] = val;
+    memcpy(&g_dw8_x87_shadow_bits[phys], &d, sizeof(double));
+}
+
+static inline void fpush_strict(CPU * __restrict c, dw8_fpu_ext_t v) {
+    c->fpu_top = (c->fpu_top - 1) & 7;
+    c->fpu_sw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
+    dw8_x87_set_ext(c, 0, v);
+}
+
+static inline dw8_fpu_ext_t fpop_strict(CPU * __restrict c) {
+    dw8_fpu_ext_t v = dw8_x87_get_ext(c, 0);
+    c->fpu_top = (c->fpu_top + 1) & 7;
+    c->fpu_sw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
+    return v;
+}
+
+static inline dw8_fpu_ext_t _dw8_rdf80_ext(uint8_t * __restrict m, uint32_t a) {
+    unsigned char b[10];
+    memcpy(b, DW8_PTR_M(m, a), 10);
+    uint64_t mant;
+    uint16_t se;
+    memcpy(&mant, b, 8);
+    memcpy(&se, b + 8, 2);
+    int sign = (se >> 15) & 1;
+    int exp  = se & 0x7FFF;
+    if (exp == 0 && mant == 0) return sign ? -(dw8_fpu_ext_t)0.0 : (dw8_fpu_ext_t)0.0;
+    if (exp == 0x7FFF) {
+        if (mant << 1) return (dw8_fpu_ext_t)NAN;
+        return sign ? -(dw8_fpu_ext_t)INFINITY : (dw8_fpu_ext_t)INFINITY;
+    }
+    /* Scale 64-bit integer significand by 2^(exp - 16383 - 63) exactly in binary128 */
+    dw8_fpu_ext_t mag = (dw8_fpu_ext_t)mant;
+    int shift = exp - 16383 - 63;
+    dw8_fpu_ext_t scale = 1.0;
+    if (shift > 0) {
+        while (shift >= 30) { scale *= (dw8_fpu_ext_t)(1ULL << 30); shift -= 30; }
+        if (shift > 0) scale *= (dw8_fpu_ext_t)(1ULL << shift);
+        mag *= scale;
+    } else if (shift < 0) {
+        shift = -shift;
+        while (shift >= 30) { scale *= (dw8_fpu_ext_t)(1ULL << 30); shift -= 30; }
+        if (shift > 0) scale *= (dw8_fpu_ext_t)(1ULL << shift);
+        mag /= scale;
+    }
+    return sign ? -mag : mag;
+}
+
+static inline dw8_fpu_ext_t fpu_binop_strict(CPU *c, dw8_fpu_ext_t a, dw8_fpu_ext_t b, char op) {
+    dw8_fpu_ext_t r;
+    switch (op) {
+        case '+': r = a + b; break;
+        case '-': r = a - b; break;
+        case '*': r = a * b; break;
+        default:  r = a / b; break;
+    }
+    if (op == '/' && b == (dw8_fpu_ext_t)0.0) {
+        fpu_raise(c, (a == (dw8_fpu_ext_t)0.0 || isnan((double)a)) ? FPU_EXC_IE : FPU_EXC_ZE);
+    } else if (isnan((double)r)) {
+        fpu_raise(c, FPU_EXC_IE);
+    } else if (isinf((double)r)) {
+        fpu_raise(c, FPU_EXC_OE);
+    } else {
+        double rd = (double)r;
+        if (fpu_is_denormal(rd)) {
+            fpu_raise(c, FPU_EXC_DE | FPU_EXC_UE);
+        }
+        if ((dw8_fpu_ext_t)rd != r) {
+            fpu_raise(c, FPU_EXC_PE);
+        }
+    }
+    if (fpu_is_denormal((double)a) || fpu_is_denormal((double)b)) {
+        fpu_raise(c, FPU_EXC_DE);
+    }
+    return r;
+}
+
+static inline dw8_fpu_ext_t fpu_sqrt_strict(CPU *c, dw8_fpu_ext_t a) {
+    double da = (double)a;
+    if (da < 0.0 || isnan(da)) {
+        fpu_raise(c, FPU_EXC_IE);
+        return (dw8_fpu_ext_t)NAN;
+    }
+    /* One Newton-Raphson refinement in 128-bit precision from sqrt(da) */
+    dw8_fpu_ext_t r = (dw8_fpu_ext_t)sqrt(da);
+    if (r > (dw8_fpu_ext_t)0.0 && !isinf((double)r)) {
+        r = (dw8_fpu_ext_t)0.5 * (r + a / r);
+        r = (dw8_fpu_ext_t)0.5 * (r + a / r);
+    }
+    if ((dw8_fpu_ext_t)(double)r != r) {
+        fpu_raise(c, FPU_EXC_PE);
+    }
+    if (fpu_is_denormal(da)) fpu_raise(c, FPU_EXC_DE);
+    return r;
+}
 
 /*
  * x87 FXAM: examine ST(0) and update FPU status word condition codes:
@@ -98,11 +236,11 @@ static inline void _dw8_op_frstor(uint8_t * __restrict m, CPU * __restrict c, ui
 }
 
 static inline void op_fnsave(CPU * __restrict c, uint32_t addr) {
-    _dw8_op_fnsave(g_dw8_mem_base, c, addr);
+    _dw8_op_fnsave(DW8_MEM_BASE_PTR, c, addr);
 }
 
 static inline void op_frstor(CPU * __restrict c, uint32_t addr) {
-    _dw8_op_frstor(g_dw8_mem_base, c, addr);
+    _dw8_op_frstor(DW8_MEM_BASE_PTR, c, addr);
 }
 
 #ifdef DW8_USE_LOCAL_MEM

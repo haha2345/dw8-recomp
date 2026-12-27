@@ -195,3 +195,11 @@ python3 ./tools/asset_check/verify_dw8_assets.py --game-dir /path/to/DW8_RP6_Dep
 - [17 项画质与音频注册表 Schema 规范](docs/config_registry_spec.md)
 - [Android ARM64 NDK 构建与免 Root Turnip 指南](docs/android_build_guide.md)
 - [Phase 1 ~ Phase 5 里程碑技术报告](docs/phase5_milestone_report.md)
+- [已标定 WSL2 Y700 Gen 5 仿真环境工作流（固定入口）](docs/y700_wsl2_calibrated_sim_workflow.md) · [AGENTS.md](AGENTS.md)
+
+## Y700 Gen 5 已标定 WSL2 仿真环境（后续移植固定入口）
+
+```bash
+bash ~/workspace/dw8-recomp/tools/sim/run_y700_calibrated_sim.sh --sync-from-win --mode full --workers 6 --sync-to-win
+```
+详见 [AGENTS.md](AGENTS.md) 与 [docs/y700_wsl2_calibrated_sim_workflow.md](docs/y700_wsl2_calibrated_sim_workflow.md)。

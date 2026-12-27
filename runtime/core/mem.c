@@ -1,11 +1,14 @@
 /*
  * runtime/core/mem.c
  *
- * Implements the flat 4 GiB guest virtual address window, demand-committed
- * pages, TIB/stack allocators, COM arena, and segregated-freelist guest heap.
+ * Implements the flat 4 GiB guest virtual address window, strict <0x80000000
+ * governance, demand-committed 2 MiB THP pages, TIB/stack allocators, COM
+ * arena, O(1) TLSF general heap (0x10000000..0x58000000, 1,152 MiB), and
+ * 640 MiB streaming isolation pool (0x58000000..0x80000000).
  */
 #define _GNU_SOURCE
 #include "mem.h"
+#include "../sim/y700_sim.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -14,6 +17,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+#ifndef MADV_HUGEPAGE
+#define MADV_HUGEPAGE 14
+#endif
 
 /* Defined for cpu.h */
 uint8_t *g_dw8_mem_base = NULL;
@@ -47,12 +54,13 @@ static uint32_t         g_com_cursor   = DW8_COM_ARENA_BASE;
 static uint32_t         g_com_committed = DW8_COM_ARENA_BASE;
 
 /*
- * Heap state: O(1) boundary-tag coalescing + doubly-linked segregated bins +
- * non-empty bin bitmap + wilderness contraction + MADV_DONTNEED page release.
+ * O(1) Two-Level Segregated Fit (TLSF) allocator with boundary-tag coalescing,
+ * 16-byte payload alignment, 2 MiB MADV_HUGEPAGE commits, and MADV_DONTNEED.
  */
 #define DW8_HEAP_MAGIC_ALLOC        0x44573848u /* "DW8H" */
 #define DW8_HEAP_MAGIC_FREE         0x44573846u /* "DW8F" */
-#define DW8_HEAP_NUM_BINS           28
+#define DW8_TLSF_FL_COUNT           26
+#define DW8_TLSF_SL_COUNT           16
 #define DW8_HEAP_SIZE_MASK          (~0xFu)
 #define DW8_HEAP_FLAG_PREV_FREE     0x1u
 #define DW8_HEAP_DONTNEED_THRESHOLD (256u * 1024u)
@@ -66,17 +74,39 @@ typedef struct {
 
 _Static_assert(sizeof(dw8_heap_hdr_t) == 16, "dw8_heap_hdr_t must remain 16 bytes for SSE/NEON alignment");
 
-static pthread_mutex_t g_heap_lock       = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t g_page_size              = 4096u;
-static uint32_t g_heap_cursor            = DW8_HEAP_BASE;
-static uint32_t g_heap_committed         = DW8_HEAP_BASE;
-static uint32_t g_heap_bin_bitmap        = 0u;
-static uint32_t g_heap_bins[DW8_HEAP_NUM_BINS];
-static uint32_t g_heap_free_blocks       = 0u;
-static uint64_t g_heap_free_bytes        = 0ull;
-static uint64_t g_heap_coalesce_merges   = 0ull;
-static uint64_t g_heap_dontneed_calls    = 0ull;
-static uint64_t g_heap_dontneed_bytes    = 0ull;
+typedef struct {
+    pthread_mutex_t lock;
+    uint32_t base_va;
+    uint32_t end_va;
+    uint32_t cursor_va;
+    uint32_t committed_va;
+    uint32_t fl_bitmap;
+    uint16_t sl_bitmap[DW8_TLSF_FL_COUNT];
+    uint32_t bins[DW8_TLSF_FL_COUNT][DW8_TLSF_SL_COUNT];
+    uint32_t free_blocks;
+    uint64_t free_bytes;
+    uint64_t coalesce_merges;
+    uint64_t dontneed_calls;
+    uint64_t dontneed_bytes;
+    uint64_t thp_advised_bytes;
+    uint64_t rejected_2gb;
+} dw8_tlsf_arena_t;
+
+static uint32_t g_page_size = 4096u;
+static dw8_tlsf_arena_t g_general_arena = {
+    .lock    = PTHREAD_MUTEX_INITIALIZER,
+    .base_va = DW8_TLSF_BASE,
+    .end_va  = DW8_TLSF_END,
+    .cursor_va = DW8_TLSF_BASE,
+    .committed_va = DW8_TLSF_BASE,
+};
+static dw8_tlsf_arena_t g_stream_arena = {
+    .lock    = PTHREAD_MUTEX_INITIALIZER,
+    .base_va = DW8_STREAM_POOL_BASE,
+    .end_va  = DW8_STREAM_POOL_END,
+    .cursor_va = DW8_STREAM_POOL_BASE,
+    .committed_va = DW8_STREAM_POOL_BASE,
+};
 
 static int prot_to_posix(int prot) {
     int p = 0;
@@ -86,56 +116,80 @@ static int prot_to_posix(int prot) {
     return p ? p : PROT_NONE;
 }
 
-static uint32_t align_up_u32(uint32_t v, uint32_t align) {
+static inline uint32_t align_up_u32(uint32_t v, uint32_t align) {
     return (v + (align - 1u)) & ~(align - 1u);
 }
 
-/* Floor log2 bin: bin i holds block_size in [16<<i, 32<<i), so every block in bin > i fits. */
-static inline int heap_bin_index(uint32_t block_size) {
-    uint32_t q = (block_size >= 16u) ? (block_size >> 4) : 1u;
-    int bin = 31 - __builtin_clz(q);
-    return (bin < DW8_HEAP_NUM_BINS) ? bin : (DW8_HEAP_NUM_BINS - 1);
+static inline void tlsf_mapping_insert(uint32_t size, int *out_fl, int *out_sl) {
+    if (size < 256u) {
+        *out_fl = 0;
+        *out_sl = (int)((size >= 16u ? (size - 16u) : 0u) >> 4);
+        return;
+    }
+    int fl_raw = 31 - __builtin_clz(size);
+    int fl = fl_raw - 7;
+    if (fl >= DW8_TLSF_FL_COUNT) fl = DW8_TLSF_FL_COUNT - 1;
+    int sl = (int)((size >> (fl_raw - 4)) ^ 16u);
+    *out_fl = fl;
+    *out_sl = sl & (DW8_TLSF_SL_COUNT - 1);
 }
 
-static inline void heap_write_footer(uint32_t hdr_va, uint32_t bsize) {
+static inline void tlsf_mapping_search(uint32_t size, int *out_fl, int *out_sl) {
+    if (size >= 256u) {
+        int fl_raw = 31 - __builtin_clz(size);
+        uint32_t round = (1u << (fl_raw - 4)) - 1u;
+        if (size <= UINT32_MAX - round) {
+            size += round;
+        }
+    }
+    tlsf_mapping_insert(size, out_fl, out_sl);
+}
+
+static inline void tlsf_write_footer(uint32_t hdr_va, uint32_t bsize) {
     uint32_t total_span = (uint32_t)sizeof(dw8_heap_hdr_t) + bsize;
     *(uint32_t *)DW8_PTR(hdr_va + total_span - 4u) = total_span;
 }
 
-static inline void heap_bin_insert(uint32_t hdr_va) {
+static inline void tlsf_bin_insert(dw8_tlsf_arena_t *a, uint32_t hdr_va) {
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     uint32_t bsize = hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
-    int bin = heap_bin_index(bsize);
-    uint32_t head_va = g_heap_bins[bin];
+    int fl = 0, sl = 0;
+    tlsf_mapping_insert(bsize, &fl, &sl);
+    uint32_t head_va = a->bins[fl][sl];
 
     hdr->magic = DW8_HEAP_MAGIC_FREE;
     hdr->req_or_prev_free = 0u;
     hdr->next_free = head_va;
-    heap_write_footer(hdr_va, bsize);
+    tlsf_write_footer(hdr_va, bsize);
 
     if (head_va != 0u) {
         dw8_heap_hdr_t *head = (dw8_heap_hdr_t *)DW8_PTR(head_va);
         head->req_or_prev_free = hdr_va;
     }
-    g_heap_bins[bin] = hdr_va;
-    g_heap_bin_bitmap |= (1u << bin);
-    g_heap_free_blocks++;
-    g_heap_free_bytes += bsize;
+    a->bins[fl][sl] = hdr_va;
+    a->sl_bitmap[fl] |= (uint16_t)(1u << sl);
+    a->fl_bitmap |= (1u << fl);
+    a->free_blocks++;
+    a->free_bytes += bsize;
 }
 
-static inline void heap_bin_remove(uint32_t hdr_va) {
+static inline void tlsf_bin_remove(dw8_tlsf_arena_t *a, uint32_t hdr_va) {
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     uint32_t bsize = hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
-    int bin = heap_bin_index(bsize);
+    int fl = 0, sl = 0;
+    tlsf_mapping_insert(bsize, &fl, &sl);
     uint32_t prev_va = hdr->req_or_prev_free;
     uint32_t next_va = hdr->next_free;
 
     if (prev_va != 0u) {
         ((dw8_heap_hdr_t *)DW8_PTR(prev_va))->next_free = next_va;
     } else {
-        g_heap_bins[bin] = next_va;
+        a->bins[fl][sl] = next_va;
         if (next_va == 0u) {
-            g_heap_bin_bitmap &= ~(1u << bin);
+            a->sl_bitmap[fl] &= (uint16_t)~(1u << sl);
+            if (a->sl_bitmap[fl] == 0u) {
+                a->fl_bitmap &= ~(1u << fl);
+            }
         }
     }
     if (next_va != 0u) {
@@ -143,12 +197,46 @@ static inline void heap_bin_remove(uint32_t hdr_va) {
     }
     hdr->req_or_prev_free = 0u;
     hdr->next_free = 0u;
-    g_heap_free_blocks--;
-    g_heap_free_bytes -= bsize;
+    a->free_blocks--;
+    a->free_bytes -= bsize;
 }
 
-static inline void heap_maybe_release_pages(uint32_t range_start, uint32_t range_end, uint32_t trigger_span) {
-    if (trigger_span < DW8_HEAP_DONTNEED_THRESHOLD || range_end <= range_start) {
+static inline uint32_t tlsf_find_suitable_block(dw8_tlsf_arena_t *a, uint32_t alloc_sz) {
+    /* Fast check on exact bin head first (O(1)) */
+    int ex_fl = 0, ex_sl = 0;
+    tlsf_mapping_insert(alloc_sz, &ex_fl, &ex_sl);
+    uint32_t cand = a->bins[ex_fl][ex_sl];
+    if (cand != 0u) {
+        dw8_heap_hdr_t *chdr = (dw8_heap_hdr_t *)DW8_PTR(cand);
+        if ((chdr->size_and_flags & DW8_HEAP_SIZE_MASK) >= alloc_sz) {
+            return cand;
+        }
+    }
+
+    /* Standard O(1) TLSF two-level bitmap lookup (guaranteed >= alloc_sz) */
+    int fl = 0, sl = 0;
+    tlsf_mapping_search(alloc_sz, &fl, &sl);
+    uint32_t sl_map = (uint32_t)a->sl_bitmap[fl] & (~0u << sl);
+    if (sl_map == 0u) {
+        uint32_t fl_map = (fl + 1 < DW8_TLSF_FL_COUNT)
+                              ? (a->fl_bitmap & (~0u << (fl + 1)))
+                              : 0u;
+        if (fl_map == 0u) {
+            return 0u;
+        }
+        fl = __builtin_ctz(fl_map);
+        sl_map = (uint32_t)a->sl_bitmap[fl];
+    }
+    sl = __builtin_ctz(sl_map);
+    return a->bins[fl][sl];
+}
+
+static inline void tlsf_maybe_release_pages(dw8_tlsf_arena_t *a,
+                                            uint32_t range_start,
+                                            uint32_t range_end,
+                                            uint32_t trigger_span,
+                                            uint32_t threshold) {
+    if (trigger_span < threshold || range_end <= range_start) {
         return;
     }
     uint32_t ps = g_page_size ? g_page_size : 4096u;
@@ -157,10 +245,51 @@ static inline void heap_maybe_release_pages(uint32_t range_start, uint32_t range
     if (p_end > p_start) {
         size_t len = (size_t)(p_end - p_start);
         if (madvise(g_dw8_mem_base + p_start, len, MADV_DONTNEED) == 0) {
-            g_heap_dontneed_calls++;
-            g_heap_dontneed_bytes += (uint64_t)len;
+            a->dontneed_calls++;
+            a->dontneed_bytes += (uint64_t)len;
         }
     }
+}
+
+static void tlsf_advise_thp_range(dw8_tlsf_arena_t *a, uint32_t start_va, uint32_t size) {
+    if (!g_dw8_mem_base || size < DW8_THP_CHUNK_SIZE) return;
+    uint64_t end_va = (uint64_t)start_va + (uint64_t)size;
+    uint64_t p_start = ((uint64_t)start_va + (DW8_THP_CHUNK_SIZE - 1u)) & ~((uint64_t)DW8_THP_CHUNK_SIZE - 1u);
+    uint64_t p_end   = end_va & ~((uint64_t)DW8_THP_CHUNK_SIZE - 1u);
+    if (p_end > p_start) {
+        size_t len = (size_t)(p_end - p_start);
+        (void)madvise(g_dw8_mem_base + p_start, len, MADV_HUGEPAGE);
+        a->thp_advised_bytes += (uint64_t)len;
+    }
+}
+
+static void tlsf_arena_reset(dw8_tlsf_arena_t *a, uint32_t base_va, uint32_t end_va) {
+    a->base_va           = base_va;
+    a->end_va            = end_va;
+    a->cursor_va         = base_va;
+    a->committed_va      = base_va;
+    a->fl_bitmap         = 0u;
+    a->free_blocks       = 0u;
+    a->free_bytes        = 0ull;
+    a->coalesce_merges   = 0ull;
+    a->dontneed_calls    = 0ull;
+    a->dontneed_bytes    = 0ull;
+    a->thp_advised_bytes = 0ull;
+    a->rejected_2gb      = 0ull;
+    memset(a->sl_bitmap, 0, sizeof(a->sl_bitmap));
+    memset(a->bins, 0, sizeof(a->bins));
+}
+
+int dw8_mem_check_guest_range(uint64_t va, uint64_t size) {
+    if (dw8_y700_sim_check_guest_addr(va, size) != 0) {
+        return -1;
+    }
+    if (va >= (uint64_t)DW8_HEAP_END || size > (uint64_t)DW8_HEAP_END ||
+        va + size > (uint64_t)DW8_HEAP_END) {
+        errno = ENOMEM;
+        return -1;
+    }
+    return 0;
 }
 
 int dw8_mem_init(void) {
@@ -178,24 +307,17 @@ int dw8_mem_init(void) {
         fprintf(stderr, "[mem] FATAL: mmap(4 GiB) failed: %s\n", strerror(errno));
         return -1;
     }
-    g_dw8_mem_base         = (uint8_t *)base;
-    g_image_delta          = 0;
-    g_tib_cursor           = DW8_TIB_BASE;
-    g_tib_free_cnt         = 0u;
-    g_stack_cursor         = DW8_STACK_END;
-    g_stack_free_cnt       = 0u;
-    g_heap_stack_cnt       = 0u;
-    g_com_cursor           = DW8_COM_ARENA_BASE;
-    g_com_committed        = DW8_COM_ARENA_BASE;
-    g_heap_cursor          = DW8_HEAP_BASE;
-    g_heap_committed       = DW8_HEAP_BASE;
-    g_heap_bin_bitmap      = 0u;
-    g_heap_free_blocks     = 0u;
-    g_heap_free_bytes      = 0ull;
-    g_heap_coalesce_merges = 0ull;
-    g_heap_dontneed_calls  = 0ull;
-    g_heap_dontneed_bytes  = 0ull;
-    memset(g_heap_bins, 0, sizeof(g_heap_bins));
+    g_dw8_mem_base   = (uint8_t *)base;
+    g_image_delta    = 0;
+    g_tib_cursor     = DW8_TIB_BASE;
+    g_tib_free_cnt   = 0u;
+    g_stack_cursor   = DW8_STACK_END;
+    g_stack_free_cnt = 0u;
+    g_heap_stack_cnt = 0u;
+    g_com_cursor     = DW8_COM_ARENA_BASE;
+    g_com_committed  = DW8_COM_ARENA_BASE;
+    tlsf_arena_reset(&g_general_arena, DW8_TLSF_BASE, DW8_TLSF_END);
+    tlsf_arena_reset(&g_stream_arena, DW8_STREAM_POOL_BASE, DW8_STREAM_POOL_END);
     return 0;
 }
 
@@ -215,8 +337,8 @@ int dw8_mem_commit(uint32_t va, uint32_t size, int prot) {
     if (!g_dw8_mem_base || size == 0) return -1;
     uint64_t start = (uint64_t)va & ~0xFFFull;
     uint64_t end   = ((uint64_t)va + (uint64_t)size + 0xFFFull) & ~0xFFFull;
-    if (end > DW8_MEM_WINDOW_SIZE) {
-        fprintf(stderr, "[mem] dw8_mem_commit out of 4 GiB window: va=0x%08x size=0x%x\n", va, size);
+    if (dw8_mem_check_guest_range(start, end - start) != 0) {
+        fprintf(stderr, "[mem] dw8_mem_commit rejected >=2GiB address: va=0x%08x size=0x%x\n", va, size);
         return -1;
     }
     if (mprotect(g_dw8_mem_base + start, (size_t)(end - start), prot_to_posix(prot)) != 0) {
@@ -382,47 +504,33 @@ uint32_t dw8_com_alloc(uint32_t size) {
     return va;
 }
 
-uint32_t dw8_heap_alloc(uint32_t size, int zero_init) {
-    if (DW8_UNLIKELY(size > (DW8_HEAP_END - DW8_HEAP_BASE - 64u))) {
-        fprintf(stderr, "[mem] OOM in guest heap: requested %u bytes\n", size);
-        return 0;
+static uint32_t tlsf_arena_alloc(dw8_tlsf_arena_t *a, uint32_t size, int zero_init) {
+    uint32_t max_span = a->end_va - a->base_va;
+    if (DW8_UNLIKELY(size > max_span - 64u)) {
+        pthread_mutex_lock(&a->lock);
+        a->rejected_2gb++;
+        pthread_mutex_unlock(&a->lock);
+        errno = ENOMEM;
+        fprintf(stderr, "[mem] Rejected >=2GiB / oversized alloc (%u bytes in [0x%08X..0x%08X))\n",
+                size, a->base_va, a->end_va);
+        return 0u;
     }
+
     uint32_t req = size;
     uint32_t alloc_sz = (size < 16u) ? 16u : align_up_u32(size, 16u);
-    int bin = heap_bin_index(alloc_sz);
     uint32_t hdr_size = (uint32_t)sizeof(dw8_heap_hdr_t);
 
-    pthread_mutex_lock(&g_heap_lock);
+    pthread_mutex_lock(&a->lock);
 
-    /* 1. Try first-fit within target bin, else O(1) lookup in lowest non-empty higher bin */
-    uint32_t found_va = 0u;
-    if (g_heap_bin_bitmap & (1u << bin)) {
-        uint32_t cur_va = g_heap_bins[bin];
-        while (cur_va != 0u) {
-            dw8_heap_hdr_t *cur = (dw8_heap_hdr_t *)DW8_PTR(cur_va);
-            if ((cur->size_and_flags & DW8_HEAP_SIZE_MASK) >= alloc_sz) {
-                found_va = cur_va;
-                break;
-            }
-            cur_va = cur->next_free;
-        }
-    }
-    if (found_va == 0u && (bin + 1) < DW8_HEAP_NUM_BINS) {
-        uint32_t higher_mask = g_heap_bin_bitmap & (~0u << (bin + 1));
-        if (higher_mask != 0u) {
-            int hbin = __builtin_ctz(higher_mask);
-            found_va = g_heap_bins[hbin];
-        }
-    }
-
+    /* 1. O(1) two-level bitmap lookup */
+    uint32_t found_va = tlsf_find_suitable_block(a, alloc_sz);
     if (found_va != 0u) {
-        heap_bin_remove(found_va);
+        tlsf_bin_remove(a, found_va);
         dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(found_va);
         uint32_t bsize = hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
         uint32_t prev_flag = hdr->size_and_flags & DW8_HEAP_FLAG_PREV_FREE;
 
         if (bsize - alloc_sz >= (hdr_size + 16u)) {
-            /* Split oversized free block and return remainder to its bin */
             uint32_t rem_va = found_va + hdr_size + alloc_sz;
             uint32_t rem_bsize = bsize - alloc_sz - hdr_size;
 
@@ -432,11 +540,11 @@ uint32_t dw8_heap_alloc(uint32_t size, int zero_init) {
             hdr->next_free = 0u;
 
             dw8_heap_hdr_t *rem_hdr = (dw8_heap_hdr_t *)DW8_PTR(rem_va);
-            rem_hdr->size_and_flags = rem_bsize; /* front block is allocated -> PREV_FREE = 0 */
-            heap_bin_insert(rem_va);
+            rem_hdr->size_and_flags = rem_bsize;
+            tlsf_bin_insert(a, rem_va);
 
             uint32_t after_rem = rem_va + hdr_size + rem_bsize;
-            if (after_rem < g_heap_cursor) {
+            if (after_rem < a->cursor_va) {
                 ((dw8_heap_hdr_t *)DW8_PTR(after_rem))->size_and_flags |= DW8_HEAP_FLAG_PREV_FREE;
             }
         } else {
@@ -446,52 +554,57 @@ uint32_t dw8_heap_alloc(uint32_t size, int zero_init) {
             hdr->next_free = 0u;
 
             uint32_t after_va = found_va + hdr_size + bsize;
-            if (after_va < g_heap_cursor) {
+            if (after_va < a->cursor_va) {
                 ((dw8_heap_hdr_t *)DW8_PTR(after_va))->size_and_flags &= ~DW8_HEAP_FLAG_PREV_FREE;
             }
         }
 
         uint32_t payload_va = found_va + hdr_size;
-        pthread_mutex_unlock(&g_heap_lock);
+        pthread_mutex_unlock(&a->lock);
         if (zero_init && req > 0u) {
             memset(DW8_PTR(payload_va), 0, req);
         }
         return payload_va;
     }
 
-    /* 2. Bump allocate from guest heap wilderness (block below g_heap_cursor is always allocated) */
+    /* 2. Bump allocate from wilderness with strict <0x80000000 check & 2 MiB THP chunks */
     uint32_t total = hdr_size + alloc_sz;
-    if ((uint64_t)g_heap_cursor + (uint64_t)total > (uint64_t)DW8_HEAP_END) {
-        pthread_mutex_unlock(&g_heap_lock);
-        fprintf(stderr, "[mem] OOM in guest heap: requested %u bytes\n", size);
-        return 0;
+    if ((uint64_t)a->cursor_va + (uint64_t)total > (uint64_t)a->end_va ||
+        dw8_mem_check_guest_range((uint64_t)a->cursor_va, (uint64_t)total) != 0) {
+        a->rejected_2gb++;
+        pthread_mutex_unlock(&a->lock);
+        errno = ENOMEM;
+        fprintf(stderr, "[mem] OOM / <2GiB boundary reached in [0x%08X..0x%08X): req=%u\n",
+                a->base_va, a->end_va, size);
+        return 0u;
     }
 
-    uint32_t hdr_va = g_heap_cursor;
-    uint32_t new_cursor = g_heap_cursor + total;
-    if (new_cursor > g_heap_committed) {
-        uint32_t commit_chunk = 1024u * 1024u; /* 1 MiB granularity */
-        uint32_t needed = align_up_u32(new_cursor - g_heap_committed, 0x10000u);
-        if (needed < commit_chunk) needed = commit_chunk;
-        if ((uint64_t)g_heap_committed + (uint64_t)needed > (uint64_t)DW8_HEAP_END) {
-            needed = DW8_HEAP_END - g_heap_committed;
+    uint32_t hdr_va = a->cursor_va;
+    uint32_t new_cursor = a->cursor_va + total;
+    if (new_cursor > a->committed_va) {
+        uint32_t needed = align_up_u32(new_cursor - a->committed_va, DW8_THP_CHUNK_SIZE);
+        if (needed < DW8_THP_CHUNK_SIZE) needed = DW8_THP_CHUNK_SIZE;
+        if ((uint64_t)a->committed_va + (uint64_t)needed > (uint64_t)a->end_va) {
+            needed = a->end_va - a->committed_va;
         }
-        if (dw8_mem_commit(g_heap_committed, needed, DW8_PROT_RW) != 0) {
-            pthread_mutex_unlock(&g_heap_lock);
-            return 0;
+        uint32_t commit_start = a->committed_va;
+        if (dw8_mem_commit(commit_start, needed, DW8_PROT_RW) != 0) {
+            pthread_mutex_unlock(&a->lock);
+            return 0u;
         }
-        g_heap_committed += needed;
+        tlsf_advise_thp_range(a, commit_start, needed);
+        a->committed_va += needed;
     }
-    g_heap_cursor = new_cursor;
+    a->cursor_va = new_cursor;
 
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     hdr->magic = DW8_HEAP_MAGIC_ALLOC;
     hdr->req_or_prev_free = req;
-    hdr->size_and_flags = alloc_sz; /* PREV_FREE = 0 */
+    hdr->size_and_flags = alloc_sz;
     hdr->next_free = 0u;
 
     uint32_t payload_va = hdr_va + hdr_size;
-    pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_unlock(&a->lock);
 
     if (zero_init && req > 0u) {
         memset(DW8_PTR(payload_va), 0, req);
@@ -499,39 +612,39 @@ uint32_t dw8_heap_alloc(uint32_t size, int zero_init) {
     return payload_va;
 }
 
-uint32_t dw8_heap_size(uint32_t ptr) {
+static uint32_t tlsf_arena_size(dw8_tlsf_arena_t *a, uint32_t ptr) {
     uint32_t hdr_size = (uint32_t)sizeof(dw8_heap_hdr_t);
-    if ((ptr & 15u) != 0u || ptr < DW8_HEAP_BASE + hdr_size || ptr >= DW8_HEAP_END) {
+    if ((ptr & 15u) != 0u || ptr < a->base_va + hdr_size || ptr >= a->end_va) {
         return 0xFFFFFFFFu;
     }
     uint32_t hdr_va = ptr - hdr_size;
-    pthread_mutex_lock(&g_heap_lock);
-    if (hdr_va >= g_heap_cursor) {
-        pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_lock(&a->lock);
+    if (hdr_va >= a->cursor_va) {
+        pthread_mutex_unlock(&a->lock);
         return 0xFFFFFFFFu;
     }
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     uint32_t sz = (hdr->magic == DW8_HEAP_MAGIC_ALLOC) ? hdr->req_or_prev_free : 0xFFFFFFFFu;
-    pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_unlock(&a->lock);
     return sz;
 }
 
-int dw8_heap_free(uint32_t ptr) {
+static int tlsf_arena_free(dw8_tlsf_arena_t *a, uint32_t ptr) {
     if (ptr == 0u) return 1;
     uint32_t hdr_size = (uint32_t)sizeof(dw8_heap_hdr_t);
-    if ((ptr & 15u) != 0u || ptr < DW8_HEAP_BASE + hdr_size || ptr >= DW8_HEAP_END) {
+    if ((ptr & 15u) != 0u || ptr < a->base_va + hdr_size || ptr >= a->end_va) {
         return 0;
     }
     uint32_t hdr_va = ptr - hdr_size;
 
-    pthread_mutex_lock(&g_heap_lock);
-    if (hdr_va >= g_heap_cursor) {
-        pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_lock(&a->lock);
+    if (hdr_va >= a->cursor_va) {
+        pthread_mutex_unlock(&a->lock);
         return 0;
     }
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     if (hdr->magic != DW8_HEAP_MAGIC_ALLOC) {
-        pthread_mutex_unlock(&g_heap_lock);
+        pthread_mutex_unlock(&a->lock);
         return 0;
     }
 
@@ -540,81 +653,89 @@ int dw8_heap_free(uint32_t ptr) {
 
     /* 1. O(1) forward coalesce with next physical neighbor if free */
     uint32_t next_va = hdr_va + hdr_size + bsize;
-    if (next_va < g_heap_cursor) {
+    if (next_va < a->cursor_va) {
         dw8_heap_hdr_t *next_hdr = (dw8_heap_hdr_t *)DW8_PTR(next_va);
         if (next_hdr->magic == DW8_HEAP_MAGIC_FREE) {
             uint32_t next_bsize = next_hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
-            heap_bin_remove(next_va);
+            tlsf_bin_remove(a, next_va);
             next_hdr->magic = 0u;
             bsize += hdr_size + next_bsize;
-            g_heap_coalesce_merges++;
+            a->coalesce_merges++;
         }
     }
 
     /* 2. O(1) backward coalesce with previous physical neighbor via boundary-tag footer */
-    if (prev_flag != 0u && hdr_va > DW8_HEAP_BASE) {
+    if (prev_flag != 0u && hdr_va > a->base_va) {
         uint32_t prev_span = *(const uint32_t *)DW8_PTR(hdr_va - 4u);
         if (prev_span >= (hdr_size + 16u) && (prev_span & 15u) == 0u &&
-            hdr_va >= DW8_HEAP_BASE + prev_span) {
+            hdr_va >= a->base_va + prev_span) {
             uint32_t prev_va = hdr_va - prev_span;
             dw8_heap_hdr_t *prev_hdr = (dw8_heap_hdr_t *)DW8_PTR(prev_va);
             uint32_t prev_bsize = prev_hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
             if (prev_hdr->magic == DW8_HEAP_MAGIC_FREE && (hdr_size + prev_bsize) == prev_span) {
-                heap_bin_remove(prev_va);
+                tlsf_bin_remove(a, prev_va);
                 hdr->magic = 0u;
                 hdr_va = prev_va;
                 hdr = prev_hdr;
                 bsize = prev_bsize + hdr_size + bsize;
                 prev_flag = hdr->size_and_flags & DW8_HEAP_FLAG_PREV_FREE;
-                g_heap_coalesce_merges++;
+                a->coalesce_merges++;
             }
         }
     }
 
-    /* 3. If coalesced block reaches top of wilderness, contract g_heap_cursor directly */
+    /* 3. If coalesced block reaches top of wilderness, contract cursor directly */
     uint32_t after_va = hdr_va + hdr_size + bsize;
-    if (after_va == g_heap_cursor) {
+    if (after_va == a->cursor_va) {
         hdr->magic = 0u;
-        uint32_t old_cursor = g_heap_cursor;
-        g_heap_cursor = hdr_va;
-        heap_maybe_release_pages(g_heap_cursor, old_cursor, old_cursor - g_heap_cursor);
-        pthread_mutex_unlock(&g_heap_lock);
+        uint32_t old_cursor = a->cursor_va;
+        a->cursor_va = hdr_va;
+        tlsf_maybe_release_pages(a, a->cursor_va, old_cursor,
+                                 old_cursor - a->cursor_va,
+                                 DW8_HEAP_DONTNEED_THRESHOLD);
+        pthread_mutex_unlock(&a->lock);
         return 1;
     }
 
-    /* 4. Interior free block: set PREV_FREE on next physical block, link into bin, release >=256 KiB core pages */
+    /* 4. Interior free block: set PREV_FREE on next physical block, link into TLSF bin */
     hdr->size_and_flags = bsize | prev_flag;
     ((dw8_heap_hdr_t *)DW8_PTR(after_va))->size_and_flags |= DW8_HEAP_FLAG_PREV_FREE;
-    heap_bin_insert(hdr_va);
-    heap_maybe_release_pages(hdr_va + hdr_size, after_va - 4u, bsize);
+    tlsf_bin_insert(a, hdr_va);
+    tlsf_maybe_release_pages(a, hdr_va + hdr_size, after_va - 4u,
+                             bsize, DW8_HEAP_DONTNEED_THRESHOLD);
 
-    pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_unlock(&a->lock);
     return 1;
 }
 
-uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
+static uint32_t tlsf_arena_realloc(dw8_tlsf_arena_t *a, uint32_t ptr, uint32_t new_size, int zero_init) {
     if (ptr == 0u) {
-        return dw8_heap_alloc(new_size, zero_init);
+        return tlsf_arena_alloc(a, new_size, zero_init);
     }
     uint32_t hdr_size = (uint32_t)sizeof(dw8_heap_hdr_t);
-    if ((ptr & 15u) != 0u || ptr < DW8_HEAP_BASE + hdr_size || ptr >= DW8_HEAP_END) {
-        return 0;
+    if ((ptr & 15u) != 0u || ptr < a->base_va + hdr_size || ptr >= a->end_va) {
+        return 0u;
     }
-    if (DW8_UNLIKELY(new_size > (DW8_HEAP_END - DW8_HEAP_BASE - 64u))) {
-        return 0;
+    uint32_t max_span = a->end_va - a->base_va;
+    if (DW8_UNLIKELY(new_size > max_span - 64u)) {
+        pthread_mutex_lock(&a->lock);
+        a->rejected_2gb++;
+        pthread_mutex_unlock(&a->lock);
+        errno = ENOMEM;
+        return 0u;
     }
     uint32_t new_alloc_sz = (new_size < 16u) ? 16u : align_up_u32(new_size, 16u);
     uint32_t hdr_va = ptr - hdr_size;
 
-    pthread_mutex_lock(&g_heap_lock);
-    if (hdr_va >= g_heap_cursor) {
-        pthread_mutex_unlock(&g_heap_lock);
-        return 0;
+    pthread_mutex_lock(&a->lock);
+    if (hdr_va >= a->cursor_va) {
+        pthread_mutex_unlock(&a->lock);
+        return 0u;
     }
     dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(hdr_va);
     if (hdr->magic != DW8_HEAP_MAGIC_ALLOC) {
-        pthread_mutex_unlock(&g_heap_lock);
-        return 0;
+        pthread_mutex_unlock(&a->lock);
+        return 0u;
     }
     uint32_t old_req = hdr->req_or_prev_free;
     uint32_t bsize = hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
@@ -622,7 +743,7 @@ uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
 
     if (new_size <= bsize) {
         hdr->req_or_prev_free = new_size;
-        pthread_mutex_unlock(&g_heap_lock);
+        pthread_mutex_unlock(&a->lock);
         if (zero_init && new_size > old_req) {
             memset((uint8_t *)DW8_PTR(ptr) + old_req, 0, new_size - old_req);
         }
@@ -631,15 +752,15 @@ uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
 
     /* Try in-place expansion into an adjacent free right neighbor */
     uint32_t next_va = hdr_va + hdr_size + bsize;
-    if (next_va < g_heap_cursor) {
+    if (next_va < a->cursor_va) {
         dw8_heap_hdr_t *next_hdr = (dw8_heap_hdr_t *)DW8_PTR(next_va);
         if (next_hdr->magic == DW8_HEAP_MAGIC_FREE) {
             uint32_t next_bsize = next_hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
             uint32_t combined = bsize + hdr_size + next_bsize;
             if (combined >= new_alloc_sz) {
-                heap_bin_remove(next_va);
+                tlsf_bin_remove(a, next_va);
                 next_hdr->magic = 0u;
-                g_heap_coalesce_merges++;
+                a->coalesce_merges++;
 
                 if (combined - new_alloc_sz >= (hdr_size + 16u)) {
                     uint32_t rem_va = hdr_va + hdr_size + new_alloc_sz;
@@ -649,22 +770,22 @@ uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
 
                     dw8_heap_hdr_t *rem_hdr = (dw8_heap_hdr_t *)DW8_PTR(rem_va);
                     rem_hdr->size_and_flags = rem_bsize;
-                    heap_bin_insert(rem_va);
+                    tlsf_bin_insert(a, rem_va);
 
                     uint32_t after_rem = rem_va + hdr_size + rem_bsize;
-                    if (after_rem < g_heap_cursor) {
+                    if (after_rem < a->cursor_va) {
                         ((dw8_heap_hdr_t *)DW8_PTR(after_rem))->size_and_flags |= DW8_HEAP_FLAG_PREV_FREE;
                     }
                 } else {
                     hdr->size_and_flags = combined | prev_flag;
                     hdr->req_or_prev_free = new_size;
                     uint32_t after_va = hdr_va + hdr_size + combined;
-                    if (after_va < g_heap_cursor) {
+                    if (after_va < a->cursor_va) {
                         ((dw8_heap_hdr_t *)DW8_PTR(after_va))->size_and_flags &= ~DW8_HEAP_FLAG_PREV_FREE;
                     }
                 }
 
-                pthread_mutex_unlock(&g_heap_lock);
+                pthread_mutex_unlock(&a->lock);
                 if (zero_init && new_size > old_req) {
                     memset((uint8_t *)DW8_PTR(ptr) + old_req, 0, new_size - old_req);
                 }
@@ -672,28 +793,122 @@ uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
             }
         }
     }
-    pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_unlock(&a->lock);
 
-    uint32_t new_ptr = dw8_heap_alloc(new_size, zero_init);
-    if (!new_ptr) return 0;
+    uint32_t new_ptr = tlsf_arena_alloc(a, new_size, zero_init);
+    if (!new_ptr) return 0u;
     if (old_req > 0u) {
         memcpy(DW8_PTR(new_ptr), DW8_PTR(ptr), old_req);
     }
-    dw8_heap_free(ptr);
+    tlsf_arena_free(a, ptr);
     return new_ptr;
+}
+
+static void tlsf_reclaim_cold_pages(dw8_tlsf_arena_t *a, uint32_t min_span) {
+    if (!g_dw8_mem_base) return;
+    uint32_t hdr_size = (uint32_t)sizeof(dw8_heap_hdr_t);
+    pthread_mutex_lock(&a->lock);
+    uint32_t fl_map = a->fl_bitmap;
+    while (fl_map != 0u) {
+        int fl = __builtin_ctz(fl_map);
+        fl_map &= ~(1u << fl);
+        uint32_t sl_map = a->sl_bitmap[fl];
+        while (sl_map != 0u) {
+            int sl = __builtin_ctz(sl_map);
+            sl_map &= ~(1u << sl);
+            uint32_t cur_va = a->bins[fl][sl];
+            while (cur_va != 0u) {
+                dw8_heap_hdr_t *hdr = (dw8_heap_hdr_t *)DW8_PTR(cur_va);
+                uint32_t bsize = hdr->size_and_flags & DW8_HEAP_SIZE_MASK;
+                uint32_t after_va = cur_va + hdr_size + bsize;
+                if (bsize >= min_span) {
+                    tlsf_maybe_release_pages(a, cur_va + hdr_size, after_va - 4u, bsize, min_span);
+                }
+                cur_va = hdr->next_free;
+            }
+        }
+    }
+    /* Reclaim committed tail wilderness above cursor_va */
+    if (a->committed_va > a->cursor_va) {
+        tlsf_maybe_release_pages(a, a->cursor_va, a->committed_va,
+                                 a->committed_va - a->cursor_va, g_page_size);
+    }
+    pthread_mutex_unlock(&a->lock);
+}
+
+uint32_t dw8_heap_alloc(uint32_t size, int zero_init) {
+    return tlsf_arena_alloc(&g_general_arena, size, zero_init);
+}
+
+uint32_t dw8_heap_size(uint32_t ptr) {
+    if (ptr >= DW8_STREAM_POOL_BASE && ptr < DW8_STREAM_POOL_END) {
+        return tlsf_arena_size(&g_stream_arena, ptr);
+    }
+    return tlsf_arena_size(&g_general_arena, ptr);
+}
+
+int dw8_heap_free(uint32_t ptr) {
+    if (ptr >= DW8_STREAM_POOL_BASE && ptr < DW8_STREAM_POOL_END) {
+        return tlsf_arena_free(&g_stream_arena, ptr);
+    }
+    return tlsf_arena_free(&g_general_arena, ptr);
+}
+
+uint32_t dw8_heap_realloc(uint32_t ptr, uint32_t new_size, int zero_init) {
+    if (ptr >= DW8_STREAM_POOL_BASE && ptr < DW8_STREAM_POOL_END) {
+        return tlsf_arena_realloc(&g_stream_arena, ptr, new_size, zero_init);
+    }
+    return tlsf_arena_realloc(&g_general_arena, ptr, new_size, zero_init);
 }
 
 void dw8_heap_get_stats(dw8_heap_stats_t *out) {
     if (!out) return;
-    pthread_mutex_lock(&g_heap_lock);
-    out->cursor_va       = g_heap_cursor;
-    out->committed_va    = g_heap_committed;
-    out->free_blocks     = g_heap_free_blocks;
-    out->free_bytes      = g_heap_free_bytes;
-    out->coalesce_merges = g_heap_coalesce_merges;
-    out->dontneed_calls  = g_heap_dontneed_calls;
-    out->dontneed_bytes  = g_heap_dontneed_bytes;
-    pthread_mutex_unlock(&g_heap_lock);
+    pthread_mutex_lock(&g_general_arena.lock);
+    out->cursor_va       = g_general_arena.cursor_va;
+    out->committed_va    = g_general_arena.committed_va;
+    out->free_blocks     = g_general_arena.free_blocks;
+    out->free_bytes      = g_general_arena.free_bytes;
+    out->coalesce_merges = g_general_arena.coalesce_merges;
+    out->dontneed_calls  = g_general_arena.dontneed_calls;
+    out->dontneed_bytes  = g_general_arena.dontneed_bytes;
+    pthread_mutex_unlock(&g_general_arena.lock);
+}
+
+uint32_t dw8_stream_pool_alloc(uint32_t size, int zero_init) {
+    return tlsf_arena_alloc(&g_stream_arena, size, zero_init);
+}
+
+int dw8_stream_pool_free(uint32_t ptr) {
+    return tlsf_arena_free(&g_stream_arena, ptr);
+}
+
+uint32_t dw8_stream_pool_size(uint32_t ptr) {
+    return tlsf_arena_size(&g_stream_arena, ptr);
+}
+
+void dw8_mem_on_level_transition(void) {
+    uint32_t ps = g_page_size ? g_page_size : 4096u;
+    tlsf_reclaim_cold_pages(&g_stream_arena, ps);
+    tlsf_reclaim_cold_pages(&g_general_arena, 64u * 1024u);
+}
+
+void dw8_mem_get_gov_stats(dw8_mem_gov_stats_t *out) {
+    if (!out) return;
+    pthread_mutex_lock(&g_stream_arena.lock);
+    out->stream_cursor_va      = g_stream_arena.cursor_va;
+    out->stream_committed_va   = g_stream_arena.committed_va;
+    out->stream_free_blocks    = g_stream_arena.free_blocks;
+    out->stream_free_bytes     = g_stream_arena.free_bytes;
+    out->stream_dontneed_calls = g_stream_arena.dontneed_calls;
+    out->stream_dontneed_bytes = g_stream_arena.dontneed_bytes;
+    uint64_t thp_stream        = g_stream_arena.thp_advised_bytes;
+    uint64_t rej_stream        = g_stream_arena.rejected_2gb;
+    pthread_mutex_unlock(&g_stream_arena.lock);
+
+    pthread_mutex_lock(&g_general_arena.lock);
+    out->thp_advised_bytes     = thp_stream + g_general_arena.thp_advised_bytes;
+    out->rejected_2gb_allocs   = rej_stream + g_general_arena.rejected_2gb;
+    pthread_mutex_unlock(&g_general_arena.lock);
 }
 
 uint32_t dw8_guest_strdup(const char *s) {

@@ -333,8 +333,8 @@ static void u32_CreateWindowExW(CPU *c) {
 
     if (x == (int32_t)0x80000000u) x = 0;
     if (y == (int32_t)0x80000000u) y = 0;
-    if (w == (int32_t)0x80000000u || w <= 0) w = 1280;
-    if (h == (int32_t)0x80000000u || h <= 0) h = 720;
+    if (w == (int32_t)0x80000000u || w <= 0) w = 3040;
+    if (h == (int32_t)0x80000000u || h <= 0) h = 1904;
 
     char cname[128] = "", title[256] = "";
     if (cls_va >= 0x10000u)   read_win_wstr_smart(cls_va, cname, sizeof(cname));
@@ -492,17 +492,18 @@ static void u32_SetCursor(CPU *c) {
 
 static void u32_GetSystemMetrics(CPU *c) {
     int32_t idx = (int32_t)DW8_ARG(c, 0);
-    uint32_t scr_w = 1280u, scr_h = 720u;
+    uint32_t scr_w = 3040u, scr_h = 1904u;
 #ifdef __ANDROID__
     dw8_android_get_window_size(&scr_w, &scr_h);
-    if (scr_w < 1280u) scr_w = 1280u;
-    if (scr_h < 720u)  scr_h = 720u;
+    if (scr_w < 1920u) scr_w = 3040u;
+    if (scr_h < 1200u) scr_h = 1904u;
 #else
     pthread_mutex_lock(&g_u32_wnd_lock);
     for (int i = 0; i < DW8_MAX_HWNDS; ++i) {
-        if (g_hwnds[i].used && g_hwnds[i].w > (int32_t)scr_w && g_hwnds[i].h > (int32_t)scr_h) {
-            scr_w = (uint32_t)g_hwnds[i].w;
-            scr_h = (uint32_t)g_hwnds[i].h;
+        if (g_hwnds[i].used && g_hwnds[i].w > 0 && g_hwnds[i].h > 0) {
+            if ((uint32_t)g_hwnds[i].w > scr_w) scr_w = (uint32_t)g_hwnds[i].w;
+            if ((uint32_t)g_hwnds[i].h > scr_h) scr_h = (uint32_t)g_hwnds[i].h;
+            break;
         }
     }
     pthread_mutex_unlock(&g_u32_wnd_lock);

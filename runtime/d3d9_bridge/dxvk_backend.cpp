@@ -8,7 +8,7 @@
 #ifdef DW8_ENABLE_DXVK_NATIVE
 
 #include "dxvk_backend.h"
-#include "rp6_glyphs.h"
+#include "ui_glyphs.h"
 #include "../core/mem.h"
 #include "../win32/dw8_window_bridge.h"
 
@@ -26,6 +26,18 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+#if !defined(_WIN32) && !defined(__ANDROID__)
+#include <dlfcn.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern "C" {
+__attribute__((weak)) void  dw8_sdl_shutdown(void);
+__attribute__((weak)) void *dw8_sdl_create_window(uint32_t guest_hwnd, int width, int height, const char *title);
+}
+#endif
 
 #ifdef __ANDROID__
 extern "C" {
@@ -1146,12 +1158,34 @@ static void dump_backbuffer_to_ppm(IDirect3DDevice9 *dev, uint32_t frame_num, co
         }
     }
 
+    /* Y700 golden-frame reference scaling: output exact 3040x1904 P6 PPM via GPU StretchRect
+     * unless DW8_DXVK_KEEP_GUEST_SIZE=1 is explicitly requested. */
+    IDirect3DSurface9 *scaled_rt = nullptr;
+    const char *keep_sz = std::getenv("DW8_DXVK_KEEP_GUEST_SIZE");
+    const bool keep_guest = (keep_sz && keep_sz[0] == '1');
+    if (!keep_guest && (desc.Width != 3040u || desc.Height != 1904u)) {
+        hr = dev->CreateRenderTarget(3040u, 1904u, D3DFMT_A8R8G8B8,
+                                     D3DMULTISAMPLE_NONE, 0, FALSE, &scaled_rt, nullptr);
+        if (SUCCEEDED(hr) && scaled_rt) {
+            if (SUCCEEDED(dev->StretchRect(src_surf, nullptr, scaled_rt, nullptr, D3DTEXF_LINEAR))) {
+                src_surf = scaled_rt;
+                desc.Width = 3040u;
+                desc.Height = 1904u;
+                desc.Format = D3DFMT_A8R8G8B8;
+            } else {
+                scaled_rt->Release();
+                scaled_rt = nullptr;
+            }
+        }
+    }
+
     IDirect3DSurface9 *sys_surf = nullptr;
     hr = dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
                                           D3DPOOL_SYSTEMMEM, &sys_surf, nullptr);
     if (FAILED(hr) || !sys_surf) {
         std::fprintf(stderr, "[d3d9/dxvk] Frame dump #%u: CreateOffscreenPlainSurface failed (hr=0x%08X)\n",
                      frame_num, hr_u32(hr));
+        if (scaled_rt) scaled_rt->Release();
         if (resolved) resolved->Release();
         bb->Release();
         return;
@@ -1162,6 +1196,7 @@ static void dump_backbuffer_to_ppm(IDirect3DDevice9 *dev, uint32_t frame_num, co
         std::fprintf(stderr, "[d3d9/dxvk] Frame dump #%u: GetRenderTargetData failed (hr=0x%08X)\n",
                      frame_num, hr_u32(hr));
         sys_surf->Release();
+        if (scaled_rt) scaled_rt->Release();
         if (resolved) resolved->Release();
         bb->Release();
         return;
@@ -1213,9 +1248,72 @@ static void dump_backbuffer_to_ppm(IDirect3DDevice9 *dev, uint32_t frame_num, co
     }
 
     sys_surf->Release();
+    if (scaled_rt) scaled_rt->Release();
     if (resolved) resolved->Release();
     bb->Release();
 }
+
+#if !defined(_WIN32) && !defined(__ANDROID__)
+static pid_t g_dxvk_xvfb_pid = -1;
+
+static void stop_headless_xvfb(void) {
+    if (g_dxvk_xvfb_pid > 0) {
+        kill(g_dxvk_xvfb_pid, SIGTERM);
+        waitpid(g_dxvk_xvfb_pid, nullptr, 0);
+        g_dxvk_xvfb_pid = -1;
+    }
+}
+
+static void ensure_x11_wsi_for_dxvk(void) {
+    const char *vd = std::getenv("SDL_VIDEODRIVER");
+    const char *disp = std::getenv("DISPLAY");
+    void *sdl = dlopen("libSDL2-2.0.so.0", RTLD_LAZY);
+    if (!sdl) return;
+
+    using PfnGetDriver = const char *(*)(void);
+    auto pfn_drv = reinterpret_cast<PfnGetDriver>(dlsym(sdl, "SDL_GetCurrentVideoDriver"));
+    const char *cur_drv = pfn_drv ? pfn_drv() : nullptr;
+
+    const bool is_dummy_env = (vd && std::strcmp(vd, "dummy") == 0);
+    const bool is_dummy_cur = (cur_drv && std::strcmp(cur_drv, "dummy") == 0);
+    if (cur_drv && !is_dummy_cur && !is_dummy_env) {
+        return;
+    }
+
+    if (!disp || !disp[0]) {
+        for (int d = 96; d <= 110; ++d) {
+            char sock[64];
+            std::snprintf(sock, sizeof(sock), "/tmp/.X11-unix/X%d", d);
+            struct stat st{};
+            if (stat(sock, &st) == 0) continue;
+
+            char dstr[16];
+            std::snprintf(dstr, sizeof(dstr), ":%d", d);
+            pid_t pid = fork();
+            if (pid == 0) {
+                execlp("Xvfb", "Xvfb", dstr, "-screen", "0", "3040x1904x24", "-nolisten", "tcp", nullptr);
+                _exit(127);
+            }
+            if (pid > 0) {
+                g_dxvk_xvfb_pid = pid;
+                std::atexit(stop_headless_xvfb);
+                for (int t = 0; t < 150; ++t) {
+                    if (stat(sock, &st) == 0) break;
+                    usleep(10000);
+                }
+                setenv("DISPLAY", dstr, 1);
+                break;
+            }
+        }
+    }
+
+    if (dw8_sdl_shutdown) dw8_sdl_shutdown();
+    setenv("SDL_VIDEODRIVER", "x11", 1);
+    if (dw8_sdl_create_window) {
+        dw8_sdl_create_window(0x00200010u, 3040, 1904, "Dynasty Warriors 8 (dw8-recomp)");
+    }
+}
+#endif
 
 } /* anonymous namespace */
 
@@ -1351,6 +1449,9 @@ void dw8_dxvk_shutdown(void) {
     for (IUnknown *u : rel_resources) u->Release();
     for (IUnknown *u : rel_devices)   u->Release();
     for (IUnknown *u : rel_d3d9)      u->Release();
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    stop_headless_xvfb();
+#endif
 }
 
 void dw8_dxvk_set_dump_frame(uint32_t frame_num, const char *ppm_path) {
@@ -1435,6 +1536,9 @@ uint32_t dw8_dxvk_res_get_device(uint32_t guest_obj, uint32_t *out_dev_va) {
  * Direct3DCreate9 & IDirect3D9
  * ============================================================================ */
 int dw8_dxvk_direct3d_create9(uint32_t sdk_ver, uint32_t d3d_guest_va) {
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    ensure_x11_wsi_for_dxvk();
+#endif
     /* dxvk-native requires DXVK_WSI_DRIVER to select SDL2 WSI on Linux. */
     setenv("DXVK_WSI_DRIVER", "SDL2", 0);
 

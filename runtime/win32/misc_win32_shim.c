@@ -7,6 +7,9 @@
  *   - WINMM.dll    (5 imports: multimedia timer)
  *   - ole32.dll    (7 imports: COM init, CoTaskMem*, CoCreateInstance GUID router)
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "win32_common.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
@@ -18,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <sys/stat.h>
 
 /* ============================================================================
@@ -111,28 +115,33 @@ static void reg_load_config_ini(const char *ini_path) {
 static void reg_ensure_defaults(void) {
     if (g_reg_defaults_inited) return;
     g_reg_defaults_inited = 1;
-    /* Complete 17-key default config per docs/config_registry_spec.md (0=High/On/Anisotropic, 1=Medium, 2=Low/Off) */
-    reg_set_default_dword("Resolution", 3u);  /* 1280x720 (16:9) */
-    reg_set_default_dword("WindowMode", 1u);  /* Windowed */
-    reg_set_default_dword("Vsync",      1u);  /* 60 FPS */
-    reg_set_default_dword("Filter",     1u);  /* 0=Anisotropic 16x, 1=Trilinear, 2=Bilinear, 3=Point */
-    reg_set_default_dword("Setting",    1u);  /* 0=High, 1=Medium preset, 2=Low, 3=Custom */
-    reg_set_default_dword("Character",  1u);  /* 0=Most(150), 1=Many(100), 2=Normal(50) */
-    reg_set_default_dword("Fog",        1u);  /* 0=Farthest(1.0x), 1=Far(0.5x), 2=Normal(0.25x) */
-    reg_set_default_dword("LOD",        1u);  /* 0=High, 1=Medium, 2=Low */
-    reg_set_default_dword("Texture",    1u);  /* 0=High(+0 mip), 1=Medium(+1), 2=Low(+2) */
-    reg_set_default_dword("Shadow",     0u);  /* 0=On, 1=Off */
-    reg_set_default_dword("Shader",     1u);  /* 0=High, 1=Medium, 2=Low */
-    reg_set_default_dword("PostEffect", 1u);  /* 0=High(LightShaft+DoF+Bloom), 1=Sharp Bloom(No DoF), 2=Off */
+    /* Y700 Gen 5 (TB323FU) native 3040x1904 (16:10 @120Hz 2:1 -> 60 FPS) defaults */
+    reg_set_default_dword("Resolution",      10u);   /* 1920x1200 (16:10 Hor+ logical; Y700 native 3040x1904) */
+    reg_set_default_dword("NativeWidth",     3040u); /* Y700 native width */
+    reg_set_default_dword("NativeHeight",    1904u); /* Y700 native height */
+    reg_set_default_dword("TargetRefreshHz", 120u);
+    reg_set_default_dword("TargetFps",       60u);
+    reg_set_default_dword("DtNormalize",     1u);
+    reg_set_default_dword("WindowMode",      0u);    /* Borderless / Fullscreen native */
+    reg_set_default_dword("Vsync",           1u);    /* 60 FPS (120 Hz 2:1 pacing) */
+    reg_set_default_dword("Filter",          0u);    /* 0=Anisotropic 16x */
+    reg_set_default_dword("Setting",         0u);    /* 0=High */
+    reg_set_default_dword("Character",       0u);    /* 0=Most(150) */
+    reg_set_default_dword("Fog",             0u);    /* 0=Farthest(1.0x) */
+    reg_set_default_dword("LOD",             0u);    /* 0=High */
+    reg_set_default_dword("Texture",         0u);    /* 0=High(+0 mip) */
+    reg_set_default_dword("Shadow",          0u);    /* 0=On */
+    reg_set_default_dword("Shader",          0u);    /* 0=High */
+    reg_set_default_dword("PostEffect",      0u);    /* 0=On (High preset in Launch.exe) */
 #ifdef DW8_ENABLE_FFMPEG
-    reg_set_default_dword("MovieMode",  0u);  /* High quality FFmpeg cutscenes */
+    reg_set_default_dword("MovieMode",       0u);    /* High quality FFmpeg cutscenes */
 #else
-    reg_set_default_dword("MovieMode",  2u);  /* Skip DirectShow while keeping gallery unlocked */
+    reg_set_default_dword("MovieMode",       2u);    /* Skip DirectShow while keeping gallery unlocked */
 #endif
-    reg_set_default_dword("Language",   1u);  /* Default language */
-    reg_set_default_dword("BgmVolume",  15u);
-    reg_set_default_dword("SeVolume",   15u);
-    reg_set_default_dword("VoiceVolume",15u);
+    reg_set_default_dword("Language",        1u);    /* Default language */
+    reg_set_default_dword("BgmVolume",       15u);
+    reg_set_default_dword("SeVolume",        15u);
+    reg_set_default_dword("VoiceVolume",     15u);
 
     /* Apply Android/launcher INI overrides when DW8_CONFIG_INI is configured */
     reg_load_config_ini(getenv("DW8_CONFIG_INI"));
@@ -284,7 +293,7 @@ static void sh32_SHGetSpecialFolderPathA(CPU *c) {
     if (docs_env && docs_env[0]) {
         snprintf(save_dir, sizeof(save_dir), "%s", docs_env);
     } else {
-        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_game_dir());
+        snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", dw8_win32_get_writable_base_dir());
     }
     mkdir_p(save_dir);
     if (path_va) {
@@ -305,6 +314,97 @@ static void sh32_SHCreateDirectoryExA(CPU *c) {
  * WINMM.dll (5 imports)
  * ============================================================================ */
 static uint32_t g_next_mm_timer = 1u;
+static float    g_dt_target_fps = 60.0f;
+
+void dw8_misc_get_y700_native_res(uint32_t *out_w, uint32_t *out_h) {
+    if (out_w) *out_w = 3040u;
+    if (out_h) *out_h = 1904u;
+}
+
+void dw8_dt_set_target_fps(float target_fps) {
+    if (target_fps >= 20.0f && target_fps <= 240.0f) {
+        __atomic_store(&g_dt_target_fps, &target_fps, __ATOMIC_RELEASE);
+    }
+}
+
+float dw8_dt_normalize_sec(float raw_dt_sec) {
+    if (!(raw_dt_sec > 0.0f)) return 1.0f / 60.0f;
+    if (raw_dt_sec < (1.0f / 240.0f)) return 1.0f / 240.0f;
+    if (raw_dt_sec > 0.05f) return 0.05f; /* prevent physics/QTE step explosion on pause/hitch */
+    return raw_dt_sec;
+}
+
+float dw8_dt_get_scale(uint64_t frame_delta_ns) {
+    float raw_sec = (float)frame_delta_ns / 1000000000.0f;
+    float norm_sec = dw8_dt_normalize_sec(raw_sec);
+    float target_fps = 60.0f;
+    __atomic_load(&g_dt_target_fps, &target_fps, __ATOMIC_ACQUIRE);
+    if (target_fps < 20.0f) target_fps = 60.0f;
+    return norm_sec * target_fps;
+}
+
+static pthread_mutex_t g_dt_lock = PTHREAD_MUTEX_INITIALIZER;
+static int      g_dt_norm_inited = 0;
+static int      g_dt_norm_enabled = 1;
+static uint64_t g_dt_prev_raw_ns = 0ull;
+static uint64_t g_dt_prev_virt_ns = 0ull;
+
+static int reg_get_dt_normalize(void) {
+    uint32_t dt_norm = 1u;
+    pthread_mutex_lock(&g_reg_lock);
+    reg_ensure_defaults();
+    for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
+        if (g_reg_vals[i].used && strcasecmp(g_reg_vals[i].name, "DtNormalize") == 0 &&
+            g_reg_vals[i].size >= 4u) {
+            memcpy(&dt_norm, g_reg_vals[i].data, 4u);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_reg_lock);
+    return (dt_norm != 0u) ? 1 : 0;
+}
+
+uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
+    int init_enabled = 1;
+    if (__atomic_load_n(&g_dt_norm_inited, __ATOMIC_ACQUIRE) == 0) {
+        const char *force_orig = getenv("DW8_FORCE_ORIG");
+        const char *env = getenv("DW8_DT_NORMALIZE");
+        if (force_orig && force_orig[0] == '1' && force_orig[1] == '\0') {
+            init_enabled = 0;
+        } else if (env && env[0] == '0' && env[1] == '\0') {
+            init_enabled = 0;
+        } else if (env && env[0] == '1' && env[1] == '\0') {
+            init_enabled = 1;
+        } else {
+            init_enabled = reg_get_dt_normalize();
+        }
+    }
+    pthread_mutex_lock(&g_dt_lock);
+    if (!g_dt_norm_inited) {
+        g_dt_norm_enabled = init_enabled;
+        __atomic_store_n(&g_dt_norm_inited, 1, __ATOMIC_RELEASE);
+    }
+    if (!g_dt_norm_enabled) {
+        pthread_mutex_unlock(&g_dt_lock);
+        return raw_ns;
+    }
+    if (g_dt_prev_raw_ns == 0ull) {
+        g_dt_prev_raw_ns = raw_ns;
+        g_dt_prev_virt_ns = raw_ns;
+        pthread_mutex_unlock(&g_dt_lock);
+        return raw_ns;
+    }
+    uint64_t delta_ns = (raw_ns > g_dt_prev_raw_ns) ? (raw_ns - g_dt_prev_raw_ns) : 0ull;
+    if (delta_ns > 50000000ULL) {
+        /* Clamp frame hitches > 50 ms smoothly to 33.3 ms so cloth/cape/ragdoll physics & QTE timers stay stable */
+        delta_ns = 33333333ULL;
+    }
+    g_dt_prev_raw_ns = raw_ns;
+    g_dt_prev_virt_ns += delta_ns;
+    uint64_t out_ns = g_dt_prev_virt_ns;
+    pthread_mutex_unlock(&g_dt_lock);
+    return out_ns;
+}
 
 void dw8_misc_win32_reset(void) {
     pthread_mutex_lock(&g_reg_lock);
@@ -313,6 +413,14 @@ void dw8_misc_win32_reset(void) {
     g_reg_defaults_inited = 0;
     pthread_mutex_unlock(&g_reg_lock);
     g_next_mm_timer = 1u;
+    float fps = 60.0f;
+    __atomic_store(&g_dt_target_fps, &fps, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_dt_lock);
+    __atomic_store_n(&g_dt_norm_inited, 0, __ATOMIC_RELEASE);
+    g_dt_norm_enabled = 1;
+    g_dt_prev_raw_ns = 0ull;
+    g_dt_prev_virt_ns = 0ull;
+    pthread_mutex_unlock(&g_dt_lock);
 }
 
 uint32_t dw8_misc_get_language_id(void) {
@@ -330,7 +438,13 @@ uint32_t dw8_misc_get_language_id(void) {
     return (lang == 0u) ? 0u : 1u;
 }
 
-static void winmm_timeGetTime(CPU *c)     { DW8_RET_STDCALL(c, 0, (uint32_t)dw8_monotonic_ms()); }
+static void winmm_timeGetTime(CPU *c) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t raw_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint32_t ms = (uint32_t)(dw8_dt_advance_monotonic_ns(raw_ns) / 1000000ull);
+    DW8_RET_STDCALL(c, 0, ms);
+}
 static void winmm_timeBeginPeriod(CPU *c) { DW8_RET_STDCALL(c, 1, 0u); } /* TIMERR_NOERROR */
 static void winmm_timeEndPeriod(CPU *c)   { DW8_RET_STDCALL(c, 1, 0u); }
 static void winmm_timeSetEvent(CPU *c)    { DW8_RET_STDCALL(c, 5, g_next_mm_timer++); }

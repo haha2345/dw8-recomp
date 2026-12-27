@@ -1,0 +1,791 @@
+#ifndef DW8_VK_ADRENO_INTERNAL_H
+#define DW8_VK_ADRENO_INTERNAL_H
+
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#ifdef __ANDROID__
+#ifndef VK_USE_PLATFORM_ANDROID_KHR
+#define VK_USE_PLATFORM_ANDROID_KHR 1
+#endif
+#endif
+#include <vulkan/vulkan.h>
+
+#include "vk_adreno_backend.h"
+#include "sm3_spv_emit.h"
+#include "../ktgl_hook/ktgl_hook.h"
+#include "../sim/y700_sim.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+/* Compatibility definitions for VK_QCOM_tile_memory_heap if system/NDK headers lack them */
+#ifndef VK_QCOM_tile_memory_heap
+#define VK_QCOM_tile_memory_heap 1
+#define VK_QCOM_TILE_MEMORY_HEAP_EXTENSION_NAME "VK_QCOM_tile_memory_heap"
+#define VK_MEMORY_HEAP_TILE_MEMORY_BIT_QCOM   ((VkMemoryHeapFlagBits)0x00000008u)
+#define VK_MEMORY_PROPERTY_TILE_MEMORY_BIT_QCOM ((VkMemoryPropertyFlagBits)0x00000040u)
+#define VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM   ((VkImageUsageFlagBits)0x08000000u)
+#define VK_BUFFER_USAGE_TILE_MEMORY_BIT_QCOM  ((VkBufferUsageFlagBits)0x08000000u)
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TILE_MEMORY_HEAP_FEATURES_QCOM   ((VkStructureType)1000547000)
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TILE_MEMORY_HEAP_PROPERTIES_QCOM ((VkStructureType)1000547001)
+#define VK_STRUCTURE_TYPE_TILE_MEMORY_REQUIREMENTS_QCOM ((VkStructureType)1000547002)
+#define VK_STRUCTURE_TYPE_TILE_MEMORY_BIND_INFO_QCOM    ((VkStructureType)1000547003)
+#define VK_STRUCTURE_TYPE_TILE_MEMORY_SIZE_INFO_QCOM    ((VkStructureType)1000547004)
+
+typedef struct VkPhysicalDeviceTileMemoryHeapFeaturesQCOM {
+    VkStructureType sType;
+    void           *pNext;
+    VkBool32        tileMemoryHeap;
+} VkPhysicalDeviceTileMemoryHeapFeaturesQCOM;
+
+typedef struct VkPhysicalDeviceTileMemoryHeapPropertiesQCOM {
+    VkStructureType sType;
+    void           *pNext;
+    VkBool32        queueSubmitBoundary;
+    VkBool32        tileBufferTransfers;
+} VkPhysicalDeviceTileMemoryHeapPropertiesQCOM;
+
+typedef struct VkTileMemoryRequirementsQCOM {
+    VkStructureType sType;
+    void           *pNext;
+    VkDeviceSize    size;
+    VkDeviceSize    alignment;
+} VkTileMemoryRequirementsQCOM;
+
+typedef struct VkTileMemoryBindInfoQCOM {
+    VkStructureType sType;
+    const void     *pNext;
+    VkDeviceMemory  memory;
+} VkTileMemoryBindInfoQCOM;
+
+typedef void (VKAPI_PTR *PFN_vkCmdBindTileMemoryQCOM)(
+    VkCommandBuffer commandBuffer, const VkTileMemoryBindInfoQCOM *pTileMemoryBindInfo);
+#endif /* VK_QCOM_tile_memory_heap */
+
+#ifndef VK_KHR_dynamic_rendering_local_read
+#define VK_KHR_dynamic_rendering_local_read 1
+#define VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME "VK_KHR_dynamic_rendering_local_read"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR ((VkStructureType)1000232000)
+
+typedef struct VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR {
+    VkStructureType sType;
+    void           *pNext;
+    VkBool32        dynamicRenderingLocalRead;
+} VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR;
+#endif
+
+#ifndef VK_API_VERSION_1_4
+#define VK_API_VERSION_1_4 VK_MAKE_API_VERSION(0, 1, 4, 0)
+#endif
+
+namespace dw8::vk {
+
+/* Descriptor layout bindings matching sm3_spv_emit.cpp:
+ *   Set 0: b0=VS UBO (4448B), b1=PS UBO (4448B)
+ *   Set 1: b0..b15=PS samplers, b16..b19=VS VTF samplers
+ *   Set 2: b0..b4=local-read input attachments
+ *   Push Constants: 64 bytes (dw8_vk_push_constants_t)
+ */
+constexpr uint32_t kMaxSamplers = 20u;
+constexpr uint32_t kMaxRenderTargets = 4u;
+constexpr uint32_t kNullSurfaceId = 0xFFFFFFFFu;
+constexpr uint32_t kPrewarmMagicDw8Vk = 0x32563844u; /* "D8V2" (64-byte PsoKey with MRT) */
+constexpr uint32_t kPrewarmMagicCache = 0x43415056u;
+
+struct VkDispatch {
+    void *lib_handle = nullptr;
+    PFN_vkGetInstanceProcAddr pfn_vkGetInstanceProcAddr = nullptr;
+    PFN_vkCreateInstance pfn_vkCreateInstance = nullptr;
+    PFN_vkEnumerateInstanceExtensionProperties pfn_vkEnumerateInstanceExtensionProperties = nullptr;
+    PFN_vkEnumerateInstanceLayerProperties pfn_vkEnumerateInstanceLayerProperties = nullptr;
+
+    /* Instance */
+    PFN_vkDestroyInstance pfn_vkDestroyInstance = nullptr;
+    PFN_vkGetDeviceProcAddr pfn_vkGetDeviceProcAddr = nullptr;
+    PFN_vkEnumeratePhysicalDevices pfn_vkEnumeratePhysicalDevices = nullptr;
+    PFN_vkGetPhysicalDeviceProperties pfn_vkGetPhysicalDeviceProperties = nullptr;
+    PFN_vkGetPhysicalDeviceProperties2 pfn_vkGetPhysicalDeviceProperties2 = nullptr;
+    PFN_vkGetPhysicalDeviceFeatures2 pfn_vkGetPhysicalDeviceFeatures2 = nullptr;
+    PFN_vkGetPhysicalDeviceMemoryProperties pfn_vkGetPhysicalDeviceMemoryProperties = nullptr;
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties pfn_vkGetPhysicalDeviceQueueFamilyProperties = nullptr;
+    PFN_vkEnumerateDeviceExtensionProperties pfn_vkEnumerateDeviceExtensionProperties = nullptr;
+    PFN_vkGetPhysicalDeviceFormatProperties pfn_vkGetPhysicalDeviceFormatProperties = nullptr;
+    PFN_vkCreateDevice pfn_vkCreateDevice = nullptr;
+    PFN_vkDestroySurfaceKHR pfn_vkDestroySurfaceKHR = nullptr;
+    PFN_vkGetPhysicalDeviceSurfaceSupportKHR pfn_vkGetPhysicalDeviceSurfaceSupportKHR = nullptr;
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
+    PFN_vkGetPhysicalDeviceSurfaceFormatsKHR pfn_vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR pfn_vkGetPhysicalDeviceSurfacePresentModesKHR = nullptr;
+#ifdef __ANDROID__
+    PFN_vkCreateAndroidSurfaceKHR pfn_vkCreateAndroidSurfaceKHR = nullptr;
+#endif
+    PFN_vkCreateDebugUtilsMessengerEXT pfn_vkCreateDebugUtilsMessengerEXT = nullptr;
+    PFN_vkDestroyDebugUtilsMessengerEXT pfn_vkDestroyDebugUtilsMessengerEXT = nullptr;
+
+    /* Device */
+    PFN_vkDestroyDevice pfn_vkDestroyDevice = nullptr;
+    PFN_vkDeviceWaitIdle pfn_vkDeviceWaitIdle = nullptr;
+    PFN_vkGetDeviceQueue pfn_vkGetDeviceQueue = nullptr;
+    PFN_vkQueueSubmit2 pfn_vkQueueSubmit2 = nullptr;
+    PFN_vkQueueWaitIdle pfn_vkQueueWaitIdle = nullptr;
+    PFN_vkCreateCommandPool pfn_vkCreateCommandPool = nullptr;
+    PFN_vkDestroyCommandPool pfn_vkDestroyCommandPool = nullptr;
+    PFN_vkResetCommandPool pfn_vkResetCommandPool = nullptr;
+    PFN_vkAllocateCommandBuffers pfn_vkAllocateCommandBuffers = nullptr;
+    PFN_vkFreeCommandBuffers pfn_vkFreeCommandBuffers = nullptr;
+    PFN_vkBeginCommandBuffer pfn_vkBeginCommandBuffer = nullptr;
+    PFN_vkEndCommandBuffer pfn_vkEndCommandBuffer = nullptr;
+    PFN_vkResetCommandBuffer pfn_vkResetCommandBuffer = nullptr;
+    PFN_vkCreateFence pfn_vkCreateFence = nullptr;
+    PFN_vkDestroyFence pfn_vkDestroyFence = nullptr;
+    PFN_vkWaitForFences pfn_vkWaitForFences = nullptr;
+    PFN_vkResetFences pfn_vkResetFences = nullptr;
+    PFN_vkCreateSemaphore pfn_vkCreateSemaphore = nullptr;
+    PFN_vkDestroySemaphore pfn_vkDestroySemaphore = nullptr;
+    PFN_vkWaitSemaphores pfn_vkWaitSemaphores = nullptr;
+    PFN_vkGetSemaphoreCounterValue pfn_vkGetSemaphoreCounterValue = nullptr;
+    PFN_vkAllocateMemory pfn_vkAllocateMemory = nullptr;
+    PFN_vkFreeMemory pfn_vkFreeMemory = nullptr;
+    PFN_vkMapMemory pfn_vkMapMemory = nullptr;
+    PFN_vkUnmapMemory pfn_vkUnmapMemory = nullptr;
+    PFN_vkFlushMappedMemoryRanges pfn_vkFlushMappedMemoryRanges = nullptr;
+    PFN_vkCreateBuffer pfn_vkCreateBuffer = nullptr;
+    PFN_vkDestroyBuffer pfn_vkDestroyBuffer = nullptr;
+    PFN_vkGetBufferMemoryRequirements pfn_vkGetBufferMemoryRequirements = nullptr;
+    PFN_vkBindBufferMemory pfn_vkBindBufferMemory = nullptr;
+    PFN_vkCreateImage pfn_vkCreateImage = nullptr;
+    PFN_vkDestroyImage pfn_vkDestroyImage = nullptr;
+    PFN_vkGetImageMemoryRequirements pfn_vkGetImageMemoryRequirements = nullptr;
+    PFN_vkGetImageMemoryRequirements2 pfn_vkGetImageMemoryRequirements2 = nullptr;
+    PFN_vkBindImageMemory pfn_vkBindImageMemory = nullptr;
+    PFN_vkCreateImageView pfn_vkCreateImageView = nullptr;
+    PFN_vkDestroyImageView pfn_vkDestroyImageView = nullptr;
+    PFN_vkCreateSampler pfn_vkCreateSampler = nullptr;
+    PFN_vkDestroySampler pfn_vkDestroySampler = nullptr;
+    PFN_vkCreateShaderModule pfn_vkCreateShaderModule = nullptr;
+    PFN_vkDestroyShaderModule pfn_vkDestroyShaderModule = nullptr;
+    PFN_vkCreatePipelineCache pfn_vkCreatePipelineCache = nullptr;
+    PFN_vkDestroyPipelineCache pfn_vkDestroyPipelineCache = nullptr;
+    PFN_vkGetPipelineCacheData pfn_vkGetPipelineCacheData = nullptr;
+    PFN_vkCreateDescriptorSetLayout pfn_vkCreateDescriptorSetLayout = nullptr;
+    PFN_vkDestroyDescriptorSetLayout pfn_vkDestroyDescriptorSetLayout = nullptr;
+    PFN_vkCreatePipelineLayout pfn_vkCreatePipelineLayout = nullptr;
+    PFN_vkDestroyPipelineLayout pfn_vkDestroyPipelineLayout = nullptr;
+    PFN_vkCreateGraphicsPipelines pfn_vkCreateGraphicsPipelines = nullptr;
+    PFN_vkDestroyPipeline pfn_vkDestroyPipeline = nullptr;
+    PFN_vkCreateDescriptorPool pfn_vkCreateDescriptorPool = nullptr;
+    PFN_vkDestroyDescriptorPool pfn_vkDestroyDescriptorPool = nullptr;
+    PFN_vkResetDescriptorPool pfn_vkResetDescriptorPool = nullptr;
+    PFN_vkAllocateDescriptorSets pfn_vkAllocateDescriptorSets = nullptr;
+    PFN_vkUpdateDescriptorSets pfn_vkUpdateDescriptorSets = nullptr;
+    PFN_vkCreateSwapchainKHR pfn_vkCreateSwapchainKHR = nullptr;
+    PFN_vkDestroySwapchainKHR pfn_vkDestroySwapchainKHR = nullptr;
+    PFN_vkGetSwapchainImagesKHR pfn_vkGetSwapchainImagesKHR = nullptr;
+    PFN_vkAcquireNextImageKHR pfn_vkAcquireNextImageKHR = nullptr;
+    PFN_vkQueuePresentKHR pfn_vkQueuePresentKHR = nullptr;
+    PFN_vkGetRefreshCycleDurationGOOGLE pfn_vkGetRefreshCycleDurationGOOGLE = nullptr;
+
+    /* Command buffer */
+    PFN_vkCmdBeginRendering pfn_vkCmdBeginRendering = nullptr;
+    PFN_vkCmdEndRendering pfn_vkCmdEndRendering = nullptr;
+    PFN_vkCmdPipelineBarrier2 pfn_vkCmdPipelineBarrier2 = nullptr;
+    PFN_vkCmdBindPipeline pfn_vkCmdBindPipeline = nullptr;
+    PFN_vkCmdBindDescriptorSets pfn_vkCmdBindDescriptorSets = nullptr;
+    PFN_vkCmdPushConstants pfn_vkCmdPushConstants = nullptr;
+    PFN_vkCmdSetViewport pfn_vkCmdSetViewport = nullptr;
+    PFN_vkCmdSetScissor pfn_vkCmdSetScissor = nullptr;
+    PFN_vkCmdBindVertexBuffers pfn_vkCmdBindVertexBuffers = nullptr;
+    PFN_vkCmdBindIndexBuffer pfn_vkCmdBindIndexBuffer = nullptr;
+    PFN_vkCmdDraw pfn_vkCmdDraw = nullptr;
+    PFN_vkCmdDrawIndexed pfn_vkCmdDrawIndexed = nullptr;
+    PFN_vkCmdCopyBufferToImage pfn_vkCmdCopyBufferToImage = nullptr;
+    PFN_vkCmdCopyImage pfn_vkCmdCopyImage = nullptr;
+    PFN_vkCmdCopyImageToBuffer pfn_vkCmdCopyImageToBuffer = nullptr;
+    PFN_vkCmdCopyBuffer pfn_vkCmdCopyBuffer = nullptr;
+    PFN_vkCmdBlitImage pfn_vkCmdBlitImage = nullptr;
+    PFN_vkCmdClearAttachments pfn_vkCmdClearAttachments = nullptr;
+    PFN_vkCmdSetDepthBias pfn_vkCmdSetDepthBias = nullptr;
+    PFN_vkCmdSetStencilReference pfn_vkCmdSetStencilReference = nullptr;
+    PFN_vkCmdBindTileMemoryQCOM pfn_vkCmdBindTileMemoryQCOM = nullptr;
+};
+
+/* Lock-free 16 MiB SPSC Command Encoder Ring (DW8_VkEnc) */
+enum EncOp : uint16_t {
+    ENC_OP_NOP = 0,
+    ENC_OP_BEGIN_FRAME = 1,
+    ENC_OP_IMG_BARRIER = 2,
+    ENC_OP_BLIT_IMAGE = 3,
+    ENC_OP_BEGIN_RENDERING = 4,
+    ENC_OP_END_RENDERING = 5,
+    ENC_OP_CLEAR = 6,
+    ENC_OP_DRAW = 7,
+    ENC_OP_COPY_IMG_TO_BUF = 8,
+    ENC_OP_SUBMIT_PRESENT = 9,
+    ENC_OP_FLUSH = 10,
+    ENC_OP_SHUTDOWN = 11,
+    ENC_OP_COPY_IMAGE = 12,
+};
+
+struct EncCopyImagePayload {
+    uint32_t frame_idx;
+    uint32_t aspect;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src_layout;
+    uint32_t dst_layout;
+    uint64_t src_img_u64;
+    uint64_t dst_img_u64;
+};
+
+struct EncBeginFramePayload {
+    uint32_t frame_idx;
+};
+
+struct EncImgBarrierPayload {
+    uint32_t frame_idx;
+    uint32_t src_qf;
+    uint32_t dst_qf;
+    uint32_t aspect;
+    uint32_t old_layout;
+    uint32_t new_layout;
+    uint32_t base_layer;
+    uint32_t layer_count;
+    uint64_t image_u64;
+    uint64_t src_stage;
+    uint64_t src_access;
+    uint64_t dst_stage;
+    uint64_t dst_access;
+};
+
+struct EncBlitImagePayload {
+    uint32_t frame_idx;
+    int32_t  sx0;
+    int32_t  sy0;
+    int32_t  sw;
+    int32_t  sh;
+    int32_t  dx0;
+    int32_t  dy0;
+    int32_t  dw;
+    int32_t  dh;
+    uint32_t src_layout;
+    uint32_t dst_layout;
+    uint32_t filter;
+    uint64_t src_img_u64;
+    uint64_t dst_img_u64;
+};
+
+struct EncBeginRenderingPayload {
+    uint32_t frame_idx;
+    uint32_t rw;
+    uint32_t rh;
+    uint32_t rt_count;
+    int      clear_color;
+    int      clear_depth;
+    uint8_t  discard_depth_store;
+    uint8_t  _pad_br[7];
+    uint64_t color_view_u64[4];
+    uint64_t depth_view_u64;
+};
+
+struct EncEndRenderingPayload {
+    uint32_t frame_idx;
+};
+
+struct EncClearPayload {
+    uint32_t frame_idx;
+    uint32_t att_cnt;
+    uint32_t w;
+    uint32_t h;
+    VkClearAttachment atts[5];
+};
+
+struct EncDrawPayload {
+    uint32_t frame_idx;
+    uint64_t pipe_u64;
+    VkViewport vp;
+    VkRect2D scissor;
+    dw8_vk_push_constants_t pc;
+    uint64_t sets_u64[3];
+    uint32_t dyn_offs[2];
+    uint64_t vb_u64[4];
+    uint64_t vb_off[4];
+    uint32_t vb_mask;
+    uint32_t _vb_pad;
+    uint64_t ib_u64;
+    uint64_t dummy_vb_u64;
+    uint64_t ib_off;
+    uint32_t itype;
+    uint32_t vcnt;
+    uint32_t first_v;
+    uint32_t first_i;
+    int32_t  base_v;
+    uint32_t is_indexed;
+    float    depth_bias_const;
+    float    depth_bias_slope;
+    float    depth_bias_clamp;
+    uint32_t stencil_ref;
+};
+
+struct EncCopyImgToBufPayload {
+    uint32_t frame_idx;
+    uint32_t w;
+    uint32_t h;
+    uint32_t img_layout;
+    uint64_t img_u64;
+    uint64_t buf_u64;
+};
+
+struct EncSubmitPresentPayload {
+    uint32_t frame_idx;
+    uint32_t has_swap;
+    uint64_t seq;
+    uint64_t img_avail_u64;
+    uint64_t render_done_u64;
+    uint64_t in_flight_u64;
+    uint64_t dma_sem_u64;
+    uint64_t dma_wait_val;
+    int32_t  submit_ok;
+};
+
+struct EncFlushPayload {
+    uint64_t seq;
+};
+
+struct alignas(64) SpscEncRing {
+    uint8_t *buf = nullptr;
+    uint32_t capacity = DW8_VK_ENC_RING_BYTES;
+    alignas(64) std::atomic<uint32_t> write_pos{0};
+    alignas(64) std::atomic<uint32_t> read_pos{0};
+
+    bool init(uint32_t cap = DW8_VK_ENC_RING_BYTES);
+    void shutdown();
+    bool push_packet(uint16_t op, const void *payload, uint16_t payload_bytes);
+    bool pop_packet(uint16_t &out_op, void *out_payload, uint16_t &out_bytes, uint16_t max_bytes);
+};
+
+struct PsoKey {
+    uint64_t vs_hash = 0;
+    uint64_t ps_hash = 0;
+    uint32_t vdecl_hash = 0;
+    uint32_t prim_topology = 3; /* VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST */
+    uint32_t color_format = VK_FORMAT_B8G8R8A8_UNORM;
+    uint32_t color_formats_mrt[3] = {0, 0, 0};
+    uint32_t rt_count = 1;
+    uint32_t depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
+    uint32_t cull_mode = VK_CULL_MODE_NONE;
+    uint32_t blend_key = 0;
+    uint32_t depth_stencil_key = 0;
+    uint32_t _pad = 0;
+
+    bool operator==(const PsoKey &o) const {
+        return vs_hash == o.vs_hash && ps_hash == o.ps_hash && vdecl_hash == o.vdecl_hash &&
+               prim_topology == o.prim_topology && color_format == o.color_format &&
+               color_formats_mrt[0] == o.color_formats_mrt[0] &&
+               color_formats_mrt[1] == o.color_formats_mrt[1] &&
+               color_formats_mrt[2] == o.color_formats_mrt[2] &&
+               rt_count == o.rt_count &&
+               depth_format == o.depth_format && cull_mode == o.cull_mode &&
+               blend_key == o.blend_key && depth_stencil_key == o.depth_stencil_key &&
+               _pad == o._pad;
+    }
+};
+static_assert(sizeof(PsoKey) == 64, "PsoKey must have zero implicit padding");
+
+struct PsoKeyHash {
+    size_t operator()(const PsoKey &k) const {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(&k);
+        uint64_t h = 14695981039346656037ULL;
+        for (size_t i = 0; i < sizeof(PsoKey); ++i) {
+            h ^= p[i];
+            h *= 1099511628211ULL;
+        }
+        return static_cast<size_t>(h);
+    }
+};
+
+struct VertexAttrDesc {
+    uint32_t location;
+    uint32_t stream;
+    uint32_t offset;
+    VkFormat format;
+    uint32_t stride;
+};
+
+struct RawVertexElem {
+    uint16_t stream;
+    uint16_t offset;
+    uint8_t  type;
+    uint8_t  method;
+    uint8_t  usage;
+    uint8_t  usage_idx;
+};
+
+struct VertexDeclObj {
+    uint32_t id = 0;
+    uint32_t hash32 = 0;
+    std::vector<VertexAttrDesc> attrs;
+    std::vector<RawVertexElem> raw_elems;
+};
+
+struct BufferObj {
+    uint32_t id = 0;
+    uint32_t size = 0;
+    uint32_t usage = 0;
+    int      is_index = 0;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    void    *mapped = nullptr;
+    /* Dynamic per-frame versioning to prevent overwriting in-flight draws */
+    VkBuffer live_buf = VK_NULL_HANDLE;
+    uint32_t live_base_off = 0;
+    uint8_t *live_ptr = nullptr;
+    uint64_t live_frame_id = UINT64_MAX;
+    uint64_t last_drawn_frame = UINT64_MAX;
+    bool     persistent_dirty = false;
+    std::vector<uint8_t> shadow; /* enables fast recreate on DEVICE_LOST */
+};
+
+struct TextureObj {
+    uint32_t id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t guest_w = 0;
+    uint32_t guest_h = 0;
+    uint32_t orig_w = 0;
+    uint32_t orig_h = 0;
+    uint32_t depth = 1;
+    uint32_t array_layers = 1;
+    uint32_t levels = 1;
+    uint32_t uploaded_mip_mask = 0;
+    uint32_t d3d_fmt = 0;
+    VkFormat vk_fmt = VK_FORMAT_B8G8R8A8_UNORM;
+    VkImage  image = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkImageView view_srgb = VK_NULL_HANDLE;
+    VkImageView sample_view = VK_NULL_HANDLE; /* depth-only view when is_depth != 0 */
+    VkImage  depth_copy_img = VK_NULL_HANDLE; /* lazy read-only snapshot for simultaneous INTZ read+test */
+    VkDeviceMemory depth_copy_mem = VK_NULL_HANDLE;
+    VkImageView depth_copy_view = VK_NULL_HANDLE;
+    VkImageLayout depth_copy_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    uint8_t  depth_copy_dirty = 1;
+    uint8_t  _pad_dcopy[3] = {};
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    int      is_rt = 0;
+    int      is_depth = 0;
+    int      is_cube = 0;
+    int      is_3d = 0;
+    int      uses_tile_heap = 0;
+    uint8_t  is_promoted_rt = 0;
+    uint8_t  is_promoted_shadow = 0;
+    uint8_t  is_depth_sampled = 0;
+    uint8_t  _pad_tex = 0;
+    uint32_t selected_mem_type = 0;
+    /* CPU shadow for DEVICE_LOST recreation */
+    uint32_t shadow_w = 0;
+    uint32_t shadow_h = 0;
+    uint32_t shadow_d = 1;
+    uint32_t shadow_bpp = 4;
+    std::vector<std::vector<uint8_t>> shadow_layers;
+};
+
+struct VsInDecl {
+    uint8_t declared = 0;
+    uint8_t usage = 0;
+    uint8_t uindex = 0;
+};
+
+struct ShaderObj {
+    uint32_t id = 0;
+    int      is_ps = 0;
+    uint64_t hash64 = 0;
+    uint32_t ubo_vec4_count = 0;
+    uint32_t sampler_mask = 0;
+    uint32_t input_mask = 0;
+    uint32_t output_mask = 0;
+    uint32_t vs_out_loc_mask = 0;
+    VsInDecl vs_in_decls[16]{};
+    VkShaderModule module = VK_NULL_HANDLE;
+    std::vector<uint32_t> spv_words;
+    std::vector<uint32_t> bytecode;
+};
+
+struct CachedSpvEntry {
+    uint64_t bytecode_hash64 = 0;
+    uint32_t options_hash32 = 0;
+    uint32_t is_ps = 0;
+    uint32_t input_mask = 0;
+    uint32_t output_mask = 0;
+    uint32_t sampler_mask = 0;
+    uint32_t cube_sampler_mask = 0;
+    uint32_t vol_sampler_mask = 0;
+    uint32_t ubo_vec4_count = 0;
+    uint32_t vs_out_loc_mask = 0;
+    uint32_t ps_in_loc_mask = 0;
+    uint32_t flags = 0;
+    std::vector<uint32_t> spv;
+    VkShaderModule module = VK_NULL_HANDLE;
+};
+
+struct OverflowDynBuf {
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    uint8_t *ptr = nullptr;
+    uint32_t cap = 0;
+    uint32_t cursor = 0;
+};
+
+struct FrameSync {
+    VkCommandPool cmd_pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence in_flight = VK_NULL_HANDLE;
+    VkSemaphore img_avail = VK_NULL_HANDLE;
+    VkSemaphore render_done = VK_NULL_HANDLE;
+    VkBuffer dyn_ubo_buf = VK_NULL_HANDLE;
+    VkDeviceMemory dyn_ubo_mem = VK_NULL_HANDLE;
+    uint8_t *dyn_ubo_ptr = nullptr;
+    uint32_t dyn_ubo_cursor = 0;
+    uint32_t dyn_ubo_cap = 4u * 1024u * 1024u;
+    std::vector<OverflowDynBuf> overflow_ubos;
+    uint64_t ubo_frame_id = UINT64_MAX;
+    VkBuffer cur_vs_ubo_buf = VK_NULL_HANDLE;
+    uint32_t cur_vs_ubo_off = 0;
+    VkBuffer cur_ps_ubo_buf = VK_NULL_HANDLE;
+    uint32_t cur_ps_ubo_off = 0;
+    VkBuffer dyn_geom_buf = VK_NULL_HANDLE;
+    VkDeviceMemory dyn_geom_mem = VK_NULL_HANDLE;
+    uint8_t *dyn_geom_ptr = nullptr;
+    uint32_t dyn_geom_cursor = 0;
+    uint32_t dyn_geom_cap = 8u * 1024u * 1024u;
+    std::vector<OverflowDynBuf> overflow_geoms;
+    VkDescriptorPool desc_pool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorPool> overflow_desc_pools;
+    std::vector<VkImageView> deferred_views;
+    std::vector<VkImage> deferred_images;
+    std::vector<VkBuffer> deferred_buffers;
+    std::vector<VkDeviceMemory> deferred_mems;
+    std::vector<VkShaderModule> deferred_shaders;
+};
+
+struct AdrenoBackend {
+    std::recursive_mutex mtx;
+    int initialized = 0;
+    int active = 0;
+    int sim_mode = 0;
+    int headless_offscreen = 0;
+
+    VkDispatch vk{};
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debug_messenger = VK_NULL_HANDLE;
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties phys_props{};
+    VkPhysicalDeviceMemoryProperties mem_props{};
+
+    uint32_t gfx_qf = 0;
+    uint32_t xfer_qf = 0;
+    int has_dedicated_xfer_qf = 0;
+    VkQueue gfx_queue = VK_NULL_HANDLE;
+    VkQueue xfer_queue = VK_NULL_HANDLE;
+
+    /* Dedicated QF[1] Async DMA staging ring + Timeline Semaphore */
+    VkCommandPool xfer_cmd_pool = VK_NULL_HANDLE;
+    VkCommandBuffer xfer_cmd = VK_NULL_HANDLE;
+    VkBuffer dma_ring_buf = VK_NULL_HANDLE;
+    VkDeviceMemory dma_ring_mem = VK_NULL_HANDLE;
+    uint8_t *dma_ring_ptr = nullptr;
+    uint32_t dma_ring_cursor = 0;
+    VkSemaphore dma_timeline_sem = VK_NULL_HANDLE;
+    uint64_t dma_timeline_val = 0;
+
+    /* Optional Adreno 840 Heap[2] tile memory + FDM */
+    int has_tile_memory_qcom = 0;
+    int has_local_read = 0;
+    int has_fdm = 0;
+    int fdm_requested = 0;
+    int bench_cpu_only = 0;
+    int has_display_timing = 0;
+    int has_maintenance5 = 0;
+    int mem_type_tile_qcom = -1; /* Type[10] */
+    int mem_type_lazy = -1;      /* Type[9] */
+    int mem_type_dev_local = -1; /* Type[0] */
+    int mem_type_wc = -1;        /* Type[4] */
+    VkDeviceMemory tile_heap_mem = VK_NULL_HANDLE;
+
+    /* Swapchain & render targets */
+    void *native_window = nullptr;
+    uint64_t surface_gen = 0;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<VkImage> swap_images;
+    std::vector<VkImageView> swap_views;
+    VkFormat swap_format = VK_FORMAT_B8G8R8A8_UNORM;
+    uint32_t out_width = DW8_VK_NATIVE_WIDTH;
+    uint32_t out_height = DW8_VK_NATIVE_HEIGHT;
+    uint32_t scene_width = DW8_VK_NATIVE_WIDTH;
+    uint32_t scene_height = DW8_VK_NATIVE_HEIGHT;
+    uint32_t guest_bb_w = 1920u;
+    uint32_t guest_bb_h = 1200u;
+    uint32_t backbuf_d3d_fmt = 21; /* D3DFMT_A8R8G8B8 */
+    uint32_t depth_d3d_fmt = 75;   /* D3DFMT_D24S8 */
+    VkFormat depth_vk_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
+
+    /* Offscreen 3D scene RT + Depth + optional 32x32 FDM map + UI/Composite RT + 1x1 white dummy */
+    TextureObj scene_rt{};
+    TextureObj scene_depth{};
+    TextureObj composite_rt{};
+    TextureObj fdm_map{};
+    TextureObj dummy_white_tex{};
+    int scene_touched_this_frame = 0;
+    int composite_touched_this_frame = 0;
+
+    /* Descriptors & layouts: Set 0 (UBOs b0/b1), Set 1 (Samplers b0..15), Set 2 (LocalRead b0..4) */
+    VkDescriptorSetLayout set0_ubo_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set1_samp_layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set2_local_layout = VK_NULL_HANDLE;
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkDescriptorPool desc_pool = VK_NULL_HANDLE;
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    VkSampler default_sampler = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkSampler> sampler_cache;
+    VkBuffer dummy_attr_buf = VK_NULL_HANDLE;
+    VkDeviceMemory dummy_attr_mem = VK_NULL_HANDLE;
+
+    /* Frame sync & command encoding */
+    FrameSync frames[DW8_VK_MAX_FRAMES_IN_FLIGHT]{};
+    uint32_t cur_frame = 0;
+    int recording_frame = 0;
+    int rendering_active = 0;
+    int cur_render_srgb = 0;
+    uint32_t active_pass_rt[4] = {};
+    uint32_t active_pass_ds = 0;
+    uint32_t active_pass_rt_count = 0;
+    uint32_t active_pass_rw = 0;
+    uint32_t active_pass_rh = 0;
+    uint64_t active_pass_color_view0 = 0;
+    uint64_t active_pass_depth_view = 0;
+    uint32_t cur_swap_idx = 0;
+    SpscEncRing enc_ring{};
+    pthread_t enc_thread{};
+    int enc_thread_started = 0;
+    std::atomic<int> enc_running{0};
+    std::atomic<uint64_t> enc_pushed_seq{0};
+    std::atomic<uint64_t> enc_done_seq{0};
+    std::atomic<int> enc_last_submit_rc{0};
+    std::mutex enc_wake_mtx;
+    std::condition_variable enc_wake_cv;
+    std::condition_variable enc_done_cv;
+    uint64_t pending_dma_wait_val = 0;
+
+    /* Resource tables */
+    std::unordered_map<uint32_t, BufferObj> buffers;
+    std::unordered_map<uint32_t, TextureObj> textures;
+    std::unordered_map<uint32_t, ShaderObj> shaders;
+    std::unordered_map<uint32_t, VertexDeclObj> vdecls;
+    std::unordered_map<uint64_t, CachedSpvEntry> prewarm_spv;
+    std::unordered_map<PsoKey, VkPipeline, PsoKeyHash> pso_cache;
+    std::vector<PsoKey> prewarm_pso_keys;
+    std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> prewarm_pso_attrs;
+    std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> pso_attrs;
+
+    /* Built-in shaders */
+    VkShaderModule builtin_vs_quad = VK_NULL_HANDLE;
+    VkShaderModule builtin_vs_rhw = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_copy = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_ffp = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_vcol = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_white = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_hexdof = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_sgsr2_conv = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_sgsr2_up = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_cas = VK_NULL_HANDLE;
+
+    /* Current bound D3D9 pipeline state */
+    uint32_t bound_vs = 0;
+    uint32_t bound_ps = 0;
+    uint32_t bound_vdecl = 0;
+    uint32_t bound_fvf = 0;
+    uint32_t bound_ib = 0;
+    uint32_t bound_vb[4] = {};
+    uint32_t bound_vb_off[4] = {};
+    uint32_t bound_vb_stride[4] = {};
+    uint32_t bound_tex[kMaxSamplers] = {};
+    uint32_t bound_rt[4] = {};
+    uint32_t bound_ds = 0;
+    uint32_t render_states[256] = {};
+    uint32_t tss_states[8][36] = {};
+    uint32_t sampler_states[kMaxSamplers][16] = {};
+    float    clip_planes[6][4] = {};
+    int      clip_planes_dirty = 1;
+    uint32_t cur_vp_x = 0, cur_vp_y = 0, cur_vp_w = 1920u, cur_vp_h = 1200u;
+    float cur_vp_minz = 0.0f, cur_vp_maxz = 1.0f;
+    int scissor_enable = 0;
+    VkRect2D cur_scissor{{0, 0}, {1920u, 1200u}};
+    dw8_vk_push_constants_t push_consts{};
+    uint64_t last_present_ns = 0;
+
+    /* Frame dump requests */
+    struct DumpReq {
+        uint32_t frame_num = 0;
+        std::string path;
+    };
+    std::vector<DumpReq> dump_frames;
+    uint32_t monotonic_frame_counter = 0;
+
+    /* Telemetry & thermal */
+    int thermal_level = 0;
+    std::atomic<uint64_t> vuid_errors{0};
+    dw8_vk_telemetry_t telemetry{};
+    std::string prewarm_dir = "build/android_arm64/prewarm";
+};
+
+AdrenoBackend &backend();
+
+/* Core helpers exposed to vk_adreno_ops.cpp */
+uint32_t find_memory_type_exact(uint32_t type_bits, VkMemoryPropertyFlags req_flags, int prefer_idx = -1);
+uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags flags,
+                                           VkImageUsageFlags usage, uint32_t w, uint32_t h,
+                                           VkFormat fmt, VkImageAspectFlags aspect,
+                                           uint32_t depth = 1u, uint32_t array_layers = 1u,
+                                           VkImageType img_type = VK_IMAGE_TYPE_2D,
+                                           VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D);
+void enc_push_and_wake(AdrenoBackend &b, uint16_t op, const void *payload, uint16_t bytes);
+void flush_enc_worker(AdrenoBackend &b);
+void start_enc_worker(AdrenoBackend &b);
+void stop_enc_worker(AdrenoBackend &b);
+VkCommandBuffer ensure_frame_cmd_begun(AdrenoBackend &b);
+void ensure_rendering_started(AdrenoBackend &b);
+void end_rendering_if_active(AdrenoBackend &b);
+VkDescriptorPool create_frame_desc_pool(AdrenoBackend &b);
+void transition_image_barrier(AdrenoBackend &b, VkCommandBuffer cmd, VkImage img,
+                              VkImageAspectFlags aspect, VkImageLayout old_layout,
+                              VkImageLayout new_layout, VkPipelineStageFlags2 src_stage,
+                              VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage,
+                              VkAccessFlags2 dst_access);
+VkFormat d3d_to_vk_format(uint32_t d3d_fmt, int *out_is_depth = nullptr);
+VkPipeline get_or_build_pso(AdrenoBackend &b, uint32_t prim_type, int use_builtin_hexdof = 0);
+uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t bytes, VkBuffer *out_buf = nullptr);
+void prewarm_builtin_psos(AdrenoBackend &b);
+void destroy_texture_obj(AdrenoBackend &b, TextureObj &t);
+void flush_deferred_destroys(AdrenoBackend &b, FrameSync &fs);
+void init_default_d3d9_states(AdrenoBackend &b);
+bool is_depth_texture_format(uint32_t d3d_fmt);
+bool is_transient_depth_ds(const AdrenoBackend &b, const TextureObj *ds);
+void compute_promoted_rt_dims(const AdrenoBackend &b, uint32_t orig_w, uint32_t orig_h,
+                              int is_rt, int is_depth, uint32_t &out_w, uint32_t &out_h,
+                              bool &out_is_promoted_rt, bool &out_is_promoted_shadow);
+void recreate_promoted_offscreen_textures(AdrenoBackend &b);
+
+} /* namespace dw8::vk */
+
+#endif /* DW8_VK_ADRENO_INTERNAL_H */
