@@ -597,7 +597,7 @@ void SchedRumbleHandler(const dw8_rumble_event_t *ev, void * /*user*/) {
 
     g_rumble_env->CallVoidMethod(
         act, mid,
-        static_cast<jint>(0),
+        static_cast<jint>(ev->pad_idx),
         static_cast<jint>(ev->left_motor),
         static_cast<jint>(ev->right_motor),
         static_cast<jint>(ev->duration_ms));
@@ -606,9 +606,9 @@ void SchedRumbleHandler(const dw8_rumble_event_t *ev, void * /*user*/) {
     }
 }
 
-void AndroidRumbleCallback(int /*pad_idx*/, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
+void AndroidRumbleExCallback(int pad_idx, uint32_t preset_id, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms) {
     if (!g_rumble_enabled.load(std::memory_order_acquire)) return;
-    (void)X28Call(dw8_rumble_push, low_freq, high_freq, duration_ms);
+    (void)X28Call(dw8_rumble_push_ex, static_cast<int32_t>(pad_idx), preset_id, low_freq, high_freq, duration_ms);
 }
 #endif
 #endif
@@ -703,12 +703,14 @@ const char *GlyphLayoutEnvName(int layout) {
     switch (layout) {
         case 1: return "xbox";
         case 2: return "orig";
+        case 3: return "dualsense";
+        case 4: return "gamesir_x5l";
         default: return "touch";
     }
 }
 
 void ApplyGlyphLayoutSetting(int layout) {
-    if (layout < 0 || layout > 2) layout = 0;
+    if (layout < 0 || layout > 4) layout = 0;
     g_glyph_layout.store(layout, std::memory_order_release);
     setenv("DW8_UI_GLYPH_LAYOUT", GlyphLayoutEnvName(layout), 1);
 #ifdef DW8_LINK_RUNTIME
@@ -1463,6 +1465,48 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
 }
 
 JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeSurfaceResized(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint jWidth,
+    jint jHeight) {
+    if (jWidth <= 0 || jHeight <= 0) {
+        return;
+    }
+    EnsureSurfaceLeaseInitialized();
+
+    ANativeWindow *cur_win = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        cur_win = g_native_window;
+        if (cur_win) {
+            ANativeWindow_acquire(cur_win);
+        }
+    }
+    if (!cur_win) {
+        return;
+    }
+
+    uint32_t notify_gen = g_surface_generation.load(std::memory_order_acquire);
+    double drain_ms = 0.0;
+#ifdef DW8_LINK_RUNTIME
+    (void)X28Call(dw8_surface_lease_set_window,
+                  static_cast<void *>(cur_win),
+                  static_cast<uint32_t>(jWidth),
+                  static_cast<uint32_t>(jHeight),
+                  &notify_gen,
+                  &drain_ms);
+    if (dw8_vk_adreno_notify_surface_changed) {
+        X28Call(dw8_vk_adreno_notify_surface_changed, notify_gen);
+    }
+#endif
+    ANativeWindow_release(cur_win);
+    g_surface_cv.notify_all();
+    DW8_JNI_LOGI("nativeSurfaceResized(%dx%d) in-place via surface lease (gen=%u, drain=%.2fms)",
+                 static_cast<int>(jWidth), static_cast<int>(jHeight), notify_gen, drain_ms);
+}
+
+JNIEXPORT void JNICALL
 Java_com_dw8recomp_MainActivity_nativeSetAppPaused(
     JNIEnv * /*env*/,
     jobject /*thiz*/,
@@ -1699,7 +1743,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
 
 #ifdef DW8_ENABLE_SDL2
         X28Call(dw8_rumble_start_worker, SchedRumbleHandler, nullptr);
-        X28Call(dw8_input_set_rumble_callback, AndroidRumbleCallback);
+        X28Call(dw8_input_set_rumble_ex_callback, AndroidRumbleExCallback);
 #endif
 
         X28Call(dw8_win32_set_app_paused, 0);
@@ -1780,6 +1824,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         X28Call(dw8_d3d9_shutdown);
         X28Call(dw8_dinput8_shutdown);
 #ifdef DW8_ENABLE_SDL2
+        X28Call(dw8_input_set_rumble_ex_callback, static_cast<dw8_rumble_ex_cb_t>(nullptr));
         X28Call(dw8_input_set_rumble_callback, static_cast<dw8_rumble_cb_t>(nullptr));
         X28Call(dw8_sdl_shutdown);
 #endif

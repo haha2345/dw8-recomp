@@ -13,14 +13,22 @@
 extern "C" {
 #endif
 
-#define DW8_UI_GLYPH_LAYOUT_TOUCH 0  /* Y700 Tablet Touch / Virtual Pad overlay prompts */
-#define DW8_UI_GLYPH_LAYOUT_XBOX  1  /* Physical Gamepad ABXY (South=A, East=B, West=X, North=Y) */
-#define DW8_UI_GLYPH_LAYOUT_ORIG  2  /* Original PC LINKDATA icons */
+#define DW8_UI_GLYPH_LAYOUT_TOUCH       0  /* Y700 Tablet Touch / Virtual Pad overlay prompts */
+#define DW8_UI_GLYPH_LAYOUT_XBOX        1  /* Physical Gamepad ABXY (South=A, East=B, West=X, North=Y) */
+#define DW8_UI_GLYPH_LAYOUT_ORIG        2  /* Original PC LINKDATA icons */
+#define DW8_UI_GLYPH_LAYOUT_DUALSENSE   3  /* Sony DualSense (Cross/Circle/Square/Triangle, L1/R1/L2/R2) */
+#define DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L 4  /* GameSir X5 Lite (TB323FU Hall-effect ABXY) */
+#define DW8_UI_GLYPH_LAYOUT_COUNT       5
 
 /* Legacy layout constants kept for source compatibility with existing callers */
-#define DW8_GLYPH_LAYOUT_RETRO DW8_UI_GLYPH_LAYOUT_TOUCH
-#define DW8_GLYPH_LAYOUT_XBOX  DW8_UI_GLYPH_LAYOUT_XBOX
-#define DW8_GLYPH_LAYOUT_ORIG  DW8_UI_GLYPH_LAYOUT_ORIG
+#define DW8_GLYPH_LAYOUT_RETRO       DW8_UI_GLYPH_LAYOUT_TOUCH
+#define DW8_GLYPH_LAYOUT_XBOX        DW8_UI_GLYPH_LAYOUT_XBOX
+#define DW8_GLYPH_LAYOUT_ORIG        DW8_UI_GLYPH_LAYOUT_ORIG
+#define DW8_GLYPH_LAYOUT_DUALSENSE   DW8_UI_GLYPH_LAYOUT_DUALSENSE
+#define DW8_GLYPH_LAYOUT_GAMESIR_X5L DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L
+#define DW8_GLYPH_LAYOUT_COUNT       DW8_UI_GLYPH_LAYOUT_COUNT
+
+#define DW8_UI_GLYPH_CACHE_CAP 256u
 
 typedef enum {
     DW8_UI_BTN_NONE = 0,

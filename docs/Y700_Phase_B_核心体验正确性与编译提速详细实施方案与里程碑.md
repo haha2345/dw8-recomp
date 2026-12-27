@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.9` ✅，`9/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.10` ✅，`10/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -84,9 +84,9 @@
   - **改动**：新 `tests/host_{fmv_colorspace,dshow_setrate}_test.c`、`tools/sim/eval_delta_e2000.py`；改 `FAudio_platform_sdl2.c`、`build_host.sh`、`build_apk.sh`、`faudio_backend.{h,c}`、`dshow_shim.c`、`audit_sim_quality.py`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
   - **实测 PASS**：双端 `-nt` 重编 `libFAudio.a`（`strings` 均含 `DW8_AUDIO_QUANTUM` 默认 `480`，arm64 `SVE=0 MOPS=0 CSSC=0`）；动态设备表 `dev_id=1024` PASS；48-tap BS.1770 `4×` 削顶注入拦+`libSDL2.so` `0` `"SDL AAudio play"`；`mseek_SetRate` 拒 NaN+重置时钟锚点；`sws_setColorspaceDetails` 彩条 **`ΔE2000=0.32–0.35 < 2.0`**（错矩阵 `3.50–4.15` 拦）+实解 `H00000.bin` `1280×720`；`M2.0..2.9` `35/35`、`test_phase_b` `46/46` PASS。
 
-- [ ] **`M2.10`：触控单死区、圆角避让、5 图元表、双马达与同句柄 Resize（`WP-B9` | `P1-24/25/26`, `P2-13`, `NEW-B11`）**
-  - **改动**：新 `{TouchLayoutMath,RumbleRouter}.kt`、`tests/host_input_rumble_test.c`、`TouchAndRumbleJvmTests.kt`；改 `sdl_input_backend.c`、`dinput8_shim.c`、`dispatch.c`、`y700_glyphs.c`、`d3d9_shim.c`、`dw8_sched.{h,c}`（`:1661`）、`dw8_surface_lease.{h,c}`、`jni_bridge.cpp`、`MainActivity.kt`、`TouchOverlayView.kt`、`smoke_test.c`、`host_surface_lease_test.cpp`；同步 `SRC_FILES`。
-  - **DoD**：触控 `pre_shaped` 单死区（`>0.04` 线性 `<=±1%`）；四角 `max(22px, RoundedCorner)` 内缩；`{TOUCH,XBOX,DUALSENSE,GAMESIR_X5L,ORIG}` 5 图元表+`256` 缓存；经 `dw8_sched.{h,c}`（`:1661`）与 `dinput8_shim.c` 透传 `pad_idx`/`preset_id`+`CombinedVibration.startParallel` 双马达；`trig_z` `last-wins` 保 Profile 10；复用 `dw8_surface_lease.c:258-269` `nativeSurfaceResized(w,h)`（TSan/ASan `0` 告警、[check_jni_exports.py](../tools/android/check_jni_exports.py) 1:1 PASS）。
+- [x] **`M2.10`：触控单死区、圆角避让、5 图元表、双马达与同句柄 Resize（`WP-B9` | `P1-24/25/26`, `P2-13`, `NEW-B11`）**
+  - **改动**：新 `{TouchLayoutMath,RumbleRouter}.kt`、`tests/host_input_rumble_test.c`、`TouchAndRumbleJvmTests.kt`；改 `sdl_input_backend.{h,c}`、`dinput8_shim.c`、`dispatch.c`、`ui_glyphs.h`、`y700_glyphs.c`、`d3d9_shim.c`、`dw8_sched.{h,c}`、`jni_bridge.cpp`、`MainActivity.kt`、`TouchOverlayView.kt`、`smoke_test.c`、`host_surface_lease_test.cpp`、`build_apk.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `SRC_FILES=9`。
+  - **实测 PASS**：触控 `pre_shaped` 单死区 `>0.04` 线性 `<=±1%`+四角 `RoundedCorner` 内缩；5 图元表+`256` 缓存；`dw8_sched` 透传 `pad_idx`/`preset_id`+`CombinedVibration.startParallel`；`trig_z` `last-wins`；同句柄 `nativeSurfaceResized` 原地改尺寸；ASan+TSan `0` 竞态、JVM 5/5、JNI `36/36`、`SVE=0 MOPS=0 CSSC=0`、`m164b` 齐 `489fb1d8`、`M2.0..2.10` `39/39`、`test_phase_b` `50/50` PASS。
 
 - [ ] **`M2.11`：权威 Prewarm 重采、`m164b` 终态刷新与双 APK 总签核（总收口）**
   - **改动**：更新 `build/android_arm64/prewarm/*`、`phase_b_gate_verdict.json`、`build/symbols/<build-id>/*`、`build/android_arm64/qemu_test/m164b/*`。

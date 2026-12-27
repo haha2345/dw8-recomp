@@ -1702,11 +1702,18 @@ int main(int argc, char **argv) {
               dw8_mem_check_guest_range(0x7FFF0000ULL, 4096ULL) == 0,
               "M2 <0x80000000 guest address boundary enforced");
 
-        /* M4: Pack-7 UI glyph polarity switching */
+        /* M4: Pack-7 5-layout UI glyph polarity switching */
         int saved_glyph = dw8_ui_get_glyph_layout();
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_TOUCH);
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_TOUCH, "M4 glyph layout TOUCH");
         dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_XBOX);
-        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_XBOX,
-              "M4 Pack-7 UI glyph layout polarity switching (Touch/Xbox)");
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_XBOX, "M4 glyph layout XBOX");
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_DUALSENSE);
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_DUALSENSE, "M4 glyph layout DUALSENSE");
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L);
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L, "M4 glyph layout GAMESIR_X5L");
+        dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_ORIG);
+        CHECK(dw8_ui_get_glyph_layout() == DW8_UI_GLYPH_LAYOUT_ORIG, "M4 glyph layout ORIG");
         dw8_ui_set_glyph_layout(saved_glyph);
 
 #ifdef DW8_ENABLE_KTGL_HOOK

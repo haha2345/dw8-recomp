@@ -258,7 +258,8 @@ void dw8_key_config_format_override(CPU *c) {
 
             const char *lbl = NULL;
             char fallback[32];
-            int xbox = (layout == DW8_GLYPH_LAYOUT_XBOX);
+            int xbox = (layout == DW8_UI_GLYPH_LAYOUT_XBOX || layout == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L);
+            int ds   = (layout == DW8_UI_GLYPH_LAYOUT_DUALSENSE);
 
             if (is_pov) {
                 switch (id) {
@@ -288,8 +289,11 @@ void dw8_key_config_format_override(CPU *c) {
                 static const char *const kXboxNames[12] = {
                     "A", "B", "X", "Y", "LB", "RB", "Back", "Start", "L3", "R3", "LT", "RT"
                 };
+                static const char *const kDualSenseNames[12] = {
+                    "Cross", "Circle", "Square", "Triangle", "L1", "R1", "Share", "Options", "L3", "R3", "L2", "R2"
+                };
                 if (id < 12u) {
-                    lbl = xbox ? kXboxNames[id] : kRetroNames[id];
+                    lbl = ds ? kDualSenseNames[id] : (xbox ? kXboxNames[id] : kRetroNames[id]);
                 } else {
                     snprintf(fallback, sizeof(fallback), "B%u", id + 1u);
                     lbl = fallback;

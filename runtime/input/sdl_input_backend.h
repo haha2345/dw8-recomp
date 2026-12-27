@@ -85,6 +85,10 @@ int  dw8_input_has_injected_gamepad(void);
 /* Touch overlay & physical gamepad hot-plug auto-switch + Pack-7 glyph sync */
 void dw8_input_set_touch_active(int active);
 void dw8_input_set_touch_state(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt);
+void dw8_input_set_touch_state_ex(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt, int pre_shaped);
+int  dw8_input_touch_single_deadzone_enabled(void);
+int  dw8_input_get_trigger_mode(void); /* 0 = last_wins (default), 1 = cancel */
+int32_t dw8_input_compute_trig_z(int pad_idx, int16_t lt, int16_t rt, int mode);
 void dw8_input_set_physical_pad_active(int active);
 int  dw8_input_get_active_mode(void);
 void dw8_input_set_auto_glyph_sync(int enabled);
@@ -96,7 +100,9 @@ void dw8_input_inject_pad_axis(int pad_idx, int axis, float value); /* axes: 0=L
 void dw8_input_inject_pad_pov(int pad_idx, int pov_deg_x100);       /* -1 = centered, else 0..31500 */
 void dw8_input_set_pad_connected(int pad_idx, int connected);
 typedef void (*dw8_rumble_cb_t)(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
+typedef void (*dw8_rumble_ex_cb_t)(int pad_idx, uint32_t preset_id, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
 void dw8_input_set_rumble_callback(dw8_rumble_cb_t cb);
+void dw8_input_set_rumble_ex_callback(dw8_rumble_ex_cb_t cb);
 
 #ifdef DW8_ENABLE_SDL2
 
@@ -119,6 +125,7 @@ int         dw8_sdl_get_gamepad_count(void);
 int         dw8_sdl_is_gamepad_connected(int pad_idx);
 const char *dw8_sdl_get_gamepad_name(int pad_idx);
 void        dw8_sdl_set_gamepad_rumble(int pad_idx, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
+void        dw8_sdl_set_gamepad_rumble_ex(int pad_idx, uint32_t preset_id, uint16_t low_freq, uint16_t high_freq, uint32_t duration_ms);
 
 /* Clean teardown */
 void dw8_sdl_shutdown(void);

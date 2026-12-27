@@ -100,6 +100,7 @@ typedef struct {
     int        used;
     uint32_t   guest_obj;
     int        pad_idx;
+    uint32_t   preset_id;
     dw8_guid_t guid;
     uint32_t   duration_us;
     uint32_t   gain;       /* 0..10000 */
@@ -251,7 +252,7 @@ static void di_release(CPU *c) {
         pthread_mutex_unlock(&g_di_lock);
 #ifdef DW8_ENABLE_SDL2
         if (stop_rumble) {
-            dw8_sdl_set_gamepad_rumble(stop_pad_idx, 0u, 0u, 0u);
+            dw8_sdl_set_gamepad_rumble_ex(stop_pad_idx, 0u, 0u, 0u, 0u);
         }
 #else
         (void)stop_rumble;
@@ -707,7 +708,7 @@ static void eff_trigger_rumble(const dw8_di_effect_t *eff) {
 
     uint16_t low_freq  = (uint16_t)scaled;
     uint16_t high_freq = (uint16_t)((scaled * 3u) / 4u);
-    dw8_sdl_set_gamepad_rumble(eff->pad_idx, low_freq, high_freq, dur_ms);
+    dw8_sdl_set_gamepad_rumble_ex(eff->pad_idx, eff->preset_id, low_freq, high_freq, dur_ms);
 }
 
 static void dieff_GetEffectGuid(CPU *c) {
@@ -763,7 +764,7 @@ static void dieff_Stop(CPU *c) {
     dw8_di_effect_t *eff = find_di_effect(self);
     if (eff) {
         eff->playing = 0;
-        dw8_sdl_set_gamepad_rumble(eff->pad_idx, 0u, 0u, 0u);
+        dw8_sdl_set_gamepad_rumble_ex(eff->pad_idx, eff->preset_id, 0u, 0u, 0u);
     }
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
@@ -783,7 +784,7 @@ static void dieff_Unload(CPU *c) {
     dw8_di_effect_t *eff = find_di_effect(self);
     if (eff && eff->playing) {
         eff->playing = 0;
-        dw8_sdl_set_gamepad_rumble(eff->pad_idx, 0u, 0u, 0u);
+        dw8_sdl_set_gamepad_rumble_ex(eff->pad_idx, eff->preset_id, 0u, 0u, 0u);
     }
     DW8_RET_STDCALL(c, 1, DW8_S_OK);
 }
@@ -826,6 +827,7 @@ static void didev_CreateEffect(CPU *c) {
                 g_di_effects[i].used        = 1;
                 g_di_effects[i].guest_obj   = obj;
                 g_di_effects[i].pad_idx     = d->pad_idx;
+                g_di_effects[i].preset_id   = (uint32_t)(i + 1);
                 g_di_effects[i].guid        = kGUID_ConstantForce;
                 if (rguid) dw8_read_guid(rguid, &g_di_effects[i].guid);
                 g_di_effects[i].duration_us = 200000u;

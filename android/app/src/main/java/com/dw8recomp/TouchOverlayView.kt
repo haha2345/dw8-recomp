@@ -12,7 +12,9 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.View
+import android.view.WindowInsets
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -85,6 +87,7 @@ class TouchOverlayView(
     // Top-center quick menu pill
     private val menuPillRect = RectF()
     private val tmpBtnRect = RectF()
+    private var safeInsets = TouchLayoutMath.computeFourCornerSafeInsets(0, 0, 0, 0)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -123,6 +126,22 @@ class TouchOverlayView(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             requestUnbufferedDispatch(InputDevice.SOURCE_TOUCHSCREEN)
         }
+        requestApplyInsets()
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        safeInsets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val tl = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+            val tr = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+            val br = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+            val bl = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            TouchLayoutMath.computeFourCornerSafeInsets(tl, tr, br, bl)
+        } else {
+            TouchLayoutMath.computeFourCornerSafeInsets(0, 0, 0, 0)
+        }
+        needsRedraw = true
+        invalidate()
+        return super.onApplyWindowInsets(insets)
     }
 
     override fun onDetachedFromWindow() {
@@ -385,20 +404,16 @@ class TouchOverlayView(
                 }
             }
 
-            // Normalized Left Stick
+            // Normalized Left Stick (single-deadzone pre_shaped=true via TouchLayoutMath)
             var lx = 0f
             var ly = 0f
             if (stickPointerId != -1) {
                 val rad = dp(profile.leftStick.radiusDp).coerceAtLeast(1f)
-                val nx = (stickDx / rad).coerceIn(-1f, 1f)
-                val ny = (stickDy / rad).coerceIn(-1f, 1f)
-                val mag = hypot(nx.toDouble(), ny.toDouble()).toFloat()
-                val dz = profile.leftStick.deadzone
-                if (mag > dz) {
-                    val norm = ((mag - dz) / (1f - dz).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
-                    lx = (nx / mag) * norm
-                    ly = (ny / mag) * norm
-                }
+                val shaped = TouchLayoutMath.shapeStickInput(
+                    stickDx, stickDy, rad, profile.leftStick.deadzone
+                )
+                lx = shaped.x
+                ly = shaped.y
             }
 
             val rx = (lookVelX * 0.25f).coerceIn(-1f, 1f)
@@ -414,14 +429,18 @@ class TouchOverlayView(
     }
 
     private fun computeButtonRect(spec: Dw8TouchButtonSpec, viewW: Float, viewH: Float, out: RectF) {
-        val cx = spec.nx * viewW
-        val cy = spec.ny * viewH
         if (spec.shape == Dw8TouchShape.PILL) {
             val hw = dp(28f) * spec.scale
             val hh = dp(16f) * spec.scale
+            val (cx, cy) = TouchLayoutMath.computeButtonCenter(
+                spec.nx, spec.ny, viewW, viewH, hw, hh, safeInsets
+            )
             out.set(cx - hw, cy - hh, cx + hw, cy + hh)
         } else {
             val r = dp(27f) * spec.scale
+            val (cx, cy) = TouchLayoutMath.computeButtonCenter(
+                spec.nx, spec.ny, viewW, viewH, r, r, safeInsets
+            )
             out.set(cx - r, cy - r, cx + r, cy + r)
         }
     }
@@ -491,7 +510,8 @@ class TouchOverlayView(
 
                 // Top-center quick launcher overlay pill
                 val pillHalfW = dp(34f)
-                menuPillRect.set(w * 0.5f - pillHalfW, dp(6f), w * 0.5f + pillHalfW, dp(32f))
+                val pillTop = maxOf(dp(6f), safeInsets.top.toFloat())
+                menuPillRect.set(w * 0.5f - pillHalfW, pillTop, w * 0.5f + pillHalfW, pillTop + dp(26f))
                 if (menuPillRect.contains(x, y)) {
                     onOpenLauncherOverlay()
                     return true
@@ -625,7 +645,8 @@ class TouchOverlayView(
 
         // 1. Top-center compact menu pill ("⚙ 菜单")
         val pillHalfW = dp(34f)
-        menuPillRect.set(w * 0.5f - pillHalfW, dp(6f), w * 0.5f + pillHalfW, dp(32f))
+        val pillTop = maxOf(dp(6f), safeInsets.top.toFloat())
+        menuPillRect.set(w * 0.5f - pillHalfW, pillTop, w * 0.5f + pillHalfW, pillTop + dp(26f))
         fillPaint.color = Color.argb((110f * opScale).roundToInt().coerceIn(20, 220), 16, 22, 32)
         canvas.drawRoundRect(menuPillRect, dp(13f), dp(13f), fillPaint)
         strokePaint.color = Color.argb((150f * opScale).roundToInt().coerceIn(30, 230), 140, 212, 255)
@@ -636,8 +657,12 @@ class TouchOverlayView(
 
         // 2. Floating Left Stick
         val stickRad = dp(profile.leftStick.radiusDp)
-        val scx = if (stickPointerId != -1) stickCenterX else profile.leftStick.anchorNx * w
-        val scy = if (stickPointerId != -1) stickCenterY else profile.leftStick.anchorNy * h
+        val (restScx, restScy) = TouchLayoutMath.computeButtonCenter(
+            profile.leftStick.anchorNx, profile.leftStick.anchorNy,
+            w, h, stickRad, stickRad, safeInsets
+        )
+        val scx = if (stickPointerId != -1) stickCenterX else restScx
+        val scy = if (stickPointerId != -1) stickCenterY else restScy
         val baseAlpha = if (stickPointerId != -1) 0.55f else 0.24f
         val bA = (baseAlpha * 255f * opScale).roundToInt().coerceIn(16, 220)
         fillPaint.color = Color.argb((bA * 0.45f).roundToInt(), 18, 26, 38)

@@ -1973,6 +1973,72 @@ class TestM29AvFaudioGates(unittest.TestCase):
             self.assertEqual(pb.check_m29_dshow_setrate_and_fmv_colorspace(root)["status"], "FAIL")
 
 
+class TestM210Checks(unittest.TestCase):
+    def _stage_m210_fixture(self, root: Path) -> None:
+        rels = [
+            "android/app/src/main/java/com/dw8recomp/TouchLayoutMath.kt",
+            "android/app/src/main/java/com/dw8recomp/TouchOverlayView.kt",
+            "android/app/src/main/java/com/dw8recomp/RumbleRouter.kt",
+            "android/app/src/main/java/com/dw8recomp/MainActivity.kt",
+            "android/app/src/main/cpp/jni_bridge.cpp",
+            "runtime/input/sdl_input_backend.h",
+            "runtime/input/sdl_input_backend.c",
+            "runtime/input/dinput8_shim.c",
+            "runtime/d3d9_bridge/ui_glyphs.h",
+            "runtime/d3d9_bridge/y700_glyphs.c",
+            "runtime/d3d9_bridge/d3d9_shim.c",
+            "runtime/core/dispatch.c",
+            "runtime/sched/dw8_sched.h",
+            "runtime/sched/dw8_sched.c",
+            "tools/android/run_kotlin_jvm_tests.sh",
+            "tests/host_surface_lease_test.cpp",
+            "tests/host_input_rumble_test.c",
+            "tests/kotlin/TouchAndRumbleJvmTests.kt",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def test_m210_touch_and_inset_double_blind(self) -> None:
+        self.assertEqual(pb.check_m210_touch_single_deadzone_and_inset(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m210_fixture(root)
+            self.assertEqual(pb.check_m210_touch_single_deadzone_and_inset(root)["status"], "PASS")
+            sh = root / "tools/android/run_kotlin_jvm_tests.sh"
+            sh.write_text(sh.read_text(encoding="utf-8").replace("TouchLayoutMath.kt", "Removed.kt"), encoding="utf-8")
+            self.assertEqual(pb.check_m210_touch_single_deadzone_and_inset(root)["status"], "FAIL")
+
+    def test_m210_five_glyph_and_cache_double_blind(self) -> None:
+        self.assertEqual(pb.check_m210_five_glyph_table_and_256_cache(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m210_fixture(root)
+            self.assertEqual(pb.check_m210_five_glyph_table_and_256_cache(root)["status"], "PASS")
+            ds = root / "runtime/d3d9_bridge/d3d9_shim.c"
+            ds.write_text(ds.read_text(encoding="utf-8").replace("DW8_UI_GLYPH_CACHE_CAP", "128u"), encoding="utf-8")
+            self.assertEqual(pb.check_m210_five_glyph_table_and_256_cache(root)["status"], "FAIL")
+
+    def test_m210_rumble_and_trig_z_double_blind(self) -> None:
+        self.assertEqual(pb.check_m210_dual_motor_rumble_and_trig_last_wins(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m210_fixture(root)
+            self.assertEqual(pb.check_m210_dual_motor_rumble_and_trig_last_wins(root)["status"], "PASS")
+            jb = root / "android/app/src/main/cpp/jni_bridge.cpp"
+            jb.write_text(jb.read_text(encoding="utf-8").replace("ev->pad_idx", "0"), encoding="utf-8")
+            self.assertEqual(pb.check_m210_dual_motor_rumble_and_trig_last_wins(root)["status"], "FAIL")
+
+    def test_m210_surface_resized_double_blind(self) -> None:
+        self.assertEqual(pb.check_m210_same_handle_surface_resized(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m210_fixture(root)
+            self.assertEqual(pb.check_m210_same_handle_surface_resized(root)["status"], "PASS")
+            ma = root / "android/app/src/main/java/com/dw8recomp/MainActivity.kt"
+            ma.write_text(ma.read_text(encoding="utf-8").replace("nativeSurfaceResized(width, height)", "// dropped"), encoding="utf-8")
+            self.assertEqual(pb.check_m210_same_handle_surface_resized(root)["status"], "FAIL")
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:

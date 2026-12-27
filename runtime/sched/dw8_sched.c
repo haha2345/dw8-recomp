@@ -1658,7 +1658,8 @@ void dw8_sched_on_frame_end(uint64_t frame_work_ns, int target_fps) {
 
 /* ---- Lock-Free Bounded MPMC DW8_Rumble Ring Queue (CPU 0) ---- */
 
-int dw8_rumble_push(uint16_t left_motor, uint16_t right_motor, uint32_t duration_ms) {
+int dw8_rumble_push_ex(int32_t pad_idx, uint32_t preset_id,
+                       uint16_t left_motor, uint16_t right_motor, uint32_t duration_ms) {
     uint32_t mask = DW8_RUMBLE_RING_CAP - 1u;
     uint32_t pos = __atomic_load_n(&g_rumble_head, __ATOMIC_RELAXED);
 
@@ -1674,6 +1675,8 @@ int dw8_rumble_push(uint16_t left_motor, uint16_t right_motor, uint32_t duration
                 slot->ev.duration_ms  = duration_ms;
                 slot->ev.timestamp_ns = monotonic_ns();
                 slot->ev.seq          = __atomic_add_fetch(&g_rumble_seq_gen, 1u, __ATOMIC_RELAXED);
+                slot->ev.pad_idx      = pad_idx;
+                slot->ev.preset_id    = preset_id;
                 __atomic_store_n(&slot->seq, pos + 1u, __ATOMIC_RELEASE);
                 __atomic_fetch_add(&g_stat_rumble_push, 1ull, __ATOMIC_RELAXED);
 
@@ -1690,6 +1693,10 @@ int dw8_rumble_push(uint16_t left_motor, uint16_t right_motor, uint32_t duration
             pos = __atomic_load_n(&g_rumble_head, __ATOMIC_RELAXED);
         }
     }
+}
+
+int dw8_rumble_push(uint16_t left_motor, uint16_t right_motor, uint32_t duration_ms) {
+    return dw8_rumble_push_ex(0, 0u, left_motor, right_motor, duration_ms);
 }
 
 int dw8_rumble_pop(dw8_rumble_event_t *out) {

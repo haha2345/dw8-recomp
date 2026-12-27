@@ -1656,7 +1656,7 @@ void dw8_d3d9_recycle_guest_obj(uint32_t guest_va) {
 /* ============================================================================
  * Retroid Pocket 6 dynamic button glyph texture replacement cache
  * ============================================================================ */
-#define DW8_RP6_TEX_CACHE_CAP 128u
+#define DW8_RP6_TEX_CACHE_CAP DW8_UI_GLYPH_CACHE_CAP
 
 typedef struct {
     int      layout;
@@ -1708,7 +1708,7 @@ static uint32_t rp6_glyph_get_or_create_tex(uint32_t dev_va, uint32_t orig_tex_v
     int layout = DW8_GLYPH_LAYOUT_RETRO;
     dw8_rp6_btn_id_t btn = dw8_rp6_resolve_sprite_btn(spr, &layout);
     if (btn <= DW8_RP6_BTN_NONE || btn >= DW8_RP6_BTN_COUNT ||
-        layout < 0 || layout >= DW8_GLYPH_LAYOUT_ORIG) {
+        layout < 0 || layout == DW8_UI_GLYPH_LAYOUT_ORIG || layout >= DW8_UI_GLYPH_LAYOUT_COUNT) {
         return orig_tex_va;
     }
     uint32_t w = rd32(orig_tex_va + 0x0Cu);

@@ -278,7 +278,7 @@ FAUDIO_ARM64_LIB="$BUILD_ROOT/faudio/libFAudio.a"
 if [[ ! -f "$FAUDIO_ARM64_LIB" || ( -f "$FAUDIO_SRC" && "$FAUDIO_SRC" -nt "$FAUDIO_ARM64_LIB" ) ]]; then
     "$SCRIPT_DIR/build_faudio_arm64.sh"
 fi
-if ! strings "$FAUDIO_ARM64_LIB" | grep -q "DW8_AUDIO_QUANTUM"; then
+if ! (set +o pipefail; strings "$FAUDIO_ARM64_LIB" | grep -q "DW8_AUDIO_QUANTUM"); then
     echo "[ERR] $FAUDIO_ARM64_LIB missing DW8_AUDIO_QUANTUM (stale libFAudio.a)!" >&2
     exit 1
 fi

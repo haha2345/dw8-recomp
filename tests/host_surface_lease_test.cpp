@@ -314,9 +314,64 @@ static void test_concurrent_1000_jitter_cycles() {
     std::printf("[surface_lease] PASS concurrent_1000_jitter_cycles\n");
 }
 
+static void test_same_handle_resize_inplace() {
+    g_uaf_violations.store(0);
+    dw8_surface_lease_init(make_ops());
+
+    FakeWindow win(77);
+    uint32_t gen0 = 0, gen1 = 0, gen2 = 0;
+    double drain_ms = 0.0;
+    assert(dw8_surface_lease_set_window(&win, 3040, 1904, &gen0, &drain_ms) == 1);
+    assert(gen0 > 0u);
+
+    // Concurrent readers while same-handle resize happens repeatedly
+    std::atomic<bool> stop{false};
+    std::thread reader([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            uint32_t rw = 0, rh = 0;
+            (void)dw8_android_get_leased_window_size(&rw, &rh);
+            dw8_window_lease_t lease{};
+            if (dw8_android_acquire_native_window(&lease)) {
+                assert(lease.win == &win && lease.generation == gen0);
+                dw8_android_release_native_window(&lease);
+            }
+        }
+    });
+
+    for (int i = 0; i < 64; ++i) {
+        uint32_t tw = (i % 2 == 0) ? 2280u : 1904u;
+        uint32_t th = (i % 2 == 0) ? 1428u : 3040u;
+        uint32_t g = 0;
+        double d = -1.0;
+        assert(dw8_surface_lease_set_window(&win, tw, th, &g, &d) == 1);
+        assert(g == gen0); // MUST keep same generation (in-place resize, no retire!)
+        assert(d == 0.0);
+        assert(dw8_surface_lease_get_retired_count() == 0u);
+        assert(dw8_android_is_surface_gen_stale(gen0) == 0);
+        uint32_t qw = 0, qh = 0;
+        assert(dw8_android_get_leased_window_size(&qw, &qh) == 1);
+        assert(qw == tw && qh == th);
+    }
+
+    stop.store(true, std::memory_order_release);
+    reader.join();
+
+    // Final single resize check
+    assert(dw8_surface_lease_set_window(&win, 3040, 1904, &gen1, &drain_ms) == 1);
+    assert(gen1 == gen0 && dw8_surface_lease_get_retired_count() == 0u);
+    assert(dw8_surface_lease_set_window(nullptr, 0, 0, &gen2, &drain_ms) == 1);
+    assert(win.acquires.load() == win.releases.load());
+    assert(win.refcount.load() == 1);
+
+    dw8_surface_lease_destroy_all();
+    assert(g_uaf_violations.load() == 0);
+    std::printf("[surface_lease] PASS same_handle_resize_inplace (gen=%u preserved)\n", gen0);
+}
+
 int main() {
     test_four_state_machine_and_stale_predicate();
     test_bounded_drain_timeout();
+    test_same_handle_resize_inplace();
     test_concurrent_1000_jitter_cycles();
     std::printf("[surface_lease] ALL TESTS PASS\n");
     return 0;

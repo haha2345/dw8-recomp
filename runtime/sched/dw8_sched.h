@@ -105,6 +105,8 @@ typedef struct {
     uint32_t duration_ms;
     uint64_t timestamp_ns;
     uint32_t seq;
+    int32_t  pad_idx;
+    uint32_t preset_id;
 } dw8_rumble_event_t;
 
 typedef void (*dw8_rumble_handler_fn)(const dw8_rumble_event_t *ev, void *user);
@@ -157,6 +159,8 @@ void    dw8_sched_get_frame_metrics(double *out_fps, double *out_p99_ms, uint64_
 
 /* Lock-free CPU 0 DW8_Rumble ring queue & worker */
 int  dw8_rumble_push(uint16_t left_motor, uint16_t right_motor, uint32_t duration_ms);
+int  dw8_rumble_push_ex(int32_t pad_idx, uint32_t preset_id,
+                        uint16_t left_motor, uint16_t right_motor, uint32_t duration_ms);
 int  dw8_rumble_pop(dw8_rumble_event_t *out);
 int  dw8_rumble_start_worker(dw8_rumble_handler_fn handler, void *user);
 void dw8_rumble_stop_worker(void);

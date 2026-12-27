@@ -3729,6 +3729,185 @@ def _run_m2_9_checks(ctx: dict) -> List[dict]:
 
 
 # ---------------------------------------------------------------------------
+# M2.10 Checks: Touch Single Deadzone + Four-Corner Inset, 5-Glyph Table +
+#               256 Cache, Per-Pad Dual-Motor Rumble, trig_z last-wins &
+#               Same-Handle Surface Resize
+# ---------------------------------------------------------------------------
+
+def check_m210_touch_single_deadzone_and_inset(repo_root: Path) -> dict:
+    errs: List[str] = []
+    tlm = repo_root / "android/app/src/main/java/com/dw8recomp/TouchLayoutMath.kt"
+    tov = repo_root / "android/app/src/main/java/com/dw8recomp/TouchOverlayView.kt"
+    sdl_c = repo_root / "runtime/input/sdl_input_backend.c"
+    sdl_h = repo_root / "runtime/input/sdl_input_backend.h"
+    jvm_sh = repo_root / "tools/android/run_kotlin_jvm_tests.sh"
+    for req in (tlm, tov, sdl_c, sdl_h, jvm_sh):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.10", "touch_single_deadzone_and_four_corner_inset", False, detail="; ".join(errs), scope_tier="core")
+
+    tlm_txt = tlm.read_text(encoding="utf-8", errors="replace")
+    for mk in ("MIN_CORNER_INSET_PX = 22", "computeFourCornerSafeInsets", "shapeStickInput", "preShaped = true"):
+        if mk not in tlm_txt:
+            errs.append(f"TouchLayoutMath.kt missing {mk}")
+    tov_txt = tov.read_text(encoding="utf-8", errors="replace")
+    for mk in ("onApplyWindowInsets", "RoundedCorner.POSITION_TOP_LEFT", "TouchLayoutMath.shapeStickInput", "TouchLayoutMath.computeButtonCenter"):
+        if mk not in tov_txt:
+            errs.append(f"TouchOverlayView.kt missing {mk}")
+    sdl_txt = sdl_c.read_text(encoding="utf-8", errors="replace")
+    for mk in ("DW8_TOUCH_SINGLE_DEADZONE", "dw8_input_set_touch_state_ex", "ls_pre_shaped && single_dz"):
+        if mk not in sdl_txt:
+            errs.append(f"sdl_input_backend.c missing {mk}")
+    jvm_txt = jvm_sh.read_text(encoding="utf-8", errors="replace")
+    if "TouchLayoutMath.kt" not in jvm_txt:
+        errs.append("run_kotlin_jvm_tests.sh SRC_FILES missing TouchLayoutMath.kt")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.10",
+        "touch_single_deadzone_and_four_corner_inset",
+        ok,
+        detail="pre_shaped_single_dz=1 min_inset=22px rounded_corner=4 src_files_touch=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m210_five_glyph_table_and_256_cache(repo_root: Path) -> dict:
+    errs: List[str] = []
+    uh = repo_root / "runtime/d3d9_bridge/ui_glyphs.h"
+    yg = repo_root / "runtime/d3d9_bridge/y700_glyphs.c"
+    ds = repo_root / "runtime/d3d9_bridge/d3d9_shim.c"
+    dp = repo_root / "runtime/core/dispatch.c"
+    for req in (uh, yg, ds, dp):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.10", "five_glyph_table_and_256_cache", False, detail="; ".join(errs), scope_tier="core")
+
+    uh_txt = uh.read_text(encoding="utf-8", errors="replace")
+    for mk in ("DW8_UI_GLYPH_LAYOUT_DUALSENSE", "DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L", "DW8_UI_GLYPH_LAYOUT_COUNT       5", "DW8_UI_GLYPH_CACHE_CAP 256u"):
+        if mk not in uh_txt:
+            errs.append(f"ui_glyphs.h missing {mk}")
+    yg_txt = yg.read_text(encoding="utf-8", errors="replace")
+    for mk in ("DW8_UI_GLYPH_LAYOUT_DUALSENSE", "DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L"):
+        if mk not in yg_txt:
+            errs.append(f"y700_glyphs.c missing {mk}")
+    ds_txt = ds.read_text(encoding="utf-8", errors="replace")
+    if "DW8_RP6_TEX_CACHE_CAP DW8_UI_GLYPH_CACHE_CAP" not in ds_txt:
+        errs.append("d3d9_shim.c cache cap not upgraded to DW8_UI_GLYPH_CACHE_CAP (256)")
+    if "layout >= DW8_UI_GLYPH_LAYOUT_COUNT" not in ds_txt:
+        errs.append("d3d9_shim.c rp6_glyph_get_or_create_tex still rejects DUALSENSE/GAMESIR_X5L")
+    dp_txt = dp.read_text(encoding="utf-8", errors="replace")
+    if "DW8_UI_GLYPH_LAYOUT_DUALSENSE" not in dp_txt or "DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L" not in dp_txt:
+        errs.append("dispatch.c missing DUALSENSE/GAMESIR_X5L key config formatting")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.10",
+        "five_glyph_table_and_256_cache",
+        ok,
+        detail="layouts=5(TOUCH,XBOX,ORIG,DUALSENSE,GAMESIR_X5L) cache_cap=256 dispatch_sync=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m210_dual_motor_rumble_and_trig_last_wins(repo_root: Path) -> dict:
+    errs: List[str] = []
+    sh = repo_root / "runtime/sched/dw8_sched.h"
+    sc = repo_root / "runtime/sched/dw8_sched.c"
+    di = repo_root / "runtime/input/dinput8_shim.c"
+    sdl_c = repo_root / "runtime/input/sdl_input_backend.c"
+    rr = repo_root / "android/app/src/main/java/com/dw8recomp/RumbleRouter.kt"
+    ma = repo_root / "android/app/src/main/java/com/dw8recomp/MainActivity.kt"
+    jb = repo_root / "android/app/src/main/cpp/jni_bridge.cpp"
+    jvm_sh = repo_root / "tools/android/run_kotlin_jvm_tests.sh"
+    for req in (sh, sc, di, sdl_c, rr, ma, jb, jvm_sh):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.10", "dual_motor_rumble_and_trig_last_wins", False, detail="; ".join(errs), scope_tier="core")
+
+    sh_txt = sh.read_text(encoding="utf-8", errors="replace")
+    if "int32_t  pad_idx;" not in sh_txt or "uint32_t preset_id;" not in sh_txt or "dw8_rumble_push_ex" not in sh_txt:
+        errs.append("dw8_sched.h missing pad_idx/preset_id or dw8_rumble_push_ex")
+    sc_txt = sc.read_text(encoding="utf-8", errors="replace")
+    if "slot->ev.pad_idx      = pad_idx;" not in sc_txt or "slot->ev.preset_id    = preset_id;" not in sc_txt:
+        errs.append("dw8_sched.c dw8_rumble_push_ex missing pad_idx/preset_id assignment")
+    di_txt = di.read_text(encoding="utf-8", errors="replace")
+    if "dw8_sdl_set_gamepad_rumble_ex(" not in di_txt or "eff->preset_id" not in di_txt:
+        errs.append("dinput8_shim.c missing dw8_sdl_set_gamepad_rumble_ex/preset_id passthrough")
+    ma_txt = ma.read_text(encoding="utf-8", errors="replace")
+    for mk in ("CombinedVibration.startParallel()", "RumbleRouter.plan(", "DW8_RUMBLE_DUAL_MOTOR"):
+        if mk not in ma_txt:
+            errs.append(f"MainActivity.kt missing {mk}")
+    jb_txt = jb.read_text(encoding="utf-8", errors="replace")
+    if "static_cast<jint>(ev->pad_idx)" not in jb_txt or "dw8_rumble_push_ex" not in jb_txt:
+        errs.append("jni_bridge.cpp missing pad_idx rumble passthrough")
+    sdl_txt = sdl_c.read_text(encoding="utf-8", errors="replace")
+    for mk in ("DW8_TRIGGER_MODE", "dw8_input_compute_trig_z", "last_wins"):
+        if mk not in sdl_txt:
+            errs.append(f"sdl_input_backend.c missing {mk}")
+    jvm_txt = jvm_sh.read_text(encoding="utf-8", errors="replace")
+    if "RumbleRouter.kt" not in jvm_txt:
+        errs.append("run_kotlin_jvm_tests.sh SRC_FILES missing RumbleRouter.kt")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.10",
+        "dual_motor_rumble_and_trig_last_wins",
+        ok,
+        detail="sched_pad_preset=1 combined_parallel=1 trig_z=last_wins+cancel src_files_rumble=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m210_same_handle_surface_resized(repo_root: Path) -> dict:
+    errs: List[str] = []
+    ma = repo_root / "android/app/src/main/java/com/dw8recomp/MainActivity.kt"
+    jb = repo_root / "android/app/src/main/cpp/jni_bridge.cpp"
+    sl = repo_root / "tests/host_surface_lease_test.cpp"
+    t_ir = repo_root / "tests/host_input_rumble_test.c"
+    t_kt = repo_root / "tests/kotlin/TouchAndRumbleJvmTests.kt"
+    for req in (ma, jb, sl, t_ir, t_kt):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.10", "same_handle_surface_resized_and_tests", False, detail="; ".join(errs), scope_tier="core")
+
+    ma_txt = ma.read_text(encoding="utf-8", errors="replace")
+    if "private external fun nativeSurfaceResized(width: Int, height: Int)" not in ma_txt:
+        errs.append("MainActivity.kt missing nativeSurfaceResized external declaration")
+    if "nativeSurfaceResized(width, height)" not in ma_txt:
+        errs.append("MainActivity.kt surfaceChanged does not invoke nativeSurfaceResized(width, height)")
+    jb_txt = jb.read_text(encoding="utf-8", errors="replace")
+    if "Java_com_dw8recomp_MainActivity_nativeSurfaceResized(" not in jb_txt:
+        errs.append("jni_bridge.cpp missing Java_com_dw8recomp_MainActivity_nativeSurfaceResized")
+    sl_txt = sl.read_text(encoding="utf-8", errors="replace")
+    if "test_same_handle_resize_inplace" not in sl_txt:
+        errs.append("host_surface_lease_test.cpp missing test_same_handle_resize_inplace")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.10",
+        "same_handle_surface_resized_and_tests",
+        ok,
+        detail="nativeSurfaceResized=wired surface_lease_inplace=tested unit_tests=present" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def _run_m2_10_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m210_touch_single_deadzone_and_inset(repo_root),
+        check_m210_five_glyph_table_and_256_cache(repo_root),
+        check_m210_dual_motor_rumble_and_trig_last_wins(repo_root),
+        check_m210_same_handle_surface_resized(repo_root),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7, M2.8, M2.9 active)
 # ---------------------------------------------------------------------------
 
@@ -3817,6 +3996,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.7": _run_m2_7_checks,
     "M2.8": _run_m2_8_checks,
     "M2.9": _run_m2_9_checks,
+    "M2.10": _run_m2_10_checks,
 }
 
 

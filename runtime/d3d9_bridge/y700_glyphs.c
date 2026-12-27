@@ -18,8 +18,10 @@
 static volatile int g_ui_glyph_layout = -1;
 
 static int clamp_ui_layout(int layout) {
-    if (layout == DW8_UI_GLYPH_LAYOUT_XBOX) return DW8_UI_GLYPH_LAYOUT_XBOX;
-    if (layout == DW8_UI_GLYPH_LAYOUT_ORIG) return DW8_UI_GLYPH_LAYOUT_ORIG;
+    if (layout == DW8_UI_GLYPH_LAYOUT_XBOX)        return DW8_UI_GLYPH_LAYOUT_XBOX;
+    if (layout == DW8_UI_GLYPH_LAYOUT_ORIG)        return DW8_UI_GLYPH_LAYOUT_ORIG;
+    if (layout == DW8_UI_GLYPH_LAYOUT_DUALSENSE)   return DW8_UI_GLYPH_LAYOUT_DUALSENSE;
+    if (layout == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L) return DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L;
     return DW8_UI_GLYPH_LAYOUT_TOUCH;
 }
 
@@ -38,6 +40,16 @@ int dw8_ui_get_glyph_layout(void) {
                        strcasecmp(env, "original") == 0 ||
                        strcmp(env, "2") == 0) {
                 init_val = DW8_UI_GLYPH_LAYOUT_ORIG;
+            } else if (strcasecmp(env, "dualsense") == 0 ||
+                       strcasecmp(env, "ps5") == 0 ||
+                       strcasecmp(env, "ps") == 0 ||
+                       strcmp(env, "3") == 0) {
+                init_val = DW8_UI_GLYPH_LAYOUT_DUALSENSE;
+            } else if (strcasecmp(env, "gamesir") == 0 ||
+                       strcasecmp(env, "gamesir_x5l") == 0 ||
+                       strcasecmp(env, "x5l") == 0 ||
+                       strcmp(env, "4") == 0) {
+                init_val = DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L;
             }
         }
         __atomic_store_n(&g_ui_glyph_layout, init_val, __ATOMIC_RELEASE);
@@ -577,6 +589,22 @@ static bgra_u8_t face_accent_color(dw8_ui_btn_id_t btn, int layout) {
             case DW8_UI_BTN_NORTH: { bgra_u8_t c = { 54, 198, 245, 255}; return c; } /* Xbox Yellow Y */
             default: break;
         }
+    } else if (layout == DW8_UI_GLYPH_LAYOUT_DUALSENSE) {
+        switch (btn) {
+            case DW8_UI_BTN_SOUTH: { bgra_u8_t c = {242, 168, 108, 255}; return c; } /* DualSense Cross (Ice Blue) */
+            case DW8_UI_BTN_EAST:  { bgra_u8_t c = {104, 104, 248, 255}; return c; } /* DualSense Circle (Coral Red) */
+            case DW8_UI_BTN_WEST:  { bgra_u8_t c = {218, 128, 236, 255}; return c; } /* DualSense Square (Orchid Pink) */
+            case DW8_UI_BTN_NORTH: { bgra_u8_t c = {148, 224,  96, 255}; return c; } /* DualSense Triangle (Mint Green) */
+            default: break;
+        }
+    } else if (layout == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L) {
+        switch (btn) {
+            case DW8_UI_BTN_SOUTH: { bgra_u8_t c = { 98, 224, 112, 255}; return c; } /* GameSir X5L A (Lime) */
+            case DW8_UI_BTN_EAST:  { bgra_u8_t c = { 76,  86, 244, 255}; return c; } /* GameSir X5L B (Crimson) */
+            case DW8_UI_BTN_WEST:  { bgra_u8_t c = {252, 178,  64, 255}; return c; } /* GameSir X5L X (Cobalt) */
+            case DW8_UI_BTN_NORTH: { bgra_u8_t c = { 72, 214, 252, 255}; return c; } /* GameSir X5L Y (Gold) */
+            default: break;
+        }
     } else {
         /* Y700 Tablet Touch Musou button accents (BGRA) */
         switch (btn) {
@@ -592,12 +620,21 @@ static bgra_u8_t face_accent_color(dw8_ui_btn_id_t btn, int layout) {
 }
 
 static char face_letter(dw8_ui_btn_id_t btn, int layout) {
-    if (layout == DW8_UI_GLYPH_LAYOUT_XBOX) {
+    if (layout == DW8_UI_GLYPH_LAYOUT_XBOX || layout == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L) {
         switch (btn) {
             case DW8_UI_BTN_SOUTH: return 'A';
             case DW8_UI_BTN_EAST:  return 'B';
             case DW8_UI_BTN_WEST:  return 'X';
             case DW8_UI_BTN_NORTH: return 'Y';
+            default: return '?';
+        }
+    }
+    if (layout == DW8_UI_GLYPH_LAYOUT_DUALSENSE) {
+        switch (btn) {
+            case DW8_UI_BTN_SOUTH: return 'X'; /* Cross */
+            case DW8_UI_BTN_EAST:  return 'C'; /* Circle */
+            case DW8_UI_BTN_WEST:  return 'S'; /* Square */
+            case DW8_UI_BTN_NORTH: return 'T'; /* Triangle */
             default: return '?';
         }
     }
@@ -661,7 +698,7 @@ void dw8_ui_render_glyph_bgra(dw8_ui_btn_id_t btn, int layout, uint32_t width, u
             } else if (btn == DW8_UI_BTN_L1 || btn == DW8_UI_BTN_R1 ||
                        btn == DW8_UI_BTN_L2 || btn == DW8_UI_BTN_R2) {
                 const char *lbl = "L1";
-                if (layout == DW8_UI_GLYPH_LAYOUT_XBOX) {
+                if (layout == DW8_UI_GLYPH_LAYOUT_XBOX || layout == DW8_UI_GLYPH_LAYOUT_GAMESIR_X5L) {
                     if      (btn == DW8_UI_BTN_L1) lbl = "LB";
                     else if (btn == DW8_UI_BTN_R1) lbl = "RB";
                     else if (btn == DW8_UI_BTN_L2) lbl = "LT";
@@ -709,6 +746,8 @@ void dw8_ui_render_glyph_bgra(dw8_ui_btn_id_t btn, int layout, uint32_t width, u
                     const char *lbl;
                     if (layout == DW8_UI_GLYPH_LAYOUT_TOUCH) {
                         lbl = is_start ? "PAU" : "MAP";
+                    } else if (layout == DW8_UI_GLYPH_LAYOUT_DUALSENSE) {
+                        lbl = is_start ? "OPT" : "SHR";
                     } else {
                         lbl = is_start ? "START" : "SEL";
                     }

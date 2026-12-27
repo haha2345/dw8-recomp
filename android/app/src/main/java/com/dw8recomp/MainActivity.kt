@@ -18,6 +18,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.CombinedVibration
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -107,7 +108,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         private val GLYPH_LAYOUT_LABELS = arrayOf(
             "0: Y700 平板触控提示 (自动随外接手柄切换 Xbox)",
             "1: Xbox 手柄提示 (A / B / X / Y)",
-            "2: 原版 PC 图标 (LINKDATA)"
+            "2: 原版 PC 图标 (LINKDATA)",
+            "3: DualSense 手柄提示 (Cross/Circle/Square/Triangle)",
+            "4: GameSir X5 Lite 手柄提示 (A/B/X/Y · Hall)"
         )
 
         private val GRAPHICS_PROFILE_LABELS = arrayOf(
@@ -177,6 +180,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     ): Boolean
 
     private external fun nativeSetSurface(surface: Any?)
+    private external fun nativeSurfaceResized(width: Int, height: Int)
     private external fun nativeSetAppPaused(paused: Boolean)
     private external fun nativeSetGlyphLayout(layout: Int)
     private external fun nativeGetGlyphLayout(): Int
@@ -635,7 +639,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     }
 
     private fun syncGlyphLayoutToNative(spinnerPos: Int) {
-        val layout = spinnerPos.coerceIn(0, 2)
+        val layout = spinnerPos.coerceIn(0, GLYPH_LAYOUT_LABELS.lastIndex)
         nativeSetGlyphLayout(layout)
         nativeSetAutoGlyphSync(layout != 2)
     }
@@ -782,7 +786,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         }
 
         // Sync Pack-7 glyph polarity spinner if auto-sync switched Touch <-> Xbox
-        val activeGlyph = nativeGetGlyphLayout().coerceIn(0, 2)
+        val activeGlyph = nativeGetGlyphLayout().coerceIn(0, GLYPH_LAYOUT_LABELS.lastIndex)
         if (::glyphLayoutSpinner.isInitialized && glyphLayoutSpinner.selectedItemPosition != activeGlyph) {
             syncingPreset = true
             glyphLayoutSpinner.setSelection(activeGlyph)
@@ -795,6 +799,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             val glyphStr = when (activeGlyph) {
                 1 -> "Xbox"
                 2 -> "PC Orig"
+                3 -> "DualSense"
+                4 -> "GameSir X5L"
                 else -> "Touch"
             }
             padStatusText.text = "P1: $p1Name | P2: $p2Name | 提示极性: $glyphStr"
@@ -809,36 +815,77 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         return 0
     }
 
-    // Called from JNI on CPU 0 DW8_Rumble worker events (VibratorManager / VibrationEffect)
+    // Called from JNI on CPU 0 DW8_Rumble worker events (per-pad dual-motor CombinedVibration.startParallel)
     @Suppress("unused", "DEPRECATION")
     fun onNativeRumble(padIdx: Int, lowFreq: Int, highFreq: Int, durationMs: Int) {
         if (!::rumbleCheck.isInitialized || !rumbleCheck.isChecked) return
-        val clampedMs = durationMs.coerceIn(10, 1500).toLong()
-        val strength = maxOf(lowFreq, highFreq).coerceIn(0, 65535)
-        if (strength <= 0) return
-        val amp = ((strength * 255) / 65535).coerceIn(1, 255)
-
-        val effect = VibrationEffect.createOneShot(clampedMs, amp)
+        val dualEnabled = RumbleRouter.isDualMotorEnabled(
+            runCatching { Os.getenv("DW8_RUMBLE_DUAL_MOTOR") }.getOrNull()
+        )
         val targetDevId = padStates.getOrNull(padIdx)?.deviceId ?: -1
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val dev = if (targetDevId != -1) InputDevice.getDevice(targetDevId) else null
-            val devVib = dev?.vibratorManager?.defaultVibrator
-            if (devVib != null && devVib.hasVibrator()) {
-                devVib.vibrate(effect)
-                return
-            }
-            if (padIdx == 0) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                val sysVib = vm?.defaultVibrator
-                if (sysVib != null && sysVib.hasVibrator()) {
-                    sysVib.vibrate(effect)
+            val extMgr = dev?.vibratorManager
+            val extIds = extMgr?.vibratorIds ?: IntArray(0)
+            val extHasVib = extIds.isNotEmpty() || (extMgr?.defaultVibrator?.hasVibrator() == true)
+            val extCount = if (extIds.isNotEmpty()) extIds.size else if (extHasVib) 1 else 0
+
+            val sysMgr = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            val sysIds = sysMgr?.vibratorIds ?: IntArray(0)
+            val sysHasVib = sysIds.isNotEmpty() || (sysMgr?.defaultVibrator?.hasVibrator() == true)
+            val sysCount = if (sysIds.isNotEmpty()) sysIds.size else if (sysHasVib) 1 else 0
+
+            val plan = RumbleRouter.plan(
+                padIdx = padIdx,
+                lowFreq = lowFreq,
+                highFreq = highFreq,
+                durationMs = durationMs,
+                hasExternalVibrator = extHasVib,
+                externalVibratorCount = extCount,
+                hasTabletVibrator = sysHasVib,
+                tabletVibratorCount = sysCount,
+                dualMotorEnabled = dualEnabled
+            )
+            val mgr = when (plan.target) {
+                RumbleRouter.RumbleTarget.EXTERNAL_PAD -> extMgr
+                RumbleRouter.RumbleTarget.TABLET_MOTOR -> sysMgr
+                RumbleRouter.RumbleTarget.NONE -> null
+            } ?: return
+            val ids = mgr.vibratorIds
+            if (plan.mode == RumbleRouter.RumbleMode.DUAL_PARALLEL && ids.size >= 2) {
+                val parallel = CombinedVibration.startParallel()
+                    .addVibrator(
+                        ids[0],
+                        VibrationEffect.createOneShot(plan.durationMs, plan.lowAmp.coerceIn(1, 255))
+                    )
+                    .addVibrator(
+                        ids[1],
+                        VibrationEffect.createOneShot(plan.durationMs, plan.highAmp.coerceIn(1, 255))
+                    )
+                    .combine()
+                mgr.vibrate(parallel)
+            } else {
+                val vib = mgr.defaultVibrator
+                if (vib.hasVibrator()) {
+                    vib.vibrate(VibrationEffect.createOneShot(plan.durationMs, plan.combinedAmp.coerceIn(1, 255)))
                 }
             }
-        } else if (padIdx == 0) {
+        } else {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            if (vib != null && vib.hasVibrator()) {
-                vib.vibrate(effect)
+            val plan = RumbleRouter.plan(
+                padIdx = padIdx,
+                lowFreq = lowFreq,
+                highFreq = highFreq,
+                durationMs = durationMs,
+                hasExternalVibrator = false,
+                externalVibratorCount = 0,
+                hasTabletVibrator = vib?.hasVibrator() == true,
+                tabletVibratorCount = if (vib?.hasVibrator() == true) 1 else 0,
+                dualMotorEnabled = dualEnabled
+            )
+            if (plan.target == RumbleRouter.RumbleTarget.TABLET_MOTOR && vib != null) {
+                vib.vibrate(VibrationEffect.createOneShot(plan.durationMs, plan.combinedAmp.coerceIn(1, 255)))
             }
         }
     }
@@ -1310,6 +1357,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         if (holder.surface === activeSurface && activeSurfaceW > 0 && activeSurfaceH > 0) {
             activeSurfaceW = width
             activeSurfaceH = height
+            nativeSurfaceResized(width, height)
             return
         }
         activeSurface = holder.surface
