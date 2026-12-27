@@ -9,6 +9,164 @@
 #endif
 #include "faudio_backend.h"
 
+#if defined(DW8_ENABLE_FAUDIO) || defined(DW8_AUDIO_HOST_TEST)
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+
+#define DW8_MASTER_PI            3.14159265358979323846f
+
+static inline float faudio_duck_gain_for_pos(uint32_t duck_pos, uint32_t duck_len) {
+    if (duck_len == 0u || duck_pos >= duck_len) return 1.0f;
+    if (duck_pos == 0u) return DW8_DUCK_MIN_GAIN;
+    return DW8_DUCK_MIN_GAIN +
+           (1.0f - DW8_DUCK_MIN_GAIN) * 0.5f *
+               (1.0f - cosf(DW8_MASTER_PI * (float)duck_pos / (float)duck_len));
+}
+
+static inline float faudio_duck_step_sample(uint32_t *duck_pos, uint32_t duck_target,
+                                            uint32_t duck_len) {
+    uint32_t pos = *duck_pos;
+    if (pos == duck_len && duck_target == duck_len) {
+        return 1.0f;
+    }
+    if (pos < duck_target) {
+        pos++;
+    } else if (pos > duck_target) {
+        pos--;
+    }
+    *duck_pos = pos;
+    return faudio_duck_gain_for_pos(pos, duck_len);
+}
+
+static inline int faudio_env_flag_enabled(const char *name) {
+    const char *v = getenv(name);
+    return (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+}
+
+static _Atomic uint32_t g_pause_reasons  = 0u;
+static _Atomic int      g_duck_requested = 0;
+
+static void faudio_set_engine_duck_targets(int ducked);
+static void faudio_apply_pause_state(void);
+
+uint32_t dw8_faudio_get_pause_reasons(void) {
+    return atomic_load_explicit(&g_pause_reasons, memory_order_acquire);
+}
+
+int dw8_faudio_is_duck_requested(void) {
+    return atomic_load_explicit(&g_duck_requested, memory_order_acquire);
+}
+
+void dw8_faudio_set_pause_reason(uint32_t bit, int paused) {
+    if (bit == 0u) return;
+    uint32_t prev;
+    uint32_t next;
+    if (paused) {
+        prev = atomic_fetch_or_explicit(&g_pause_reasons, bit, memory_order_acq_rel);
+        next = prev | bit;
+    } else {
+        prev = atomic_fetch_and_explicit(&g_pause_reasons, ~bit, memory_order_acq_rel);
+        next = prev & ~bit;
+    }
+    if ((prev != 0u) != (next != 0u)) {
+        faudio_apply_pause_state();
+    }
+}
+
+void dw8_faudio_set_surface_paused(int paused) {
+    dw8_faudio_set_pause_reason(DW8_PAUSE_SURFACE, paused);
+}
+
+void dw8_faudio_set_app_paused(int paused) {
+    dw8_faudio_set_pause_reason(DW8_PAUSE_APP, paused);
+}
+
+void dw8_faudio_set_paused(int paused) {
+    /* Backward-compatible wrapper: only updates DW8_PAUSE_APP, never clears FOCUS/NOISY/SURFACE */
+    dw8_faudio_set_pause_reason(DW8_PAUSE_APP, paused);
+}
+
+void dw8_faudio_on_audio_focus_event(int focus_event) {
+    const int focus_disabled = faudio_env_flag_enabled("DW8_AUDIO_FOCUS_DISABLE");
+    const int duck_disabled  = faudio_env_flag_enabled("DW8_AUDIO_DUCK_DISABLE");
+
+    switch (focus_event) {
+    case DW8_AUDIO_FOCUS_BECOMING_NOISY:
+        dw8_faudio_set_pause_reason(DW8_PAUSE_NOISY, 1);
+        break;
+    case DW8_AUDIO_FOCUS_CLEAR_NOISY:
+        dw8_faudio_set_pause_reason(DW8_PAUSE_NOISY, 0);
+        break;
+    case DW8_AUDIO_FOCUS_LOSS:
+    case DW8_AUDIO_FOCUS_LOSS_TRANSIENT:
+        if (!focus_disabled) {
+            /* Loss pauses via DW8_PAUSE_FOCUS without ducking; LOSS never auto-resumes. */
+            dw8_faudio_set_pause_reason(DW8_PAUSE_FOCUS, 1);
+        }
+        break;
+    case DW8_AUDIO_FOCUS_LOSS_TRANSIENT_CAN_DUCK:
+        if (!focus_disabled && !duck_disabled) {
+            /* CAN_DUCK never sets any pause bit; ramps down to -12.0 dB over 15 ms. */
+            atomic_store_explicit(&g_duck_requested, 1, memory_order_release);
+            faudio_set_engine_duck_targets(1);
+        }
+        break;
+    case DW8_AUDIO_FOCUS_GAIN:
+        if (!focus_disabled) {
+            /* GAIN never clears DW8_PAUSE_NOISY / DW8_PAUSE_APP / DW8_PAUSE_SURFACE. */
+            atomic_store_explicit(&g_duck_requested, 0, memory_order_release);
+            faudio_set_engine_duck_targets(0);
+            dw8_faudio_set_pause_reason(DW8_PAUSE_FOCUS, 0);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void dw8_faudio_duck_state_init(dw8_faudio_duck_state_t *st, uint32_t sample_rate) {
+    if (!st) return;
+    if (sample_rate == 0u) sample_rate = 48000u;
+    uint32_t duck_len = (sample_rate * DW8_DUCK_MS) / 1000u;
+    if (duck_len == 0u) duck_len = 1u;
+    st->sample_rate = sample_rate;
+    st->duck_len    = duck_len;
+    __atomic_store_n(&st->duck_pos,    duck_len, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->duck_target, duck_len, __ATOMIC_RELEASE);
+}
+
+void dw8_faudio_duck_state_set_ducked(dw8_faudio_duck_state_t *st, int ducked) {
+    if (!st) return;
+    if (ducked && faudio_env_flag_enabled("DW8_AUDIO_DUCK_DISABLE")) {
+        return;
+    }
+    uint32_t target = ducked ? 0u : (st->duck_len ? st->duck_len : 1u);
+    __atomic_store_n(&st->duck_target, target, __ATOMIC_RELEASE);
+}
+
+void dw8_faudio_dsp_apply_duck_test_block(dw8_faudio_duck_state_t *st, float *samples,
+                                          uint32_t frames, uint32_t channels) {
+    if (!st || !samples || frames == 0u || channels == 0u) return;
+    uint32_t duck_len    = st->duck_len ? st->duck_len : 1u;
+    uint32_t duck_target = __atomic_load_n(&st->duck_target, __ATOMIC_ACQUIRE);
+    uint32_t duck_pos    = __atomic_load_n(&st->duck_pos, __ATOMIC_RELAXED);
+    for (uint32_t f = 0u; f < frames; ++f) {
+        float dg = faudio_duck_step_sample(&duck_pos, duck_target, duck_len);
+        float *fp = samples + (size_t)f * (size_t)channels;
+        for (uint32_t c = 0u; c < channels; ++c) {
+            fp[c] *= dg;
+        }
+    }
+    __atomic_store_n(&st->duck_pos, duck_pos, __ATOMIC_RELEASE);
+}
+
+#ifndef DW8_ENABLE_FAUDIO
+static void faudio_set_engine_duck_targets(int ducked) { (void)ducked; }
+static void faudio_apply_pause_state(void) {}
+#endif
+#endif /* DW8_ENABLE_FAUDIO || DW8_AUDIO_HOST_TEST */
+
 #ifdef DW8_ENABLE_FAUDIO
 
 #include "../core/cpu.h"
@@ -60,7 +218,6 @@
 #define DW8_MASTER_ATTACK_SEC    0.0005f
 #define DW8_MASTER_RELEASE_SEC   0.060f
 #define DW8_MASTER_FADE_MS       5u
-#define DW8_MASTER_PI            3.14159265358979323846f
 
 enum {
     DW8_XAPO_NONE        = 0,
@@ -107,6 +264,9 @@ typedef struct {
     uint32_t fade_len;
     uint32_t fade_pos;
     uint32_t fade_target;
+    uint32_t duck_len;
+    uint32_t duck_pos;
+    uint32_t duck_target;
     uint32_t blocks_seen;
 } faudio_master_dsp_t;
 
@@ -181,7 +341,7 @@ static faudio_engine_slot_t   g_engines[DW8_MAX_FAUDIO_ENGINES];
 static faudio_voice_slot_t    g_voices[DW8_MAX_FAUDIO_VOICES];
 static faudio_eng_cb_bridge_t g_eng_cbs[DW8_MAX_ENG_CBS];
 static dw8_faudio_stream_t   *g_movie_streams[DW8_MAX_MOVIE_STREAMS];
-static int                    g_faudio_paused = 0;
+static int                    g_engine_paused_applied = 0;
 static void                 (*g_faudio_pause_cb)(int paused) = NULL;
 static uint32_t               g_sdl_paused_mask = 0u;
 
@@ -274,6 +434,9 @@ static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
     const uint32_t fade_target = __atomic_load_n(&dsp->fade_target, __ATOMIC_ACQUIRE);
     uint32_t       fade_pos    = __atomic_load_n(&dsp->fade_pos, __ATOMIC_RELAXED);
     const int      fade_steady_unity = (fade_pos == fade_len && fade_target == fade_len);
+    const uint32_t duck_len    = dsp->duck_len ? dsp->duck_len : 1u;
+    const uint32_t duck_target = __atomic_load_n(&dsp->duck_target, __ATOMIC_ACQUIRE);
+    uint32_t       duck_pos    = __atomic_load_n(&dsp->duck_pos, __ATOMIC_RELAXED);
     const float    atk = dsp->attack_coeff;
     const float    rel = dsp->release_coeff;
     float          env = dsp->lim_env;
@@ -357,7 +520,9 @@ static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
                 fade_gain = 0.5f * (1.0f - cosf(DW8_MASTER_PI * (float)fade_pos / (float)fade_len));
             }
         }
-        float total_g = g * fade_gain;
+        /* 3b. 15 ms -12.0 dB cosine ducking envelope (720 frames @ 48 kHz) */
+        float duck_gain = faudio_duck_step_sample(&duck_pos, duck_target, duck_len);
+        float total_g = g * fade_gain * duck_gain;
 
         /* 4. Apply linked gain + hard ceiling guard (guarantee |out[i]| <= 0.985f) */
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -414,6 +579,7 @@ static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
 
     dsp->lim_env = env;
     __atomic_store_n(&dsp->fade_pos, fade_pos, __ATOMIC_RELEASE);
+    __atomic_store_n(&dsp->duck_pos, duck_pos, __ATOMIC_RELEASE);
     __atomic_fetch_add(&dsp->blocks_seen, 1u, __ATOMIC_RELAXED);
 
     atomic_max_f32_nonneg(&g_stat_master_peak_pre_bits,  block_pre_peak);
@@ -783,7 +949,7 @@ static FAudio *lookup_engine(uint32_t guest_obj, int ensure_init) {
         if (ensure_init && !s->initialized) {
             s->initialized = 1;
             need_init = 1;
-            paused = g_faudio_paused;
+            paused = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u);
         }
     }
     pthread_mutex_unlock(&g_faudio_lock);
@@ -1087,7 +1253,7 @@ uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32
     pthread_mutex_lock(&g_faudio_lock);
     s = find_engine_locked(guest_obj);
     if (s) s->init_flags = safe_flags;
-    int paused = g_faudio_paused;
+    int paused = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u);
     pthread_mutex_unlock(&g_faudio_lock);
     uint32_t hr = FAudio_Initialize(eng, safe_flags, FAUDIO_DEFAULT_PROCESSOR);
     if (hr == FAUDIO_OK && paused) {
@@ -1257,6 +1423,9 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
         if (es) {
             uint32_t fade_len = (q_rate * DW8_MASTER_FADE_MS) / 1000u;
             if (fade_len == 0u) fade_len = 1u;
+            uint32_t duck_len = (q_rate * DW8_DUCK_MS) / 1000u;
+            if (duck_len == 0u) duck_len = 1u;
+            int cur_paused = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u);
             memset(&es->master_dsp, 0, sizeof(es->master_dsp));
             es->master_dsp.dsp_enabled   = dsp_en;
             es->master_dsp.channels      = out_ch ? out_ch : 2u;
@@ -1265,8 +1434,12 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
             es->master_dsp.attack_coeff  = expf(-1.0f / (DW8_MASTER_ATTACK_SEC * (float)q_rate));
             es->master_dsp.release_coeff = expf(-1.0f / (DW8_MASTER_RELEASE_SEC * (float)q_rate));
             es->master_dsp.fade_len      = fade_len;
-            es->master_dsp.fade_pos      = g_faudio_paused ? 0u : fade_len;
-            es->master_dsp.fade_target   = g_faudio_paused ? 0u : fade_len;
+            es->master_dsp.fade_pos      = cur_paused ? 0u : fade_len;
+            es->master_dsp.fade_target   = cur_paused ? 0u : fade_len;
+            /* Explicit init AFTER memset so startup RMS is 0.0 dB (never -12.0 dB). */
+            es->master_dsp.duck_len      = duck_len;
+            es->master_dsp.duck_pos      = duck_len;
+            es->master_dsp.duck_target   = duck_len;
             __atomic_store_n(&es->master_dsp.ready, 1, __ATOMIC_RELEASE);
             es->master_voice = mv;
         }
@@ -2181,111 +2354,132 @@ void dw8_faudio_register_pause_cb(void (*cb)(int paused)) {
     pthread_mutex_unlock(&g_faudio_lock);
 }
 
-void dw8_faudio_set_paused(int paused) {
-    FAudio *engs[DW8_MAX_FAUDIO_ENGINES];
-    faudio_engine_slot_t *slots[DW8_MAX_FAUDIO_ENGINES];
-    uint32_t start_blocks[DW8_MAX_FAUDIO_ENGINES];
-    int count = 0;
-    void (*pause_cb)(int) = NULL;
-    int p = paused ? 1 : 0;
-
+static void faudio_set_engine_duck_targets(int ducked) {
     pthread_mutex_lock(&g_faudio_lock);
-    if (p == g_faudio_paused) {
-        pthread_mutex_unlock(&g_faudio_lock);
-        return;
-    }
-    g_faudio_paused = p;
-    pause_cb = g_faudio_pause_cb;
     for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
-        if (g_engines[i].used && g_engines[i].engine && g_engines[i].initialized) {
-            engs[count]  = g_engines[i].engine;
-            slots[count] = &g_engines[i];
-            start_blocks[count] = __atomic_load_n(&g_engines[i].master_dsp.blocks_seen, __ATOMIC_RELAXED);
-            count++;
+        if (g_engines[i].used && g_engines[i].initialized) {
+            faudio_master_dsp_t *dsp = &g_engines[i].master_dsp;
+            if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                uint32_t target = ducked ? 0u : (dsp->duck_len ? dsp->duck_len : 1u);
+                __atomic_store_n(&dsp->duck_target, target, __ATOMIC_RELEASE);
+            }
         }
     }
     pthread_mutex_unlock(&g_faudio_lock);
+}
 
-    if (p) {
-        /* Trigger 5 ms click-free cosine fade-out before halting mixer thread */
-        int any_fading = 0;
-        for (int i = 0; i < count; ++i) {
-            faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
-            if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
-                __atomic_store_n(&dsp->fade_target, 0u, __ATOMIC_RELEASE);
-                if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
-                    any_fading = 1;
-                }
+static void faudio_apply_pause_state(void) {
+    for (;;) {
+        FAudio *engs[DW8_MAX_FAUDIO_ENGINES];
+        faudio_engine_slot_t *slots[DW8_MAX_FAUDIO_ENGINES];
+        uint32_t start_blocks[DW8_MAX_FAUDIO_ENGINES];
+        int count = 0;
+        void (*pause_cb)(int) = NULL;
+        int p = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u) ? 1 : 0;
+
+        pthread_mutex_lock(&g_faudio_lock);
+        if (p == g_engine_paused_applied) {
+            pthread_mutex_unlock(&g_faudio_lock);
+            return;
+        }
+        g_engine_paused_applied = p;
+        pause_cb = g_faudio_pause_cb;
+        for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
+            if (g_engines[i].used && g_engines[i].engine && g_engines[i].initialized) {
+                engs[count]  = g_engines[i].engine;
+                slots[count] = &g_engines[i];
+                start_blocks[count] = __atomic_load_n(&g_engines[i].master_dsp.blocks_seen, __ATOMIC_RELAXED);
+                count++;
             }
         }
-        if (any_fading) {
-            struct timespec ts = { 0, 1000000L }; /* 1 ms */
-            int stalled_ms = 0;
-            for (int ms = 0; ms < 12; ++ms) {
-                int pending = 0;
-                int ticked = 0;
-                for (int i = 0; i < count; ++i) {
-                    faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
-                    if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
-                        if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
-                            pending = 1;
-                        }
-                        uint32_t cur_blk = __atomic_load_n(&dsp->blocks_seen, __ATOMIC_RELAXED);
-                        if (cur_blk != start_blocks[i]) {
-                            ticked = 1;
-                            start_blocks[i] = cur_blk;
-                        }
+        pthread_mutex_unlock(&g_faudio_lock);
+
+        if (p) {
+            /* Trigger 5 ms click-free cosine fade-out before halting mixer thread */
+            int any_fading = 0;
+            for (int i = 0; i < count; ++i) {
+                faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+                if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                    __atomic_store_n(&dsp->fade_target, 0u, __ATOMIC_RELEASE);
+                    if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
+                        any_fading = 1;
                     }
                 }
-                if (!pending) break;
-                if (ticked) stalled_ms = 0;
-                else if (++stalled_ms >= 6) break; /* audio device not ticking; avoid stalling lifecycle */
-                nanosleep(&ts, NULL);
             }
-        }
-        for (int i = 0; i < count; ++i) {
-            FAudio_StopEngine(engs[i]);
-        }
+            if (any_fading) {
+                struct timespec ts = { 0, 1000000L }; /* 1 ms */
+                int stalled_ms = 0;
+                for (int ms = 0; ms < 12; ++ms) {
+                    int pending = 0;
+                    int ticked = 0;
+                    for (int i = 0; i < count; ++i) {
+                        faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+                        if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                            if (__atomic_load_n(&dsp->fade_pos, __ATOMIC_ACQUIRE) > 0u) {
+                                pending = 1;
+                            }
+                            uint32_t cur_blk = __atomic_load_n(&dsp->blocks_seen, __ATOMIC_RELAXED);
+                            if (cur_blk != start_blocks[i]) {
+                                ticked = 1;
+                                start_blocks[i] = cur_blk;
+                            }
+                        }
+                    }
+                    if (!pending) break;
+                    if (ticked) stalled_ms = 0;
+                    else if (++stalled_ms >= 6) break; /* audio device not ticking; avoid stalling lifecycle */
+                    nanosleep(&ts, NULL);
+                }
+            }
+            for (int i = 0; i < count; ++i) {
+                FAudio_StopEngine(engs[i]);
+            }
 #ifdef DW8_ENABLE_SDL2
-        uint32_t mask = 0u;
-        for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
-            if (SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PLAYING) {
-                SDL_PauseAudioDevice(dev_id, 1);
-                mask |= (1u << dev_id);
+            uint32_t mask = 0u;
+            for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
+                if (SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PLAYING) {
+                    SDL_PauseAudioDevice(dev_id, 1);
+                    mask |= (1u << dev_id);
+                }
             }
-        }
-        pthread_mutex_lock(&g_faudio_lock);
-        g_sdl_paused_mask |= mask;
-        pthread_mutex_unlock(&g_faudio_lock);
+            pthread_mutex_lock(&g_faudio_lock);
+            g_sdl_paused_mask |= mask;
+            pthread_mutex_unlock(&g_faudio_lock);
 #endif
-    } else {
-        /* Prime 5 ms click-free cosine fade-in from silence before resuming output */
-        for (int i = 0; i < count; ++i) {
-            faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
-            if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
-                __atomic_store_n(&dsp->fade_pos, 0u, __ATOMIC_RELEASE);
-                __atomic_store_n(&dsp->fade_target, dsp->fade_len, __ATOMIC_RELEASE);
+        } else {
+            /* Prime 5 ms click-free cosine fade-in from silence before resuming output */
+            for (int i = 0; i < count; ++i) {
+                faudio_master_dsp_t *dsp = &slots[i]->master_dsp;
+                if (__atomic_load_n(&dsp->ready, __ATOMIC_ACQUIRE) && dsp->dsp_enabled) {
+                    __atomic_store_n(&dsp->fade_pos, 0u, __ATOMIC_RELEASE);
+                    __atomic_store_n(&dsp->fade_target, dsp->fade_len, __ATOMIC_RELEASE);
+                }
             }
-        }
 #ifdef DW8_ENABLE_SDL2
-        pthread_mutex_lock(&g_faudio_lock);
-        uint32_t mask = g_sdl_paused_mask;
-        g_sdl_paused_mask = 0u;
-        pthread_mutex_unlock(&g_faudio_lock);
-        for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
-            if ((mask & (1u << dev_id)) != 0u &&
-                SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PAUSED) {
-                SDL_PauseAudioDevice(dev_id, 0);
+            pthread_mutex_lock(&g_faudio_lock);
+            uint32_t mask = g_sdl_paused_mask;
+            g_sdl_paused_mask = 0u;
+            pthread_mutex_unlock(&g_faudio_lock);
+            for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
+                if ((mask & (1u << dev_id)) != 0u &&
+                    SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PAUSED) {
+                    SDL_PauseAudioDevice(dev_id, 0);
+                }
+            }
+#endif
+            for (int i = 0; i < count; ++i) {
+                FAudio_StartEngine(engs[i]);
             }
         }
-#endif
-        for (int i = 0; i < count; ++i) {
-            FAudio_StartEngine(engs[i]);
-        }
-    }
 
-    if (pause_cb) {
-        pause_cb(p);
+        if (pause_cb) {
+            pause_cb(p);
+        }
+
+        /* Re-check if g_pause_reasons changed concurrently during transition */
+        if (((atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u) ? 1 : 0) == p) {
+            return;
+        }
     }
 }
 
@@ -2402,7 +2596,9 @@ void dw8_faudio_shutdown(void) {
     memset(g_engines, 0, sizeof(g_engines));
     memset(g_voices, 0, sizeof(g_voices));
     memset(g_eng_cbs, 0, sizeof(g_eng_cbs));
-    g_faudio_paused = 0;
+    atomic_store_explicit(&g_pause_reasons, 0u, memory_order_release);
+    atomic_store_explicit(&g_duck_requested, 0, memory_order_release);
+    g_engine_paused_applied = 0;
     g_sdl_paused_mask = 0u;
     pthread_mutex_unlock(&g_faudio_lock);
 

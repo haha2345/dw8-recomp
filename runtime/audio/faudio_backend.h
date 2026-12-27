@@ -13,6 +13,47 @@
 extern "C" {
 #endif
 
+/* Orthogonal atomic pause reason bits (g_pause_reasons) */
+#define DW8_PAUSE_APP     (1u << 0) /* Activity/app lifecycle onPause/onResume */
+#define DW8_PAUSE_SURFACE (1u << 1) /* Surface lost/destroyed */
+#define DW8_PAUSE_FOCUS   (1u << 2) /* AudioFocus loss / transient loss */
+#define DW8_PAUSE_NOISY   (1u << 3) /* ACTION_AUDIO_BECOMING_NOISY (manual clear only) */
+
+/* Audio focus & routing events mapped from Android AudioFocusController */
+#define DW8_AUDIO_FOCUS_GAIN                     1
+#define DW8_AUDIO_FOCUS_LOSS                    (-1)
+#define DW8_AUDIO_FOCUS_LOSS_TRANSIENT          (-2)
+#define DW8_AUDIO_FOCUS_LOSS_TRANSIENT_CAN_DUCK (-3)
+#define DW8_AUDIO_FOCUS_BECOMING_NOISY          (-10)
+#define DW8_AUDIO_FOCUS_CLEAR_NOISY              10
+
+/* 15 ms -12.0 dB cosine ducking envelope parameters */
+#define DW8_DUCK_MS       15u
+#define DW8_DUCK_MIN_GAIN 0.25118864f /* 10^(-12/20) = -12.0 dB */
+
+/* Host-testable ducking DSP state (plain uint32_t for C++ header compatibility) */
+typedef struct dw8_faudio_duck_state {
+    uint32_t sample_rate;
+    uint32_t duck_len;
+    uint32_t duck_pos;
+    uint32_t duck_target;
+} dw8_faudio_duck_state_t;
+
+#if defined(DW8_ENABLE_FAUDIO) || defined(DW8_AUDIO_HOST_TEST)
+void     dw8_faudio_set_pause_reason(uint32_t bit, int paused);
+uint32_t dw8_faudio_get_pause_reasons(void);
+void     dw8_faudio_set_surface_paused(int paused);
+void     dw8_faudio_set_app_paused(int paused);
+void     dw8_faudio_on_audio_focus_event(int focus_event);
+int      dw8_faudio_is_duck_requested(void);
+void     dw8_faudio_set_paused(int paused); /* backward compat: maps to DW8_PAUSE_APP only */
+
+void     dw8_faudio_duck_state_init(dw8_faudio_duck_state_t *st, uint32_t sample_rate);
+void     dw8_faudio_duck_state_set_ducked(dw8_faudio_duck_state_t *st, int ducked);
+void     dw8_faudio_dsp_apply_duck_test_block(dw8_faudio_duck_state_t *st, float *samples,
+                                              uint32_t frames, uint32_t channels);
+#endif
+
 #ifdef DW8_ENABLE_FAUDIO
 
 /* Engine (IXAudio2) */
