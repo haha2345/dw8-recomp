@@ -410,6 +410,50 @@ static uint64_t        g_stat_vcomp_get_num_procs = 0;
 static uint32_t        g_vcomp_task_vas[DW8_VCOMP_MAX_TRACKED_TASKS];
 static uint64_t        g_vcomp_task_counts[DW8_VCOMP_MAX_TRACKED_TASKS];
 static uint32_t        g_vcomp_task_num = 0;
+static int             g_ktgl_force_omp = -1;
+static uint32_t        g_last_logged_ktgl_ctx = 0u;
+static int             g_last_logged_ktgl_use_omp = -1;
+
+#define DW8_KTGL_CTX_PTR_VA  0x00AAF1D4u
+#define DW8_KTGL_CTX_VTBL_VA 0x00A1D5F0u
+#define DW8_KTGL_CTX_OMP_OFF 0x34u
+
+static int vcomp_should_force_ktgl_omp(void) {
+    int v = __atomic_load_n(&g_ktgl_force_omp, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    const char *env = getenv("DW8_KTGL_FORCE_OMP");
+    v = (env && strcmp(env, "1") == 0) ? 1 : 0;
+    __atomic_store_n(&g_ktgl_force_omp, v, __ATOMIC_RELEASE);
+    return v;
+}
+
+void dw8_vcomp_check_ktgl_ctx(void) {
+    if (dw8_mem_check_guest_range((uint64_t)DW8_KTGL_CTX_PTR_VA, 4u) != 0 ||
+        !dw8_mem_is_committed(DW8_KTGL_CTX_PTR_VA, 4u)) {
+        return;
+    }
+    uint32_t ctx = rd32(DW8_KTGL_CTX_PTR_VA);
+    if (ctx < DW8_IMAGE_BASE || ctx > (DW8_HEAP_END - 0x38u) || (ctx & 3u) != 0u) {
+        return;
+    }
+    if (dw8_mem_check_guest_range((uint64_t)ctx, 0x38u) != 0 ||
+        !dw8_mem_is_committed(ctx, 0x38u)) {
+        return;
+    }
+    uint32_t vtbl = rd32(ctx);
+    int use_omp = (int)rd8(ctx + DW8_KTGL_CTX_OMP_OFF);
+    if (vcomp_should_force_ktgl_omp() && vtbl == DW8_KTGL_CTX_VTBL_VA && use_omp == 0) {
+        wr8(ctx + DW8_KTGL_CTX_OMP_OFF, 1u);
+        use_omp = 1;
+        fprintf(stderr, "[vcomp] KTGL: forced ktgl_use_omp=1 on ctx=0x%08X (vtbl=0x%08X)\n",
+                ctx, vtbl);
+    }
+    if (ctx != g_last_logged_ktgl_ctx || use_omp != g_last_logged_ktgl_use_omp) {
+        g_last_logged_ktgl_ctx = ctx;
+        g_last_logged_ktgl_use_omp = use_omp;
+        fprintf(stderr, "[vcomp] KTGL: ktgl_ctx=0x%08X ktgl_use_omp=%d\n", ctx, use_omp);
+    }
+}
 
 static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
@@ -465,6 +509,7 @@ static void vcomp_record_task(uint32_t microtask) {
 }
 
 void dw8_vcomp_print_stats(void) {
+    dw8_vcomp_check_ktgl_ctx();
     uint32_t n = __atomic_load_n(&g_vcomp_task_num, __ATOMIC_ACQUIRE);
     fprintf(stderr,
             "[vcomp] Stats: pool=%d _vcomp_fork=%llu (mt=%llu) omp_get_num_procs=%llu "
@@ -741,6 +786,9 @@ int dw8_vcomp_get_worker_tids(int32_t *out_tids, int max_tids) {
 
 void dw8_vcomp_shutdown(void) {
     pthread_mutex_lock(&g_fork_serial_mtx);
+    __atomic_store_n(&g_ktgl_force_omp, -1, __ATOMIC_RELEASE);
+    g_last_logged_ktgl_ctx = 0u;
+    g_last_logged_ktgl_use_omp = -1;
     pthread_mutex_lock(&g_pool_mtx);
     if (!g_pool_initialized) {
         memset(&g_team, 0, sizeof(g_team));
@@ -788,6 +836,7 @@ void dw8_vcomp_shutdown(void) {
 }
 
 static void vc_omp_get_num_procs(CPU *c) {
+    dw8_vcomp_check_ktgl_ctx();
     __atomic_fetch_add(&g_stat_vcomp_get_num_procs, 1u, __ATOMIC_RELAXED);
     DW8_RET_CDECL(c, (uint32_t)vcomp_get_max_procs());
 }

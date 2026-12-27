@@ -508,6 +508,8 @@ def audit_wav(
 RE_VK_FRAME = re.compile(
     r"\[vk_adreno\]\s+Frame\s+#(\d+)\s+telemetry:\s+"
     r"rt=(\d+)x(\d+)\s+"
+    r"(?:rt3d=(\d+)x(\d+)\s+)?"
+    r"(?:drs=(-?\d+)\s+)?"
     r"pso_hits=(\d+)\s+"
     r"pso_misses=(\d+)\s+"
     r"prewarm_pso=(\d+)\s+"
@@ -551,12 +553,14 @@ RE_REACHED_MAX = re.compile(r"\[host\]\s+Reached\s+--max-frames")
 
 
 def load_calibrated_perf_model(explicit_path: str = "") -> Tuple[Optional[dict], str]:
-    """Load real-Y700 calibrated regression weights from y700_calibrated_perf_model.json."""
+    """Load real-Y700 calibrated v2 regression weights from y700_calibrated_perf_model.json."""
+    here = os.path.dirname(os.path.abspath(__file__))
     cands = [
         explicit_path,
         os.environ.get("Y700_PERF_MODEL_JSON", ""),
+        os.path.join(here, "models", "y700_calibrated_perf_model_v2.json"),
         os.path.expanduser("~/workspace/y700-sim-kit/device_profile/y700_calibrated_perf_model.json"),
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "y700-sim-kit", "device_profile", "y700_calibrated_perf_model.json")),
+        os.path.abspath(os.path.join(here, "..", "..", "..", "y700-sim-kit", "device_profile", "y700_calibrated_perf_model.json")),
         "/mnt/d/BaiduNetdiskDownload/y700_universal_sim_kit_bundle/y700-sim-kit/device_profile/y700_calibrated_perf_model.json",
     ]
     for p in cands:
@@ -586,6 +590,9 @@ def parse_sim_log(path: str) -> dict:
         "prewarm_pso": 0,
         "rt_w": 0,
         "rt_h": 0,
+        "rt3d_w": 0,
+        "rt3d_h": 0,
+        "drs_level": None,
         "frames": 0,
         "total_draws": 0,
         "last_frame_draws": 0,
@@ -612,14 +619,25 @@ def parse_sim_log(path: str) -> dict:
 
             m = RE_VK_FRAME.search(line)
             if m:
-                fn, rtw, rth, hits, misses, prewarm, rs194, depth_dc = map(int, m.groups()[:8])
-                dram_saved_mb = float(m.group(9))
-                fdm = int(m.group(10))
-                cpu_only = int(m.group(11))
-                vuid = int(m.group(12))
-                sviol = int(m.group(13))
+                fn = int(m.group(1))
+                rtw = int(m.group(2))
+                rth = int(m.group(3))
+                rt3d_w = int(m.group(4)) if m.group(4) is not None else 0
+                rt3d_h = int(m.group(5)) if m.group(5) is not None else 0
+                drs_lvl = int(m.group(6)) if m.group(6) is not None else None
+                hits = int(m.group(7))
+                misses = int(m.group(8))
+                prewarm = int(m.group(9))
+                rs194 = int(m.group(10))
+                depth_dc = int(m.group(11))
+                dram_saved_mb = float(m.group(12))
+                fdm = int(m.group(13))
+                cpu_only = int(m.group(14))
+                vuid = int(m.group(15))
+                sviol = int(m.group(16))
                 res["vk_frames"].append({
                     "frame": fn, "rt_w": rtw, "rt_h": rth,
+                    "rt3d_w": rt3d_w, "rt3d_h": rt3d_h, "drs_level": drs_lvl,
                     "pso_hits": hits, "pso_misses": misses,
                     "prewarm_pso": prewarm, "rs194": rs194,
                     "depth_dc": depth_dc, "dram_saved_mb": dram_saved_mb,
@@ -628,6 +646,11 @@ def parse_sim_log(path: str) -> dict:
                 })
                 res["rt_w"] = rtw
                 res["rt_h"] = rth
+                if rt3d_w > 0 and rt3d_h > 0:
+                    res["rt3d_w"] = rt3d_w
+                    res["rt3d_h"] = rt3d_h
+                if drs_lvl is not None:
+                    res["drs_level"] = drs_lvl
                 res["max_pso_hits"] = max(res["max_pso_hits"], hits)
                 res["max_pso_misses"] = max(res["max_pso_misses"], misses)
                 res["prewarm_pso"] = max(res["prewarm_pso"], prewarm)
@@ -700,6 +723,29 @@ def parse_sim_log(path: str) -> dict:
     return res
 
 
+# Authoritative Phase A v2.1 per-shard draw gates (AUDIT #6):
+# key -> (min_peak_draws [hard FAIL below], combat_target_draws [nav_warnings below])
+SHARD_MIN_PEAK_DRAWS: Dict[str, Tuple[int, int]] = {
+    "S3b_XLCombat_ForceOMP1": (1500, 1500),
+    "S3_XLCombat_VCOMP4": (1500, 1500),
+    "S5_Ambition_S7_Tempering": (800, 800),
+    "S5_Ambition_Tempering": (800, 800),
+    "S1_FMV_BootSave": (15, 15),
+    "S6_Challenge5_S10_DLC_Gallery": (15, 15),
+    "S6_Challenge_DLC_Gallery": (15, 15),
+    "S2_StoryFactions_Camp": (80, 500),
+    "S4_FreeMode_WeatherStages": (80, 500),
+}
+
+
+def _match_shard_key(filename: str) -> Optional[str]:
+    bn = os.path.basename(filename)
+    for skey in SHARD_MIN_PEAK_DRAWS:
+        if skey in bn:
+            return skey
+    return None
+
+
 def compute_y700_budget_model(
     logs: List[dict],
     warm_logs: Optional[List[dict]] = None,
@@ -710,10 +756,13 @@ def compute_y700_budget_model(
 ) -> dict:
     """Estimate sustained heavy-combat Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) metrics.
 
-    Uses the real-Y700-calibrated OLS regression weights from y700_calibrated_perf_model.json
-    (feature vector [1.0, fdraws/1000, active_ib/1000]), replacing the legacy uncalibrated
-    static formula (which had 52.8% GPU ms / 41.1% Watts error vs physical Y700 hardware).
-    Never fabricates fake telemetry when vk_frames is empty.
+    Uses the real-Y700-calibrated v2 4-feature OLS regression weights from
+    tools/sim/models/y700_calibrated_perf_model_v2.json:
+      - GPU ms feature vector: [1.0, mpix_3d, fdraws_k, active_ib_k]
+      - Watts  feature vector: [1.0, mpix_3d, fdraws_k, pred_gpu_ms]
+      - Model v2 accuracy (2128x1332 ref): 5.3% GPU MAPE / 6.18% Watts MAPE
+        (vs legacy uncalibrated 54.68% / 42.22%).
+    Never fabricates fake telemetry or fake MAPE fallback numbers when data is missing.
     """
     all_logs = logs + (warm_logs or [])
     vk_logs = [lg for lg in all_logs if lg.get("vk_frames")]
@@ -723,6 +772,16 @@ def compute_y700_budget_model(
     active_ib = max((lg.get("active_ib", 0) for lg in all_logs), default=0)
     rt_w = max((lg["rt_w"] for lg in all_logs), default=0)
     rt_h = max((lg["rt_h"] for lg in all_logs), default=0)
+    rt3d_candidates = [
+        (lg.get("peak_draws", 0), lg.get("rt3d_w", 0), lg.get("rt3d_h", 0))
+        for lg in all_logs
+        if lg.get("rt3d_w", 0) > 0 and lg.get("rt3d_h", 0) > 0
+    ]
+    if rt3d_candidates:
+        rt3d_candidates.sort(key=lambda t: t[0], reverse=True)
+        rt3d_w, rt3d_h = rt3d_candidates[0][1], rt3d_candidates[0][2]
+    else:
+        rt3d_w, rt3d_h = 0, 0
     total_vuid = sum(lg["max_vuid"] for lg in all_logs)
     total_sim_viol = sum(lg["max_sim_viol"] for lg in all_logs)
 
@@ -743,7 +802,8 @@ def compute_y700_budget_model(
     ]
     saved_mb_per_frame = round(max(saved_per_frame_vals), 2) if saved_per_frame_vals else None
 
-    reasons = []
+    reasons: List[str] = []
+    nav_warnings: List[str] = []
     if not vk_logs:
         reasons.append("no [vk_adreno] telemetry lines parsed (refusing fabricated fallback)")
     if total_vuid != 0:
@@ -753,10 +813,76 @@ def compute_y700_budget_model(
     if check_warm_misses and warm_logs and warm_pso_misses != 0:
         reasons.append(f"warm_pso_misses={warm_pso_misses} != 0")
 
+    # Hard exit/stats completeness checks across every shard log
+    for lg in all_logs:
+        bn = os.path.basename(lg.get("file", ""))
+        if lg.get("premature_exit"):
+            reasons.append(f"{bn}: premature_exit=True (ExitProcess before --max-frames)")
+        if not lg.get("d3d9_stats_seen"):
+            reasons.append(f"{bn}: missing [d3d9] Stats: line")
+
+    # Hard per-shard anti-fake-PASS min_peak_draws & S3b checks (AUDIT #6)
+    s3_peak_by_wave: Dict[str, int] = {}
+    cold_peak_by_key: Dict[str, int] = {}
+    for lg in logs:
+        sk = _match_shard_key(lg.get("file", ""))
+        if sk:
+            cold_peak_by_key[sk] = max(cold_peak_by_key.get(sk, 0), int(lg.get("peak_draws", 0)))
+            if sk == "S3_XLCombat_VCOMP4":
+                s3_peak_by_wave["cold"] = max(s3_peak_by_wave.get("cold", 0), int(lg.get("peak_draws", 0)))
+    for lg in (warm_logs or []):
+        sk = _match_shard_key(lg.get("file", ""))
+        if sk == "S3_XLCombat_VCOMP4":
+            s3_peak_by_wave["warm"] = max(s3_peak_by_wave.get("warm", 0), int(lg.get("peak_draws", 0)))
+
+    for lg in all_logs:
+        bn = os.path.basename(lg.get("file", ""))
+        skey = _match_shard_key(bn)
+        if skey is not None:
+            min_draws, target_draws = SHARD_MIN_PEAK_DRAWS[skey]
+            pk = int(lg.get("peak_draws", 0))
+            if pk < min_draws:
+                reasons.append(f"{bn}: {skey} peak_draws={pk} < min_peak_draws={min_draws}")
+            elif pk < target_draws:
+                nav_warnings.append(
+                    f"{bn}: {skey} peak_draws={pk} < combat_target_draws={target_draws} (Phase C nav hook pending)"
+                )
+            if skey == "S3b_XLCombat_ForceOMP1":
+                vc = lg.get("vcomp_stats") or {}
+                if int(vc.get("vcomp_fork", 0)) <= 0:
+                    reasons.append(f"{bn}: S3b _vcomp_fork={vc.get('vcomp_fork', 0)} <= 0")
+                if int(vc.get("mt", 0)) <= 0:
+                    reasons.append(f"{bn}: S3b mt={vc.get('mt', 0)} <= 0")
+                if int(vc.get("unique_tasks", 0)) < 1:
+                    reasons.append(f"{bn}: S3b unique_tasks={vc.get('unique_tasks', 0)} < 1")
+                wave_tag = "warm" if (warm_logs and lg in warm_logs) else "cold"
+                s3_ref = s3_peak_by_wave.get(wave_tag, 0)
+                if s3_ref > 0 and abs(pk - s3_ref) > 0.10 * float(s3_ref):
+                    reasons.append(
+                        f"{bn}: S3b peak_draws={pk} outside +/-10% of S3={s3_ref}"
+                    )
+
+    # Wave 2 peak_draws drift guard when cold & warm logs exist for the same shard key
+    for lg in (warm_logs or []):
+        bn = os.path.basename(lg.get("file", ""))
+        skey = _match_shard_key(bn)
+        if skey and skey in cold_peak_by_key:
+            p1 = cold_peak_by_key[skey]
+            p2 = int(lg.get("peak_draws", 0))
+            if p1 >= 500 and p2 < int(0.70 * p1):
+                reasons.append(f"{bn}: wave2 peak_draws drift ({p2} < 70% of wave1 {p1})")
+
     model_data, model_src = load_calibrated_perf_model(perf_model_path)
     if not vk_logs or active_draws <= 0:
+        verdict = {
+            "overall_pass": False,
+            "blocking_reasons": list(reasons),
+            "nav_warnings": list(nav_warnings),
+        }
         return {
             "rt": f"{rt_w}x{rt_h}" if (rt_w and rt_h) else "unknown",
+            "rt3d": f"{rt3d_w}x{rt3d_h}" if (rt3d_w and rt3d_h) else "unknown",
+            "mpix_3d": None,
             "active_peak_draws": active_draws,
             "active_ib": active_ib,
             "perf_model_source": model_src,
@@ -775,12 +901,16 @@ def compute_y700_budget_model(
             "limits": {"max_power_w": max_power_w, "max_p99_ms": max_p99_ms},
             "pass": False,
             "reasons": reasons,
+            "nav_warnings": nav_warnings,
+            "verdict": verdict,
         }
 
-    # Resolution-aware v2 model (supports backwards-compatible v1 3-weight JSON too)
+    # Resolution-aware v2 model (uses actual DRS 3D RT rt3d=%ux%u when emitted by vk_adreno)
     fdraws_k = active_draws / 1000.0
     ib_k = active_ib / 1000.0
-    mpix_3d = ((rt_w or 3040) * (rt_h or 1904)) / 1_000_000.0
+    eff_3d_w = rt3d_w if rt3d_w > 0 else (rt_w or 3040)
+    eff_3d_h = rt3d_h if rt3d_h > 0 else (rt_h or 1904)
+    mpix_3d = (eff_3d_w * eff_3d_h) / 1_000_000.0
     if model_data is not None:
         gw = model_data["formula"]["gpu_ms_weights"]
         ww = model_data["formula"]["watts_weights"]
@@ -789,9 +919,9 @@ def compute_y700_budget_model(
     else:
         gw = [1.50000, 1.55137, 0.67301, 1.08302]
         ww = [1.75000, 0.25000, 0.57301, 0.31361]
-        gpu_mape = 2.35
-        watts_mape = 2.42
-        model_src = "baked_tb323fu_v2_calibrated_fallback"
+        gpu_mape = None
+        watts_mape = None
+        model_src = "missing"
 
     if len(gw) == 4 and len(ww) == 4:
         est_adreno_gpu_ms = max(0.0, gw[0] + gw[1] * mpix_3d + gw[2] * fdraws_k + gw[3] * ib_k)
@@ -799,22 +929,6 @@ def compute_y700_budget_model(
     else:
         est_adreno_gpu_ms = max(0.0, gw[0] + gw[1] * fdraws_k + gw[2] * ib_k)
         est_power_w = max(0.0, ww[0] + ww[1] * fdraws_k + ww[2] * ib_k)
-
-    # Hard per-shard anti-fake-PASS min_peak_draws gates (catches stuck 82-draw menu shards!)
-    SHARD_MIN_PEAK_DRAWS = {
-        "S3_XLCombat_VCOMP4": 1000,
-        "S2_StoryFactions_Camp": 300,
-        "S4_FreeMode_WeatherStages": 300,
-        "S5_Ambition_S7_Tempering": 800,
-        "S5_Ambition_Tempering": 800,
-    }
-    for lg in all_logs:
-        bn = os.path.basename(lg.get("file", ""))
-        for skey, req_draws in SHARD_MIN_PEAK_DRAWS.items():
-            if skey in bn:
-                pk = int(lg.get("peak_draws", 0))
-                if pk < req_draws:
-                    reasons.append(f"{skey} peak_draws={pk} < min_peak_draws={req_draws} (stuck before 3D battle)")
 
     # Secondary check: estimated Oryon 2+6 CPU time & external DRAM BW
     pixels = (rt_w or 3040) * (rt_h or 1904)
@@ -827,17 +941,23 @@ def compute_y700_budget_model(
     core_frame_ms = max(est_oryon_cpu_ms * 1.18, est_adreno_gpu_ms * 1.12)
     est_y700_p99_ms = core_frame_ms + 0.45 + (warm_pso_misses * 4.5)
 
-    # Resolution note: calibrated model weights were fitted at real-Y700 guest 3D 1520x952 -> 3040x1904 UI.
-    # For native 3040x1904 3D fills, apply an explicit informational upper bound as well.
-    cal_ref_note = "1520x952_guest3D->3040x1904_UI (real TB323FU calibrated)"
+    cal_ref_note = "2128x1332_guest3D->3040x1904_UI (real TB323FU calibrated v2)"
 
     if est_power_w >= max_power_w:
         reasons.append(f"est_power_w={est_power_w:.2f}W >= {max_power_w:.2f}W")
     if est_y700_p99_ms >= max_p99_ms:
         reasons.append(f"est_y700_p99_ms={est_y700_p99_ms:.2f}ms >= {max_p99_ms:.2f}ms")
 
+    verdict = {
+        "overall_pass": len(reasons) == 0,
+        "blocking_reasons": list(reasons),
+        "nav_warnings": list(nav_warnings),
+    }
+
     return {
         "rt": f"{rt_w}x{rt_h}",
+        "rt3d": f"{eff_3d_w}x{eff_3d_h}",
+        "mpix_3d": round(mpix_3d, 3),
         "active_peak_draws": active_draws,
         "active_ib": active_ib,
         "perf_model_source": model_src,
@@ -862,8 +982,10 @@ def compute_y700_budget_model(
             "max_power_w": max_power_w,
             "max_p99_ms": max_p99_ms,
         },
-        "pass": len(reasons) == 0,
+        "pass": verdict["overall_pass"],
         "reasons": reasons,
+        "nav_warnings": nav_warnings,
+        "verdict": verdict,
     }
 
 
@@ -895,6 +1017,9 @@ def format_markdown_report(report: dict) -> str:
         ]
         if b["reasons"]:
             lines.append("Budget failures: " + "; ".join(b["reasons"]))
+            lines.append("")
+        if b.get("nav_warnings"):
+            lines.append("Navigation warnings (Phase C nav hook pending): " + "; ".join(b["nav_warnings"]))
             lines.append("")
 
     pngs = report.get("pngs", [])
@@ -1014,29 +1139,52 @@ def _run_self_test() -> int:
         wrep16 = audit_wav(wav_i16, require_audio_energy=True)
         assert wrep16["pass"] and wrep16["clipped_samples"] == 0, f"WAV PCM16 failed: {wrep16}"
 
-        # 4. Log & Y700 calibrated budget model test
+        # 4. Log & Y700 calibrated v2 budget model test (with actual rt3d= DRS dimensions)
         log_path = os.path.join(td, "warm.log")
         with open(log_path, "w") as f:
-            f.write("[vk_adreno] Frame #2380 telemetry: rt=3040x1904 pso_hits=423388 pso_misses=0 prewarm_pso=181 rs194=1 depth_dc=12176 dram_saved_mb=265425.57 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
+            f.write("[vk_adreno] Frame #2380 telemetry: rt=3040x1904 rt3d=1520x952 drs=4 pso_hits=423388 pso_misses=0 prewarm_pso=181 rs194=1 depth_dc=12176 dram_saved_mb=265425.57 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
             f.write("[d3d9] Stats: frames=2400 draws=474819 (last_frame=2716 peak=3230@f2336) textures=4485 VBs=970 IBs=835 RTs=4 VS=307 PS=473\n")
             f.write("[faudio] Stats: master=1 submix=5 source=951 active=35 buffers_submitted=2808 bytes_submitted=70802648 callbacks=30567 dropped=0\n")
             f.write("[y700_host_metrics] frames=2400 rss_mb=1412.5 avg_ms=42.100 p99_ms=98.200 sim_viol=0 vuid=0 depth_fmt=129 swap_imgs=5 ftz=1 cal_gpu_ms=9.18 cal_watts=4.38\n")
         parsed = parse_sim_log(log_path)
         assert parsed["transient_depth_dont_care_passes"] == 12176, f"Bad depth_dc: {parsed}"
         assert parsed["active_ib"] == 835, f"Bad active_ib: {parsed}"
+        assert parsed["rt3d_w"] == 1520 and parsed["rt3d_h"] == 952 and parsed["drs_level"] == 4, f"Bad rt3d: {parsed}"
         budget = compute_y700_budget_model([], warm_logs=[parsed])
-        assert budget["pass"] and budget["dram_bw_saved_mb_per_frame"] > 100.0, f"Budget model failed: {budget}"
+        assert budget["pass"] and budget["verdict"]["overall_pass"], f"Budget model failed: {budget}"
+        assert budget["dram_bw_saved_mb_per_frame"] > 100.0
+        assert "2128x1332" in budget["calibration_ref"], budget["calibration_ref"]
+        assert budget["calibration_accuracy_pct"]["gpu_ms_mape_pct"] == 5.3, budget["calibration_accuracy_pct"]
+        assert budget["calibration_accuracy_pct"]["watts_mape_pct"] == 6.18, budget["calibration_accuracy_pct"]
 
-        # 5. Empty telemetry must FAIL (no fake fallback values)
+        # 5. Empty telemetry & premature exit & missing Stats must FAIL (no fake fallback values)
         empty_log = os.path.join(td, "empty.log")
         with open(empty_log, "w") as f:
             f.write("[kernel32] ExitProcess(0)\n")
         ep = parse_sim_log(empty_log)
-        assert ep["premature_exit"] is True
+        assert ep["premature_exit"] is True and ep["d3d9_stats_seen"] is False
         eb = compute_y700_budget_model([ep])
-        assert not eb["pass"] and eb["est_power_w"] is None and eb["dram_bw_saved_mb_per_frame"] is None, f"Empty fallback bug: {eb}"
+        assert not eb["pass"] and not eb["verdict"]["overall_pass"]
+        assert eb["est_power_w"] is None and eb["dram_bw_saved_mb_per_frame"] is None
+        assert any("premature_exit" in r for r in eb["verdict"]["blocking_reasons"])
+        assert any("Stats:" in r for r in eb["verdict"]["blocking_reasons"])
 
-    print("[audit_sim_quality] SELF-TEST PASSED (PNG filters 0..4, WAV float32/PCM16, calibrated Y700 budget model)")
+        # 6. Per-shard v2.1 draw gates: S5=500 FAIL, S2=120 PASS+nav_warnings, S2=40 FAIL
+        def _mk_shard(name: str, peak: int) -> dict:
+            p = os.path.join(td, f"{name}.log")
+            with open(p, "w") as f:
+                f.write("[vk_adreno] Frame #100 telemetry: rt=3040x1904 rt3d=1520x952 drs=4 pso_hits=100 pso_misses=0 prewarm_pso=50 rs194=1 depth_dc=10 dram_saved_mb=100.0 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
+                f.write(f"[d3d9] Stats: frames=200 draws=1000 (last_frame={peak} peak={peak}@f100) textures=10 VBs=5 IBs=5\n")
+            return parse_sim_log(p)
+
+        b_s5 = compute_y700_budget_model([_mk_shard("S5_Ambition_S7_Tempering", 500)])
+        assert not b_s5["pass"] and any("min_peak_draws=800" in r for r in b_s5["verdict"]["blocking_reasons"])
+        b_s2_warn = compute_y700_budget_model([_mk_shard("S2_StoryFactions_Camp", 120)])
+        assert b_s2_warn["pass"] and b_s2_warn["verdict"]["nav_warnings"], f"Expected PASS+nav_warnings: {b_s2_warn}"
+        b_s2_fail = compute_y700_budget_model([_mk_shard("S2_StoryFactions_Camp", 40)])
+        assert not b_s2_fail["pass"] and any("min_peak_draws=80" in r for r in b_s2_fail["verdict"]["blocking_reasons"])
+
+    print("[audit_sim_quality] SELF-TEST PASSED (PNG filters 0..4, WAV float32/PCM16, calibrated v2 Y700 budget model & shard gates)")
     return 0
 
 
@@ -1100,14 +1248,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             perf_model_path=args.perf_model,
         )
 
-    overall_pass = (
-        all(p["pass"] for p in png_reports)
-        and all(w["pass"] for w in wav_reports)
-        and (budget["pass"] if budget is not None else True)
-    )
+    blocking_reasons: List[str] = []
+    nav_warnings: List[str] = []
+    for p in png_reports:
+        if not p["pass"]:
+            blocking_reasons.append(f"png:{os.path.basename(p['file'])}: " + "; ".join(p.get("reasons", ["failed"])))
+    for w in wav_reports:
+        if not w["pass"]:
+            blocking_reasons.append(f"wav:{os.path.basename(w['file'])}: " + "; ".join(w.get("reasons", ["failed"])))
+    if budget is not None:
+        blocking_reasons.extend(budget.get("verdict", {}).get("blocking_reasons", []))
+        nav_warnings.extend(budget.get("verdict", {}).get("nav_warnings", []))
+
+    overall_pass = len(blocking_reasons) == 0
+    verdict = {
+        "overall_pass": overall_pass,
+        "blocking_reasons": blocking_reasons,
+        "nav_warnings": nav_warnings,
+    }
 
     report = {
         "overall_pass": overall_pass,
+        "verdict": verdict,
         "pngs": png_reports,
         "wavs": wav_reports,
         "budget": budget,

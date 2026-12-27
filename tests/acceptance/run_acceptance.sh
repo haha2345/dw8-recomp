@@ -12,21 +12,31 @@
 #   5. In --gate1, also run difftest.py --compare-orig, smoke_test, and run_y700_twin.sh
 #
 # Usage:
-#   run_acceptance.sh [--stage0 | --gate1]
+#   run_acceptance.sh [--stage0 | --gate1 | --phase-a]
 set -euo pipefail
 
 MODE="gate1"
 if [[ "${1:-}" == "--stage0" ]]; then
     MODE="stage0"
+elif [[ "${1:-}" == "--phase-a" ]]; then
+    MODE="phase-a"
 elif [[ "${1:-}" == "--gate1" || -z "${1:-}" ]]; then
     MODE="gate1"
 else
-    echo "Usage: $0 [--stage0 | --gate1]" >&2
+    echo "Usage: $0 [--stage0 | --gate1 | --phase-a]" >&2
     exit 2
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+if [[ "${MODE}" == "phase-a" ]]; then
+    echo "======================================================================"
+    echo "  DW8-Recomp Phase A Unified Gate Suite (--phase-a)"
+    echo "======================================================================"
+    python3 "${REPO_ROOT}/tools/sim/run_phase_a_all_gates.py"
+    exit $?
+fi
 GAME_DIR="${DW8_GAME_DIR:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8}"
 if [[ ! -d "${GAME_DIR}" ]]; then
     GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"

@@ -93,6 +93,11 @@ typedef struct {
 } dw8_tlsf_arena_t;
 
 static uint32_t g_page_size = 4096u;
+/* Lock-free page-commit bitmap covering [0, DW8_HEAP_END) (2 GiB / 4 KiB = 524,288 pages = 64 KiB BSS). */
+#define DW8_COMMIT_PAGE_SHIFT  12u
+#define DW8_COMMIT_PAGE_COUNT  (DW8_HEAP_END >> DW8_COMMIT_PAGE_SHIFT)
+#define DW8_COMMIT_BITMAP_WORDS (DW8_COMMIT_PAGE_COUNT >> 6)
+static uint64_t g_commit_bitmap[DW8_COMMIT_BITMAP_WORDS];
 static dw8_tlsf_arena_t g_general_arena = {
     .lock    = PTHREAD_MUTEX_INITIALIZER,
     .base_va = DW8_TLSF_BASE,
@@ -292,6 +297,51 @@ int dw8_mem_check_guest_range(uint64_t va, uint64_t size) {
     return 0;
 }
 
+int dw8_mem_is_committed(uint32_t va, uint32_t size) {
+    if (!g_dw8_mem_base || size == 0u) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, (uint64_t)size) != 0) return 0;
+    uint64_t end_excl = (uint64_t)va + (uint64_t)size;
+    if (end_excl > (uint64_t)DW8_HEAP_END) return 0;
+    uint32_t p_start = va >> DW8_COMMIT_PAGE_SHIFT;
+    uint32_t p_end   = (uint32_t)((end_excl - 1u) >> DW8_COMMIT_PAGE_SHIFT);
+    if (p_end >= DW8_COMMIT_PAGE_COUNT) return 0;
+
+    uint32_t p = p_start;
+    while (p <= p_end) {
+        uint32_t word_idx = p >> 6;
+        uint32_t bit_lo   = p & 63u;
+        uint32_t bit_hi   = ((p_end >> 6) == word_idx) ? (p_end & 63u) : 63u;
+        uint32_t width    = bit_hi - bit_lo + 1u;
+        uint64_t mask     = (width == 64u) ? ~0ull : (((1ull << width) - 1ull) << bit_lo);
+        uint64_t cur      = __atomic_load_n(&g_commit_bitmap[word_idx], __ATOMIC_ACQUIRE);
+        if ((cur & mask) != mask) return 0;
+        p = (word_idx + 1u) << 6;
+    }
+    return 1;
+}
+
+static void mem_commit_bitmap_update(uint64_t start_byte, uint64_t end_byte_excl, int readable) {
+    if (end_byte_excl <= start_byte) return;
+    uint32_t p_start = (uint32_t)(start_byte >> DW8_COMMIT_PAGE_SHIFT);
+    uint32_t p_end   = (uint32_t)((end_byte_excl - 1u) >> DW8_COMMIT_PAGE_SHIFT);
+    if (p_end >= DW8_COMMIT_PAGE_COUNT) p_end = DW8_COMMIT_PAGE_COUNT - 1u;
+
+    uint32_t p = p_start;
+    while (p <= p_end) {
+        uint32_t word_idx = p >> 6;
+        uint32_t bit_lo   = p & 63u;
+        uint32_t bit_hi   = ((p_end >> 6) == word_idx) ? (p_end & 63u) : 63u;
+        uint32_t width    = bit_hi - bit_lo + 1u;
+        uint64_t mask     = (width == 64u) ? ~0ull : (((1ull << width) - 1ull) << bit_lo);
+        if (readable) {
+            __atomic_fetch_or(&g_commit_bitmap[word_idx], mask, __ATOMIC_RELEASE);
+        } else {
+            __atomic_fetch_and(&g_commit_bitmap[word_idx], ~mask, __ATOMIC_RELEASE);
+        }
+        p = (word_idx + 1u) << 6;
+    }
+}
+
 int dw8_mem_init(void) {
     if (g_dw8_mem_base != NULL) {
         return 0;
@@ -316,6 +366,7 @@ int dw8_mem_init(void) {
     g_heap_stack_cnt = 0u;
     g_com_cursor     = DW8_COM_ARENA_BASE;
     g_com_committed  = DW8_COM_ARENA_BASE;
+    memset(g_commit_bitmap, 0, sizeof(g_commit_bitmap));
     tlsf_arena_reset(&g_general_arena, DW8_TLSF_BASE, DW8_TLSF_END);
     tlsf_arena_reset(&g_stream_arena, DW8_STREAM_POOL_BASE, DW8_STREAM_POOL_END);
     return 0;
@@ -331,6 +382,7 @@ void dw8_mem_shutdown(void) {
         munmap(g_dw8_mem_base, (size_t)DW8_MEM_WINDOW_SIZE);
         g_dw8_mem_base = NULL;
     }
+    memset(g_commit_bitmap, 0, sizeof(g_commit_bitmap));
 }
 
 int dw8_mem_commit(uint32_t va, uint32_t size, int prot) {
@@ -346,6 +398,7 @@ int dw8_mem_commit(uint32_t va, uint32_t size, int prot) {
                 (unsigned long long)start, (unsigned long long)(end - start), strerror(errno));
         return -1;
     }
+    mem_commit_bitmap_update(start, end, (prot & DW8_PROT_READ) != 0);
     return 0;
 }
 

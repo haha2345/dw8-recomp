@@ -104,6 +104,7 @@ uint32_t dw8_stream_pool_size(uint32_t ptr);
 void     dw8_mem_on_level_transition(void);
 void     dw8_mem_get_gov_stats(dw8_mem_gov_stats_t *out);
 int      dw8_mem_check_guest_range(uint64_t va, uint64_t size);
+int      dw8_mem_is_committed(uint32_t va, uint32_t size);
 
 /* Guest string helpers */
 uint32_t dw8_guest_strdup(const char *s);

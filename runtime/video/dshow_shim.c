@@ -2342,6 +2342,21 @@ void dw8_dshow_set_paused(int paused) {
     }
 }
 
+int dw8_dshow_is_playing(void) {
+    int playing = 0;
+    pthread_mutex_lock(&g_dshow_lock);
+    for (uint32_t i = 0; i < DW8_MAX_DSHOW_GRAPHS; ++i) {
+        if (g_graphs[i].used &&
+            __atomic_load_n(&g_graphs[i].state, __ATOMIC_RELAXED) == 2u &&
+            !__atomic_load_n(&g_graphs[i].app_paused, __ATOMIC_RELAXED)) {
+            playing = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_dshow_lock);
+    return playing;
+}
+
 void dw8_dshow_shutdown(void) {
 #ifdef DW8_ENABLE_FAUDIO
     dw8_faudio_register_pause_cb(NULL);

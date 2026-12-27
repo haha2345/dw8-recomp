@@ -10,7 +10,7 @@ Architecture:
   - Native ext4 workspace /tmp/dw8_parallel (zero DrvFS I/O contention)
   - /proc/meminfo MemAvailable >= 2200000 kB admission guard
   - Up to DW8_SIM_WORKERS=6 concurrent heavy dw8_host_y700 shards (LP_NUM_THREADS=2)
-  - 12 Categories / 38 Sub-Scenarios (S1-S12) across 6 heavy shards + 5 fast-track workers
+  - 13 Categories / 41 Sub-Scenarios (S0-S12) across 7 heavy shards (S1..S6 + S3b) + fast-track workers
   - Wave 1 (Cold Harvest + Fast-Track) -> merge_prewarm_caches.py ->
     Wave 2 (Warm Zero-Miss Verification, pso_misses == 0) ->
     PPM->PNG -> audit_sim_quality.py -> matrix_summary.json + matrix_report.md
@@ -59,7 +59,7 @@ MATRIX_MIRROR_DIR = os.path.join(REPO_ROOT, "build", "host_pc", "y700_matrix_out
 
 
 # ---------------------------------------------------------------------------
-# 12 Categories / 38 Sub-Scenarios (S1-S12) Matrix Catalog
+# 13 Categories / 41 Sub-Scenarios (S0-S12) Matrix Catalog
 # ---------------------------------------------------------------------------
 
 SCENARIO_CATALOG: Dict[str, List[str]] = {
@@ -143,10 +143,19 @@ class HeavyShardSpec:
     extra_env: Dict[str, str] = field(default_factory=dict)
     capture_wav: bool = False
     timeout_s: int = 900
+    state_script: str = ""
+    vcomp_mode: str = ""
 
 
 def build_heavy_shards() -> List[HeavyShardSpec]:
+    # Post-load timing verified on DW8_Canonical (47 H*.bin HD FMVs; see phase_a_perf_baseline.json).
     skip_fmv_intro = "70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8"
+    combat_script = (
+        f"{skip_fmv_intro},500:RETURN:8,700:RETURN:8,800:RETURN:8,"
+        "900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1680:SPACE:10,"
+        "1940:RETURN:10,2080:RETURN:10,2400:SPACE:10,2425:W:100,"
+        "2440:J:10,2455:K:10,2470:L:12,2490:I:15,2510:O:15,2530:R:15"
+    )
     return [
         HeavyShardSpec(
             shard_id="S1_FMV_BootSave",
@@ -157,6 +166,10 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
             extra_env={"DW8_SKIP_MOVIES": "0", "DW8_VCOMP_THREADS": "4"},
             capture_wav=True,
             timeout_s=600,
+            state_script=(
+                "WHEN BOOT_FMV STABLE_FRAMES>=30 COOLDOWN>=90 MAX_FIRES 4 FRAME>=160 -> KEY:SPACE:8; "
+                "WHEN MENU_2D STABLE_FRAMES>=8 COOLDOWN>=60 MAX_FIRES 2 -> KEY:RETURN:8"
+            ),
         ),
         HeavyShardSpec(
             shard_id="S2_StoryFactions_Camp",
@@ -164,32 +177,57 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
             max_frames=2220,
             input_script=(
                 f"{skip_fmv_intro},500:RETURN:8,700:RETURN:8,800:RETURN:8,"
-                "900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1520:SPACE:10,"
-                "1780:RETURN:10,1920:RETURN:10"
+                "900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1680:SPACE:10,"
+                "1940:RETURN:10,2080:RETURN:10"
             ),
             dump_frames=[(660, "main_menu"), (1860, "officer_select"), (2180, "3d_cutscene")],
             extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
             capture_wav=False,
             timeout_s=900,
+            state_script=(
+                "WHEN BOOT_FMV STABLE_FRAMES>=6 COOLDOWN>=60 MAX_FIRES 4 -> KEY:SPACE:8; "
+                "WHEN WORLD_3D_ACTIVE STABLE_FRAMES>=5 COOLDOWN>=90 MAX_FIRES 1 -> KEY:W:30"
+            ),
         ),
         HeavyShardSpec(
             shard_id="S3_XLCombat_VCOMP4",
             categories=["S3_XL_Combat_VCOMP", "S9_Rendering_Adreno"],
-            max_frames=2420,
-            input_script=(
-                f"{skip_fmv_intro},500:RETURN:8,700:RETURN:8,800:RETURN:8,"
-                "900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1520:SPACE:10,"
-                "1780:RETURN:10,1920:RETURN:10,2240:SPACE:10,2265:W:100,"
-                "2280:J:10,2295:K:10,2310:L:12,2330:I:15,2350:O:15,2370:R:15"
-            ),
-            dump_frames=[(2200, "cutscene_pre"), (2390, "xl_combat_peak")],
+            max_frames=2700,
+            input_script=combat_script,
+            dump_frames=[(2390, "cutscene_pre"), (2520, "xl_combat_peak")],
             extra_env={
                 "DW8_SKIP_MOVIES": "1",
                 "DW8_VCOMP_THREADS": "4",
                 "DW8_DT_NORMALIZE": "1",
+                "DW8_KTGL_FORCE_OMP": "0",
             },
             capture_wav=True,
             timeout_s=1080,
+            state_script=(
+                "WHEN COMBAT_PEAK STABLE_FRAMES>=3 COOLDOWN>=60 MAX_FIRES 2 -> KEY:J:10; "
+                "WHEN COMBAT_PEAK STABLE_FRAMES>=3 COOLDOWN>=90 MAX_FIRES 1 FRAME>=2420 -> KEY:W:60"
+            ),
+            vcomp_mode="RETAIL_ST_COLLISION",
+        ),
+        HeavyShardSpec(
+            shard_id="S3b_XLCombat_ForceOMP1",
+            categories=["S3_XL_Combat_VCOMP", "S9_Rendering_Adreno"],
+            max_frames=2700,
+            input_script=combat_script,
+            dump_frames=[(2390, "cutscene_pre"), (2520, "xl_combat_peak_omp1")],
+            extra_env={
+                "DW8_SKIP_MOVIES": "1",
+                "DW8_VCOMP_THREADS": "4",
+                "DW8_DT_NORMALIZE": "1",
+                "DW8_KTGL_FORCE_OMP": "1",
+            },
+            capture_wav=False,
+            timeout_s=1080,
+            state_script=(
+                "WHEN COMBAT_PEAK STABLE_FRAMES>=3 COOLDOWN>=60 MAX_FIRES 2 -> KEY:J:10; "
+                "WHEN COMBAT_PEAK STABLE_FRAMES>=3 COOLDOWN>=90 MAX_FIRES 1 FRAME>=2420 -> KEY:W:60"
+            ),
+            vcomp_mode="FORCE_OMP1_EXPERIMENT",
         ),
         HeavyShardSpec(
             shard_id="S4_FreeMode_WeatherStages",
@@ -198,12 +236,16 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
             input_script=(
                 f"{skip_fmv_intro},500:DOWN:8,560:RETURN:8,720:RETURN:8,"
                 "860:DOWN:8,940:RETURN:8,1100:RETURN:8,1320:RETURN:8,"
-                "1520:SPACE:10,1780:RETURN:10,1920:RETURN:10,2180:SPACE:10"
+                "1680:SPACE:10,1940:RETURN:10,2080:RETURN:10,2220:SPACE:10"
             ),
             dump_frames=[(700, "freemode_menu"), (2300, "freemode_stage")],
             extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
             capture_wav=False,
             timeout_s=900,
+            state_script=(
+                "WHEN BOOT_FMV STABLE_FRAMES>=6 COOLDOWN>=60 MAX_FIRES 4 -> KEY:SPACE:8; "
+                "WHEN WORLD_3D_ACTIVE STABLE_FRAMES>=5 COOLDOWN>=90 MAX_FIRES 1 -> KEY:J:10"
+            ),
         ),
         HeavyShardSpec(
             shard_id="S5_Ambition_S7_Tempering",
@@ -218,6 +260,10 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
             extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
             capture_wav=False,
             timeout_s=900,
+            state_script=(
+                "WHEN BOOT_FMV STABLE_FRAMES>=6 COOLDOWN>=60 MAX_FIRES 4 -> KEY:SPACE:8; "
+                "WHEN WORLD_3D_ACTIVE STABLE_FRAMES>=6 COOLDOWN>=90 MAX_FIRES 1 -> KEY:SPACE:10"
+            ),
         ),
         HeavyShardSpec(
             shard_id="S6_Challenge5_S10_DLC_Gallery",
@@ -231,6 +277,10 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
             extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
             capture_wav=False,
             timeout_s=900,
+            state_script=(
+                "WHEN BOOT_FMV STABLE_FRAMES>=6 COOLDOWN>=60 MAX_FIRES 4 -> KEY:SPACE:8; "
+                "WHEN MENU_2D STABLE_FRAMES>=12 COOLDOWN>=120 MAX_FIRES 1 FRAME>=1400 -> NOOP"
+            ),
         ),
     ]
 
@@ -517,6 +567,9 @@ def run_heavy_shard(
         "--max-frames", str(spec.max_frames),
         "--input-script", spec.input_script,
     ]
+    if spec.state_script:
+        cmd.extend(["--state-script", spec.state_script])
+        env["DW8_STATE_SCRIPT"] = spec.state_script
     ppm_paths: List[Tuple[str, str]] = []
     for frame_no, label in spec.dump_frames:
         ppm_p = os.path.join(shots_dir, f"{spec.shard_id}_{label}_3040x1904.ppm")
@@ -575,11 +628,31 @@ def run_heavy_shard(
     elif wave == "wave2" and parsed.get("max_pso_misses", 0) != 0:
         status = "FAIL"
         reason = f"warm pso_misses={parsed['max_pso_misses']}"
+    elif not parsed.get("d3d9_stats_seen"):
+        status = "FAIL"
+        reason = "missing [d3d9] Stats: line"
+    elif spec.shard_id == "S3b_XLCombat_ForceOMP1":
+        vc = parsed.get("vcomp_stats") or {}
+        if int(vc.get("vcomp_fork", 0)) <= 0 or int(vc.get("mt", 0)) <= 0 or int(vc.get("unique_tasks", 0)) < 1:
+            status = "FAIL"
+            reason = (
+                f"S3b OpenMP inactive (_vcomp_fork={vc.get('vcomp_fork', 0)} "
+                f"mt={vc.get('mt', 0)} unique_tasks={vc.get('unique_tasks', 0)})"
+            )
+
+    if status == "PASS":
+        skey = audit_sim_quality._match_shard_key(spec.shard_id)
+        if skey is not None:
+            min_draws, _target_draws = audit_sim_quality.SHARD_MIN_PEAK_DRAWS[skey]
+            pk = int(parsed.get("peak_draws", 0))
+            if pk < min_draws:
+                status = "FAIL"
+                reason = f"peak_draws={pk} < min_peak_draws={min_draws}"
 
     wavs = [wav_path] if wav_path and os.path.isfile(wav_path) else []
     print(f"[matrix][{wave}] END   {spec.shard_id}: {status} ({elapsed_s:.1f}s) "
           f"misses={parsed.get('max_pso_misses', '?')} vuid={parsed.get('max_vuid', '?')} {reason}")
-    return {
+    out_obj = {
         "id": spec.shard_id,
         "wave": wave,
         "categories": spec.categories,
@@ -593,6 +666,9 @@ def run_heavy_shard(
         "wavs": wavs,
         "parsed": parsed,
     }
+    if spec.vcomp_mode:
+        out_obj["vcomp_mode"] = spec.vcomp_mode
+    return out_obj
 
 
 def _run_subprocess_task(task_id: str, cmd: List[str], env: dict, log_path: str, timeout_s: int = 300) -> dict:
@@ -861,18 +937,35 @@ def run_fast_track_workers(work_dir: str, game_dir: str, host_bin: str, lvp_icd:
 def write_matrix_reports(work_dir: str, summary: dict) -> None:
     json_path = os.path.join(work_dir, "matrix_summary.json")
     md_path = os.path.join(work_dir, "matrix_report.md")
+    verdict = summary.get("verdict") or {
+        "overall_pass": bool(summary.get("overall_pass", False)),
+        "blocking_reasons": [],
+        "nav_warnings": [],
+    }
+    verdict_str = "PASS" if verdict["overall_pass"] else "FAIL"
+    summary["schema_version"] = "dw8-y700-matrix/v2"
+    summary["verdict"] = verdict
+    summary["overall_pass"] = verdict["overall_pass"]
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
 
     lines = [
         "# DW8 Y700 Gen 5 Parallel Simulation Matrix Report",
         "",
-        f"- **Overall Status**: `{'PASS' if summary['overall_pass'] else 'FAIL'}`",
+        f"- **Schema Version**: `{summary['schema_version']}`",
+        f"- **Authoritative Verdict**: `{verdict_str}`",
+        f"- **Overall Status**: `{verdict_str}`",
         f"- **Game Dir**: `{summary['game_dir']}`",
         f"- **Work Dir**: `{summary['work_dir']}`",
         f"- **Workers**: `{summary['workers']}` (`LP_NUM_THREADS={summary['lp_num_threads']}`)",
         f"- **Coverage**: `{len(SCENARIO_CATALOG)}` categories / `{sum(len(v) for v in SCENARIO_CATALOG.values())}` sub-scenarios",
         f"- **Total Wall Time**: `{summary['total_elapsed_s']:.1f}s`",
+    ]
+    if verdict["blocking_reasons"]:
+        lines.append("- **Blocking Reasons**: " + "; ".join(f"`{r}`" for r in verdict["blocking_reasons"]))
+    if verdict["nav_warnings"]:
+        lines.append("- **Navigation Warnings (non-blocking in Phase A)**: " + "; ".join(f"`{w}`" for w in verdict["nav_warnings"]))
+    lines += [
         "",
         "## Fast-Track Workers",
         "",
@@ -916,6 +1009,14 @@ def write_matrix_reports(work_dir: str, summary: dict) -> None:
     if aud:
         lines += ["", audit_sim_quality.format_markdown_report(aud)]
 
+    lines += [
+        "",
+        "---",
+        f"- **Footer Authoritative Verdict**: `{verdict_str}`",
+        f"- **Blocking Reasons ({len(verdict['blocking_reasons'])})**: " + ("; ".join(verdict["blocking_reasons"]) if verdict["blocking_reasons"] else "none"),
+        f"- **Navigation Warnings ({len(verdict['nav_warnings'])})**: " + ("; ".join(verdict["nav_warnings"]) if verdict["nav_warnings"] else "none"),
+    ]
+
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(f"[matrix] Wrote {json_path} and {md_path}")
@@ -951,6 +1052,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.dry_run:
         plan = {
+            "schema_version": "dw8-y700-matrix/v2",
             "game_dir": game_dir,
             "host_bin": host_bin,
             "work_dir": args.work_dir,
@@ -1128,9 +1230,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 futs = [
                     hpool.submit(
                         run_heavy_shard, spec, "wave2", host_bin, game_dir, args.work_dir,
-                        vk_icd, is_hw_gpu, extra_ld_path, args.display, merged_dir, False, args.mem_guard_kb, mem_lock,
+                        vk_icd, is_hw_gpu, extra_ld_path, args.display, merged_dir, False, args.mem_guard_kb, mem_lock, idx % max(1, args.workers), max(1, args.workers),
                     )
-                    for spec in shards
+                    for idx, spec in enumerate(shards)
                 ]
                 for fut in concurrent.futures.as_completed(futs):
                     wave2_results.append(fut.result())
@@ -1145,11 +1247,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if p1 >= 500 and p2 < int(0.70 * p1):
                         r2["status"] = "FAIL"
                         r2["reason"] = f"wave2 peak_draws drift ({p2} < 70% of wave1 {p1})"
+        # S3b peak_draws parity against S3 (+/-10%) across both waves
+        for wlist in (wave1_results, wave2_results):
+            by_id = {r["id"]: r for r in wlist}
+            rs3 = by_id.get("S3_XLCombat_VCOMP4")
+            rs3b = by_id.get("S3b_XLCombat_ForceOMP1")
+            if rs3 and rs3b and rs3b["status"] == "PASS":
+                s3p = rs3.get("parsed", {}).get("peak_draws", 0)
+                s3bp = rs3b.get("parsed", {}).get("peak_draws", 0)
+                if s3p > 0 and abs(s3bp - s3p) > 0.10 * float(s3p):
+                    rs3b["status"] = "FAIL"
+                    rs3b["reason"] = f"S3b peak_draws={s3bp} outside +/-10% of S3={s3p}"
 
-        # Audit PNGs, WAVs, and Logs
+        # Audit PNGs (BOTH Wave 1 and Wave 2!), WAVs, and Logs
         print("=== AUDIT: Visual PNG, Audio WAV & Calibrated Y700 Power/FPS Budget ===")
-        target_results = wave2_results if wave2_results else wave1_results
-        png_files = [p for r in target_results for p in r.get("pngs", []) if os.path.isfile(p)]
+        seen_pngs = set()
+        png_files: List[str] = []
+        for r in (wave1_results + wave2_results):
+            for p in r.get("pngs", []):
+                if os.path.isfile(p) and p not in seen_pngs:
+                    seen_pngs.add(p)
+                    png_files.append(p)
         wav_files = [w for r in (wave1_results + wave2_results) for w in r.get("wavs", []) if os.path.isfile(w)]
         cold_logs = [audit_sim_quality.parse_sim_log(r["log_path"]) for r in wave1_results if os.path.isfile(r.get("log_path", ""))]
         warm_logs = [audit_sim_quality.parse_sim_log(r["log_path"]) for r in wave2_results if os.path.isfile(r.get("log_path", ""))]
@@ -1164,12 +1282,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             cold_logs, warm_logs=warm_logs, check_warm_misses=bool(warm_logs),
             perf_model_path=SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
         )
+        aud_blocking: List[str] = []
+        for p in png_reps:
+            if not p["pass"]:
+                aud_blocking.append(f"png:{os.path.basename(p['file'])}: " + "; ".join(p.get("reasons", ["failed"])))
+        for w in wav_reps:
+            if not w["pass"]:
+                aud_blocking.append(f"wav:{os.path.basename(w['file'])}: " + "; ".join(w.get("reasons", ["failed"])))
+        aud_blocking.extend(budget.get("verdict", {}).get("blocking_reasons", []))
+        aud_nav_warnings = list(budget.get("verdict", {}).get("nav_warnings", []))
         audit_report = {
-            "overall_pass": (
-                all(p["pass"] for p in png_reps)
-                and all(w["pass"] for w in wav_reps)
-                and budget["pass"]
-            ),
+            "overall_pass": len(aud_blocking) == 0,
+            "verdict": {
+                "overall_pass": len(aud_blocking) == 0,
+                "blocking_reasons": aud_blocking,
+                "nav_warnings": aud_nav_warnings,
+            },
             "pngs": png_reps,
             "wavs": wav_reps,
             "budget": budget,
@@ -1179,16 +1307,42 @@ def main(argv: Optional[List[str]] = None) -> int:
     finally:
         xvfb.stop()
 
-    overall_pass = (
-        all(r["status"] != "FAIL" for r in fast_results)
-        and all(r["status"] == "PASS" for r in wave1_results)
-        and (merge_res is not None and merge_res["corrupt_entries"] == 0)
-        and (not wave2_results or all(r["status"] == "PASS" for r in wave2_results))
-        and (audit_report is not None and audit_report["overall_pass"])
-    )
+    blocking_reasons: List[str] = []
+    nav_warnings: List[str] = []
+    for r in fast_results:
+        if r["status"] == "FAIL":
+            blocking_reasons.append(f"fast:{r['id']}: {r.get('reason', 'FAIL')}")
+    for r in wave1_results:
+        if r["status"] != "PASS":
+            blocking_reasons.append(f"wave1:{r['id']}: {r.get('reason', r['status'])}")
+    if merge_res is None or merge_res["corrupt_entries"] != 0:
+        blocking_reasons.append("merged_cache: corrupt_entries != 0 or merge missing")
+    for r in wave2_results:
+        if r["status"] != "PASS":
+            blocking_reasons.append(f"wave2:{r['id']}: {r.get('reason', r['status'])}")
+    if audit_report is None:
+        blocking_reasons.append("audit_report missing")
+    else:
+        for bmsg in audit_report.get("verdict", {}).get("blocking_reasons", []):
+            if bmsg not in blocking_reasons:
+                blocking_reasons.append(bmsg)
+        for nw in audit_report.get("verdict", {}).get("nav_warnings", []):
+            if nw not in nav_warnings:
+                nav_warnings.append(nw)
+
+    verdict = {
+        "overall_pass": len(blocking_reasons) == 0,
+        "blocking_reasons": blocking_reasons,
+        "nav_warnings": nav_warnings,
+    }
+    overall_pass = verdict["overall_pass"]
 
     summary = {
+        "schema_version": "dw8-y700-matrix/v2",
         "overall_pass": overall_pass,
+        "verdict": verdict,
+        "categories": len(SCENARIO_CATALOG),
+        "sub_scenarios": total_subscenarios,
         "game_dir": game_dir,
         "work_dir": args.work_dir,
         "vk_backend": "RTX4090_DZN" if is_hw_gpu else "LAVAPIPE_CPU",

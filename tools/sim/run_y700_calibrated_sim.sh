@@ -103,6 +103,7 @@ fi
 
 case "${MODE}" in
     gates)
+        python3 "${REPO_ROOT}/tools/sim/run_phase_a_all_gates.py" --sim-only
         echo "=== [done] Gates-only mode PASSED ==="
         ;;
     quick)

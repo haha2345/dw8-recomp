@@ -13,10 +13,16 @@
 #include "sdl_input_backend.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+
+extern int  dw8_dshow_is_playing(void);
+extern void dw8_vcomp_check_ktgl_ctx(void);
 
 #define DEF_DI_OK(N) static void di_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
 DEF_DI_OK(1) DEF_DI_OK(2) DEF_DI_OK(3) DEF_DI_OK(4) DEF_DI_OK(5)
@@ -1176,8 +1182,631 @@ int dw8_input_script_parse(const char *spec) {
     return added;
 }
 
+/* ============================================================================
+ * Safe guest state probe & --state-script EBNF rule engine (WP-A5 §8.3)
+ * ============================================================================ */
+#define DW8_MAX_STATE_RULES        64u
+#define DW8_STATE_DEFAULT_STABLE   3u
+#define DW8_STATE_DEFAULT_COOLDOWN 30u
+#define DW8_STATE_DEFAULT_MAXFIRES 1u
+#define DW8_STATE_MIN_HOLD         1u
+#define DW8_STATE_MAX_HOLD         600u
+
+#define DW8_PROBE_WORLD_MGR_VA     0x00AAEEF4u
+#define DW8_PROBE_COL_MGR_OFF      0x08u
+#define DW8_PROBE_UI_CTX_VA        0x00AAECF0u
+
+typedef enum {
+    DW8_STATE_LOADING_OR_PREP = 0,
+    DW8_STATE_BOOT_FMV        = 1,
+    DW8_STATE_MENU_2D         = 2,
+    DW8_STATE_WORLD_3D_ACTIVE = 3,
+    DW8_STATE_COMBAT_PEAK     = 4,
+    DW8_STATE_ANY             = 5
+} dw8_probe_state_t;
+
+typedef enum {
+    DW8_SACT_NOOP = 0,
+    DW8_SACT_KEY  = 1,
+    DW8_SACT_BTN  = 2,
+    DW8_SACT_POV  = 3,
+    DW8_SACT_AXIS = 4
+} dw8_state_act_kind_t;
+
+typedef struct {
+    dw8_probe_state_t    state;
+    uint32_t             stable_frames;
+    uint32_t             cooldown_frames;
+    uint32_t             max_fires;
+    uint32_t             min_frame;
+    uint32_t             min_draws;
+    dw8_state_act_kind_t act_kind;
+    int32_t              act_code;
+    int32_t              act_val;
+    uint32_t             hold_frames;
+    char                 act_label[48];
+    /* Runtime state */
+    int                  active;
+    uint32_t             active_until_frame;
+    uint32_t             fired_count;
+    int                  has_fired;
+    uint32_t             last_fire_frame;
+} dw8_state_rule_t;
+
+static dw8_state_rule_t  g_state_rules[DW8_MAX_STATE_RULES];
+static uint32_t          g_state_rule_count = 0u;
+static int               g_state_env_checked = 0;
+static dw8_probe_state_t g_probe_last_state = DW8_STATE_LOADING_OR_PREP;
+static int               g_probe_has_state = 0;
+static uint32_t          g_probe_stable_frames = 0u;
+
+static const char *probe_state_name(dw8_probe_state_t s) {
+    switch (s) {
+        case DW8_STATE_BOOT_FMV:        return "BOOT_FMV";
+        case DW8_STATE_MENU_2D:         return "MENU_2D";
+        case DW8_STATE_LOADING_OR_PREP: return "LOADING_OR_PREP";
+        case DW8_STATE_WORLD_3D_ACTIVE: return "WORLD_3D_ACTIVE";
+        case DW8_STATE_COMBAT_PEAK:     return "COMBAT_PEAK";
+        case DW8_STATE_ANY:             return "ANY";
+        default:                        return "UNKNOWN";
+    }
+}
+
+int dw8_probe_safe_rd32(uint32_t va, uint32_t *out) {
+    if (!out) return 0;
+    *out = 0u;
+    if (va < DW8_IMAGE_BASE || va > (DW8_HEAP_END - 4u)) return 0;
+    if ((va & 3u) != 0u) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, 4u) != 0) return 0;
+    if (!dw8_mem_is_committed(va, 4u)) return 0;
+    *out = rd32(va);
+    return 1;
+}
+
+int dw8_probe_classify_state_for_test(int fmv_playing,
+                                      int world_ok, uint32_t world_va,
+                                      int col_ok, uint32_t col_va,
+                                      int ui_ok, uint32_t ui_va,
+                                      uint32_t draws) {
+    if (fmv_playing == 1) {
+        return (int)DW8_STATE_BOOT_FMV;
+    }
+    if (fmv_playing == 0 && world_ok && world_va != 0u && col_ok && col_va != 0u && draws >= 1000u) {
+        return (int)DW8_STATE_COMBAT_PEAK;
+    }
+    if (fmv_playing == 0 && world_ok && world_va != 0u && col_ok && col_va != 0u && draws >= 150u && draws <= 999u) {
+        return (int)DW8_STATE_WORLD_3D_ACTIVE;
+    }
+    if (fmv_playing == 0 && (!world_ok || world_va == 0u || !col_ok || col_va == 0u) &&
+        ui_ok && ui_va != 0u && draws >= 1u && draws < 150u) {
+        return (int)DW8_STATE_MENU_2D;
+    }
+    return (int)DW8_STATE_LOADING_OR_PREP;
+}
+
+int dw8_probe_current_state(uint32_t *out_draws) {
+    int fmv = dw8_dshow_is_playing() ? 1 : 0;
+    uint32_t draws = dw8_d3d9_get_last_frame_draws();
+    if (out_draws) *out_draws = draws;
+    uint32_t world_va = 0u, col_va = 0u, ui_va = 0u;
+    int world_ok = dw8_probe_safe_rd32(DW8_PROBE_WORLD_MGR_VA, &world_va);
+    int col_ok = 0;
+    if (world_ok && world_va != 0u && world_va <= (DW8_HEAP_END - DW8_PROBE_COL_MGR_OFF - 4u)) {
+        col_ok = dw8_probe_safe_rd32(world_va + DW8_PROBE_COL_MGR_OFF, &col_va);
+    }
+    int ui_ok = dw8_probe_safe_rd32(DW8_PROBE_UI_CTX_VA, &ui_va);
+    return dw8_probe_classify_state_for_test(fmv, world_ok, world_va, col_ok, col_va, ui_ok, ui_va, draws);
+}
+
+static void ss_set_err(char *err_buf, size_t err_cap, const char *src,
+                       uint32_t line, uint32_t col, const char *msg) {
+    if (err_buf && err_cap > 0) {
+        snprintf(err_buf, err_cap, "[state-script] %s:%u:%u: %s",
+                 (src && src[0]) ? src : "<inline>", line, col, msg);
+    }
+}
+
+static void ss_skip_hws(const char **pp, uint32_t *col) {
+    while (**pp == ' ' || **pp == '\t' || **pp == '\r') {
+        (*pp)++;
+        (*col)++;
+    }
+}
+
+static int ss_parse_ident(const char **pp, uint32_t *col, char *out, size_t out_cap) {
+    size_t n = 0;
+    while (isalnum((unsigned char)**pp) || **pp == '_') {
+        if (n + 1 >= out_cap) return -1;
+        out[n++] = **pp;
+        (*pp)++;
+        (*col)++;
+    }
+    out[n] = '\0';
+    return (n > 0) ? 1 : 0;
+}
+
+static int ss_parse_uint32(const char **pp, uint32_t *col, uint32_t *out) {
+    if (!isdigit((unsigned char)**pp)) return 0;
+    uint64_t v = 0;
+    while (isdigit((unsigned char)**pp)) {
+        uint64_t d = (uint64_t)(**pp - '0');
+        if (v > (0xFFFFFFFFull - d) / 10ull) return -1; /* overflow */
+        v = v * 10ull + d;
+        (*pp)++;
+        (*col)++;
+    }
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static int ss_parse_i16(const char **pp, uint32_t *col, int32_t *out) {
+    int neg = 0;
+    if (**pp == '-') {
+        neg = 1;
+        (*pp)++;
+        (*col)++;
+    }
+    if (!isdigit((unsigned char)**pp)) return 0;
+    uint64_t v = 0;
+    uint64_t limit = neg ? 32768ull : 32767ull;
+    while (isdigit((unsigned char)**pp)) {
+        uint64_t d = (uint64_t)(**pp - '0');
+        if (v > (limit - d) / 10ull) return -1; /* out of [-32768, 32767] */
+        v = v * 10ull + d;
+        (*pp)++;
+        (*col)++;
+    }
+    *out = neg ? -(int32_t)v : (int32_t)v;
+    return 1;
+}
+
+static int ss_lookup_state(const char *s, dw8_probe_state_t *out) {
+    if (strcmp(s, "BOOT_FMV") == 0)        { *out = DW8_STATE_BOOT_FMV; return 1; }
+    if (strcmp(s, "MENU_2D") == 0)         { *out = DW8_STATE_MENU_2D; return 1; }
+    if (strcmp(s, "LOADING_OR_PREP") == 0) { *out = DW8_STATE_LOADING_OR_PREP; return 1; }
+    if (strcmp(s, "WORLD_3D_ACTIVE") == 0) { *out = DW8_STATE_WORLD_3D_ACTIVE; return 1; }
+    if (strcmp(s, "COMBAT_PEAK") == 0)     { *out = DW8_STATE_COMBAT_PEAK; return 1; }
+    if (strcmp(s, "ANY") == 0)             { *out = DW8_STATE_ANY; return 1; }
+    return 0;
+}
+
+static int ss_lookup_key(const char *s, int32_t *out_dik) {
+    static const struct { const char *name; uint8_t dik; } kmap[] = {
+        {"SPACE", 0x39}, {"RETURN", 0x1C}, {"ESCAPE", 0x01},
+        {"UP", 0xC8}, {"DOWN", 0xD0}, {"LEFT", 0xCB}, {"RIGHT", 0xCD},
+        {"J", 0x24}, {"K", 0x25}, {"L", 0x26}, {"I", 0x17},
+        {"W", 0x11}, {"A", 0x1E}, {"S", 0x1F}, {"D", 0x20},
+        {"F12", 0x58},
+    };
+    for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); ++i) {
+        if (strcmp(s, kmap[i].name) == 0) {
+            *out_dik = (int32_t)kmap[i].dik;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ss_lookup_btn(const char *s, int32_t *out_btn) {
+    static const struct { const char *name; int32_t idx; } bmap[] = {
+        {"A", 0}, {"B", 1}, {"X", 2}, {"Y", 3},
+        {"LB", 4}, {"RB", 5}, {"BACK", 6}, {"START", 7},
+        {"L3", 8}, {"R3", 9},
+    };
+    for (size_t i = 0; i < sizeof(bmap) / sizeof(bmap[0]); ++i) {
+        if (strcmp(s, bmap[i].name) == 0) {
+            *out_btn = bmap[i].idx;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ss_lookup_pov(const char *s, int32_t *out_deg) {
+    static const struct { const char *name; int32_t deg; } pmap[] = {
+        {"N", 0}, {"NE", 4500}, {"E", 9000}, {"SE", 13500},
+        {"S", 18000}, {"SW", 22500}, {"W", 27000}, {"NW", 31500},
+    };
+    for (size_t i = 0; i < sizeof(pmap) / sizeof(pmap[0]); ++i) {
+        if (strcmp(s, pmap[i].name) == 0) {
+            *out_deg = pmap[i].deg;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ss_lookup_axis(const char *s, int32_t *out_axis) {
+    static const struct { const char *name; int32_t idx; } amap[] = {
+        {"LX", 0}, {"LY", 1}, {"RX", 2}, {"RY", 3}, {"LT", 4}, {"RT", 5},
+    };
+    for (size_t i = 0; i < sizeof(amap) / sizeof(amap[0]); ++i) {
+        if (strcmp(s, amap[i].name) == 0) {
+            *out_axis = amap[i].idx;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int dw8_state_script_parse_str(const char *script, const char *source_name,
+                               char *err_buf, size_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!script) {
+        ss_set_err(err_buf, err_cap, source_name, 1u, 1u, "null script pointer");
+        return 2;
+    }
+
+    dw8_state_rule_t tmp_rules[DW8_MAX_STATE_RULES];
+    uint32_t tmp_count = 0u;
+    int has_pad = 0;
+
+    const char *p = script;
+    uint32_t line = 1u;
+    uint32_t col = 1u;
+
+    for (;;) {
+        ss_skip_hws(&p, &col);
+        if (*p == '\0') break;
+        if (*p == '#') {
+            while (*p && *p != '\n') { p++; col++; }
+            continue;
+        }
+        if (*p == '\n') { p++; line++; col = 1u; continue; }
+        if (*p == ';')  { p++; col++; continue; }
+
+        if (tmp_count >= DW8_MAX_STATE_RULES) {
+            ss_set_err(err_buf, err_cap, source_name, line, col,
+                       "exceeded maximum rule count (64)");
+            return 2;
+        }
+
+        uint32_t tok_col = col;
+        char tok[64];
+        if (ss_parse_ident(&p, &col, tok, sizeof(tok)) != 1 || strcmp(tok, "WHEN") != 0) {
+            ss_set_err(err_buf, err_cap, source_name, line, tok_col,
+                       "expected 'WHEN' keyword");
+            return 2;
+        }
+
+        ss_skip_hws(&p, &col);
+        tok_col = col;
+        if (ss_parse_ident(&p, &col, tok, sizeof(tok)) != 1) {
+            ss_set_err(err_buf, err_cap, source_name, line, tok_col,
+                       "expected state identifier after 'WHEN'");
+            return 2;
+        }
+        dw8_state_rule_t rule;
+        memset(&rule, 0, sizeof(rule));
+        rule.stable_frames   = DW8_STATE_DEFAULT_STABLE;
+        rule.cooldown_frames = DW8_STATE_DEFAULT_COOLDOWN;
+        rule.max_fires       = DW8_STATE_DEFAULT_MAXFIRES;
+        if (!ss_lookup_state(tok, &rule.state)) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "unknown state '%s'", tok);
+            ss_set_err(err_buf, err_cap, source_name, line, tok_col, msg);
+            return 2;
+        }
+
+        int saw_arrow = 0;
+        for (;;) {
+            ss_skip_hws(&p, &col);
+            if (p[0] == '-' && p[1] == '>') {
+                p += 2;
+                col += 2u;
+                saw_arrow = 1;
+                break;
+            }
+            if (*p == '\0' || *p == '\n' || *p == ';' || *p == '#') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected '->' before action");
+                return 2;
+            }
+            tok_col = col;
+            if (ss_parse_ident(&p, &col, tok, sizeof(tok)) != 1) {
+                ss_set_err(err_buf, err_cap, source_name, line, tok_col,
+                           "expected clause keyword or '->'");
+                return 2;
+            }
+            if (strcmp(tok, "STABLE_FRAMES") == 0 || strcmp(tok, "COOLDOWN") == 0 ||
+                strcmp(tok, "FRAME") == 0 || strcmp(tok, "DRAWS") == 0) {
+                ss_skip_hws(&p, &col);
+                if (p[0] != '>' || p[1] != '=') {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "expected '>=' after clause '%s'", tok);
+                    ss_set_err(err_buf, err_cap, source_name, line, col, msg);
+                    return 2;
+                }
+                p += 2; col += 2u;
+                ss_skip_hws(&p, &col);
+                uint32_t v_col = col;
+                uint32_t val = 0u;
+                int pr = ss_parse_uint32(&p, &col, &val);
+                if (pr != 1) {
+                    ss_set_err(err_buf, err_cap, source_name, line, v_col,
+                               pr < 0 ? "unsigned integer overflow in clause value"
+                                      : "expected unsigned integer in clause value");
+                    return 2;
+                }
+                if (strcmp(tok, "STABLE_FRAMES") == 0) rule.stable_frames = val;
+                else if (strcmp(tok, "COOLDOWN") == 0) rule.cooldown_frames = val;
+                else if (strcmp(tok, "FRAME") == 0)    rule.min_frame = val;
+                else                                    rule.min_draws = val;
+            } else if (strcmp(tok, "MAX_FIRES") == 0) {
+                ss_skip_hws(&p, &col);
+                uint32_t v_col = col;
+                uint32_t val = 0u;
+                int pr = ss_parse_uint32(&p, &col, &val);
+                if (pr != 1) {
+                    ss_set_err(err_buf, err_cap, source_name, line, v_col,
+                               pr < 0 ? "unsigned integer overflow in MAX_FIRES"
+                                      : "expected unsigned integer after MAX_FIRES");
+                    return 2;
+                }
+                rule.max_fires = val;
+            } else {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "unknown clause '%s'", tok);
+                ss_set_err(err_buf, err_cap, source_name, line, tok_col, msg);
+                return 2;
+            }
+        }
+
+        if (!saw_arrow) {
+            ss_set_err(err_buf, err_cap, source_name, line, col, "missing '->'");
+            return 2;
+        }
+
+        ss_skip_hws(&p, &col);
+        tok_col = col;
+        char act_kind_tok[32];
+        if (ss_parse_ident(&p, &col, act_kind_tok, sizeof(act_kind_tok)) != 1) {
+            ss_set_err(err_buf, err_cap, source_name, line, tok_col,
+                       "expected action after '->'");
+            return 2;
+        }
+
+        if (strcmp(act_kind_tok, "NOOP") == 0) {
+            rule.act_kind = DW8_SACT_NOOP;
+            snprintf(rule.act_label, sizeof(rule.act_label), "NOOP");
+        } else if (strcmp(act_kind_tok, "KEY") == 0 || strcmp(act_kind_tok, "BTN") == 0 ||
+                   strcmp(act_kind_tok, "POV") == 0) {
+            if (*p != ':') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected ':' after action type");
+                return 2;
+            }
+            p++; col++;
+            uint32_t name_col = col;
+            char name_tok[32];
+            if (ss_parse_ident(&p, &col, name_tok, sizeof(name_tok)) != 1) {
+                ss_set_err(err_buf, err_cap, source_name, line, name_col,
+                           "expected action target name after ':'");
+                return 2;
+            }
+            if (strcmp(act_kind_tok, "KEY") == 0) {
+                if (!ss_lookup_key(name_tok, &rule.act_code)) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "unknown key_name '%s'", name_tok);
+                    ss_set_err(err_buf, err_cap, source_name, line, name_col, msg);
+                    return 2;
+                }
+                rule.act_kind = DW8_SACT_KEY;
+            } else if (strcmp(act_kind_tok, "BTN") == 0) {
+                if (!ss_lookup_btn(name_tok, &rule.act_code)) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "unknown btn_name '%s'", name_tok);
+                    ss_set_err(err_buf, err_cap, source_name, line, name_col, msg);
+                    return 2;
+                }
+                rule.act_kind = DW8_SACT_BTN;
+                has_pad = 1;
+            } else {
+                if (!ss_lookup_pov(name_tok, &rule.act_code)) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "unknown pov_dir '%s'", name_tok);
+                    ss_set_err(err_buf, err_cap, source_name, line, name_col, msg);
+                    return 2;
+                }
+                rule.act_kind = DW8_SACT_POV;
+                has_pad = 1;
+            }
+            if (*p != ':') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected ':hold_frames' in action");
+                return 2;
+            }
+            p++; col++;
+            uint32_t hold_col = col;
+            uint32_t hold = 0u;
+            int pr = ss_parse_uint32(&p, &col, &hold);
+            if (pr != 1 || hold < DW8_STATE_MIN_HOLD || hold > DW8_STATE_MAX_HOLD) {
+                ss_set_err(err_buf, err_cap, source_name, line, hold_col,
+                           "hold_frames must be an integer in [1, 600]");
+                return 2;
+            }
+            rule.hold_frames = hold;
+            snprintf(rule.act_label, sizeof(rule.act_label), "%s:%s:%u",
+                     act_kind_tok, name_tok, hold);
+        } else if (strcmp(act_kind_tok, "AXIS") == 0) {
+            if (*p != ':') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected ':' after AXIS");
+                return 2;
+            }
+            p++; col++;
+            uint32_t name_col = col;
+            char name_tok[32];
+            if (ss_parse_ident(&p, &col, name_tok, sizeof(name_tok)) != 1 ||
+                !ss_lookup_axis(name_tok, &rule.act_code)) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "unknown axis_name '%s'", name_tok);
+                ss_set_err(err_buf, err_cap, source_name, line, name_col, msg);
+                return 2;
+            }
+            rule.act_kind = DW8_SACT_AXIS;
+            has_pad = 1;
+            if (*p != ':') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected ':signed_int16' in AXIS action");
+                return 2;
+            }
+            p++; col++;
+            uint32_t val_col = col;
+            int32_t aval = 0;
+            int vr = ss_parse_i16(&p, &col, &aval);
+            if (vr != 1) {
+                ss_set_err(err_buf, err_cap, source_name, line, val_col,
+                           "AXIS value must be signed_int16 in [-32768, 32767]");
+                return 2;
+            }
+            rule.act_val = aval;
+            if (*p != ':') {
+                ss_set_err(err_buf, err_cap, source_name, line, col,
+                           "expected ':hold_frames' in AXIS action");
+                return 2;
+            }
+            p++; col++;
+            uint32_t hold_col = col;
+            uint32_t hold = 0u;
+            int hr = ss_parse_uint32(&p, &col, &hold);
+            if (hr != 1 || hold < DW8_STATE_MIN_HOLD || hold > DW8_STATE_MAX_HOLD) {
+                ss_set_err(err_buf, err_cap, source_name, line, hold_col,
+                           "hold_frames must be an integer in [1, 600]");
+                return 2;
+            }
+            rule.hold_frames = hold;
+            snprintf(rule.act_label, sizeof(rule.act_label), "AXIS:%s:%d:%u",
+                     name_tok, aval, hold);
+        } else {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "unknown action '%s'", act_kind_tok);
+            ss_set_err(err_buf, err_cap, source_name, line, tok_col, msg);
+            return 2;
+        }
+
+        ss_skip_hws(&p, &col);
+        if (*p == '#') {
+            while (*p && *p != '\n') { p++; col++; }
+        }
+        if (*p == ';') {
+            p++; col++;
+        } else if (*p == '\n') {
+            p++; line++; col = 1u;
+        } else if (*p != '\0') {
+            ss_set_err(err_buf, err_cap, source_name, line, col,
+                       "unexpected trailing token after action");
+            return 2;
+        }
+
+        tmp_rules[tmp_count++] = rule;
+    }
+
+    memcpy(g_state_rules, tmp_rules, (size_t)tmp_count * sizeof(dw8_state_rule_t));
+    g_state_rule_count = tmp_count;
+    g_probe_has_state = 0;
+    g_probe_stable_frames = 0u;
+    if (has_pad) g_script_has_pad = 1;
+    fprintf(stderr, "[state-script] Loaded %u state rules from %s\n",
+            tmp_count, (source_name && source_name[0]) ? source_name : "<inline>");
+    return 0;
+}
+
+int dw8_input_load_state_script(const char *path_or_inline) {
+    g_state_env_checked = 1;
+    const char *spec = path_or_inline;
+    if (!spec || !spec[0]) {
+        spec = getenv("DW8_STATE_SCRIPT");
+        if (!spec || !spec[0]) return 0;
+    }
+
+    int force_file = 0;
+    if (spec[0] == '@') {
+        force_file = 1;
+        spec++;
+    }
+
+    struct stat st;
+    int is_reg_file = (stat(spec, &st) == 0 && S_ISREG(st.st_mode));
+    char err_buf[256];
+    err_buf[0] = '\0';
+
+    if (force_file || is_reg_file) {
+        FILE *fp = fopen(spec, "rb");
+        if (!fp) {
+            fprintf(stderr, "[state-script] %s:1:1: failed to open file: %s\n",
+                    spec, strerror(errno));
+            return 2;
+        }
+        if (fseek(fp, 0, SEEK_END) != 0) {
+            fclose(fp);
+            fprintf(stderr, "[state-script] %s:1:1: failed to seek file\n", spec);
+            return 2;
+        }
+        long sz = ftell(fp);
+        if (sz < 0 || sz > 262144L) {
+            fclose(fp);
+            fprintf(stderr, "[state-script] %s:1:1: invalid file size (%ld)\n", spec, sz);
+            return 2;
+        }
+        if (fseek(fp, 0, SEEK_SET) != 0) {
+            fclose(fp);
+            fprintf(stderr, "[state-script] %s:1:1: failed to rewind file\n", spec);
+            return 2;
+        }
+        char *buf = (char *)malloc((size_t)sz + 1u);
+        if (!buf) {
+            fclose(fp);
+            fprintf(stderr, "[state-script] %s:1:1: out of memory\n", spec);
+            return 2;
+        }
+        size_t got = (sz > 0) ? fread(buf, 1u, (size_t)sz, fp) : 0u;
+        fclose(fp);
+        buf[got] = '\0';
+        int rc = dw8_state_script_parse_str(buf, spec, err_buf, sizeof(err_buf));
+        free(buf);
+        if (rc != 0) {
+            fprintf(stderr, "%s\n", err_buf);
+        }
+        return rc;
+    }
+
+    int rc = dw8_state_script_parse_str(spec, "<inline>", err_buf, sizeof(err_buf));
+    if (rc != 0) {
+        fprintf(stderr, "%s\n", err_buf);
+    }
+    return rc;
+}
+
+static void state_rule_apply_action(const dw8_state_rule_t *r, int press) {
+#ifdef DW8_ENABLE_SDL2
+    if (r->act_kind == DW8_SACT_KEY) {
+        dw8_input_inject_key((uint8_t)r->act_code, press);
+    } else if (r->act_kind == DW8_SACT_BTN) {
+        dw8_input_inject_button((int)r->act_code, press);
+    } else if (r->act_kind == DW8_SACT_AXIS) {
+        dw8_input_inject_axis((int)r->act_code, press ? (int16_t)r->act_val : 0);
+    }
+#else
+    if (r->act_kind == DW8_SACT_KEY) {
+        hl_push_key((uint8_t)r->act_code, press);
+    }
+#endif
+}
+
 void dw8_input_script_tick(uint32_t frame) {
-    if (g_script_ev_count == 0) return;
+    if (!g_state_env_checked) {
+        g_state_env_checked = 1;
+        const char *env_ss = getenv("DW8_STATE_SCRIPT");
+        if (env_ss && env_ss[0] != '\0') {
+            if (dw8_input_load_state_script(env_ss) != 0) {
+                exit(2);
+            }
+        }
+    }
+    dw8_vcomp_check_ktgl_ctx();
+    if (g_script_ev_count == 0 && g_state_rule_count == 0) return;
+
     int any_pov_active = 0;
     uint32_t active_pov = 0xFFFFFFFFu;
     int pov_changed = 0;
@@ -1213,6 +1842,69 @@ void dw8_input_script_tick(uint32_t frame) {
 #endif
         }
     }
+
+    if (g_state_rule_count > 0u) {
+        uint32_t draws = 0u;
+        dw8_probe_state_t cur_state = (dw8_probe_state_t)dw8_probe_current_state(&draws);
+        if (!g_probe_has_state || cur_state != g_probe_last_state) {
+            g_probe_has_state = 1;
+            g_probe_last_state = cur_state;
+            g_probe_stable_frames = 1u;
+        } else {
+            g_probe_stable_frames++;
+        }
+
+        for (uint32_t i = 0; i < g_state_rule_count; ++i) {
+            dw8_state_rule_t *r = &g_state_rules[i];
+            if (r->active && frame >= r->active_until_frame) {
+                r->active = 0;
+                fprintf(stderr, "[state-script] frame=%u rule=%u RELEASE %s\n",
+                        frame, i, r->act_label);
+                if (r->act_kind == DW8_SACT_POV) {
+                    pov_changed = 1;
+                } else {
+                    state_rule_apply_action(r, 0);
+                }
+            }
+            if (r->active && r->act_kind == DW8_SACT_POV) {
+                any_pov_active = 1;
+                active_pov = (uint32_t)r->act_code;
+            }
+        }
+
+        for (uint32_t i = 0; i < g_state_rule_count; ++i) {
+            dw8_state_rule_t *r = &g_state_rules[i];
+            if (r->active) continue;
+            if (r->fired_count >= r->max_fires) continue;
+            if (r->state != DW8_STATE_ANY && r->state != cur_state) continue;
+            if (g_probe_stable_frames < r->stable_frames) continue;
+            if (frame < r->min_frame) continue;
+            if (draws < r->min_draws) continue;
+            if (r->has_fired && (frame < r->last_fire_frame ||
+                                 (frame - r->last_fire_frame) < r->cooldown_frames)) {
+                continue;
+            }
+            r->has_fired = 1;
+            r->last_fire_frame = frame;
+            r->fired_count++;
+            if (r->act_kind == DW8_SACT_NOOP) {
+                fprintf(stderr, "[state-script] frame=%u rule=%u state=%s draws=%u NOOP\n",
+                        frame, i, probe_state_name(cur_state), draws);
+            } else {
+                r->active = 1;
+                r->active_until_frame = frame + r->hold_frames;
+                fprintf(stderr, "[state-script] frame=%u rule=%u state=%s draws=%u FIRE %s\n",
+                        frame, i, probe_state_name(cur_state), draws, r->act_label);
+                if (r->act_kind == DW8_SACT_POV) {
+                    any_pov_active = 1;
+                    active_pov = (uint32_t)r->act_code;
+                    pov_changed = 1;
+                } else {
+                    state_rule_apply_action(r, 1);
+                }
+            }
+        }
+    }
 #ifdef DW8_ENABLE_SDL2
     if (pov_changed) {
         dw8_input_inject_pov(any_pov_active ? active_pov : 0xFFFFFFFFu);
@@ -1229,6 +1921,12 @@ void dw8_dinput8_shutdown(void) {
     g_script_ev_count = 0u;
     g_script_has_pad  = 0;
     memset(g_script_evs, 0, sizeof(g_script_evs));
+    g_state_rule_count = 0u;
+    g_state_env_checked = 0;
+    g_probe_has_state = 0;
+    g_probe_last_state = DW8_STATE_LOADING_OR_PREP;
+    g_probe_stable_frames = 0u;
+    memset(g_state_rules, 0, sizeof(g_state_rules));
 #ifdef DW8_ENABLE_SDL2
     memset(g_di_devs, 0, sizeof(g_di_devs));
     memset(g_di_effects, 0, sizeof(g_di_effects));

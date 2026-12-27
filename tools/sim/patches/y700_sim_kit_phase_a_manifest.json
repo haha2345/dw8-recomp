@@ -2,7 +2,7 @@
   "schema": "y700-sim-kit-patch-manifest/v1",
   "baseline_mirror": "/mnt/d/BaiduNetdiskDownload/y700_universal_sim_kit_bundle/y700-sim-kit",
   "patch_file": "y700_sim_kit_phase_a.patch",
-  "patch_sha256": "50b2040b10158674adeec9d58b41498d080fc3eaf1fbcf9b584957bf34b6b3d0",
+  "patch_sha256": "238067016998f61c18921ee994aa0d38283d861de17387225739918a3c13e684",
   "files": {
     "src/y700_preload.c": {
       "baseline_sha256": "fe689182c40cf1ef7a8a234e6df210ec43f88e636a08e4a5a4012fb0fa521390",
@@ -18,7 +18,7 @@
     },
     "profiles/dw8_y700_matrix.json": {
       "baseline_sha256": "e6ed412d98d6d87dfab8e176968fefca20588da035fba129283d07dd42c54728",
-      "patched_sha256": "973a30d946515d04d3d44e0da5f9476aa1f0a670394cf69dfd4369a529f8a8a3"
+      "patched_sha256": "e81fd441b260118eebd3450483926c7191975824115f375b090258e5fc0c37c0"
     }
   }
 }
