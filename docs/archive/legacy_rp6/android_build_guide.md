@@ -50,7 +50,7 @@ git clone --recursive --depth 1 https://github.com/bylaws/libadrenotools.git thi
 ```
 
 ### Verified Adreno 740 Mesa Turnip Releases (`K11MCH1/AdrenoToolsDrivers`)
-Reproducible fetch & SHA-256 verification script: [fetch_turnip_drivers.sh](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/fetch_turnip_drivers.sh) (downloads into gitignored `android/drivers/`).
+Reproducible fetch & SHA-256 verification script (legacy RP6, removed in Y700 migration): `tools/android/fetch_turnip_drivers.sh` (downloads into gitignored `android/drivers/`).
 
 | Role | Release Tag | Archive Filename | Size (Bytes) | Vulkan Version | ICD `.so` (`meta.json`) | SHA-256 |
 | :--- | :--- | :--- | ---: | :--- | :--- | :--- |
@@ -58,13 +58,13 @@ Reproducible fetch & SHA-256 verification script: [fetch_turnip_drivers.sh](file
 | **Latest v26.x (Adreno 740)** | `v26.0.0-rc08` | `Turnip_v26.0.0_R8.zip` | `3,478,359` | Vulkan 1.4.335 | `vulkan.ad07xx.so` | `e634db0f929e2205e95511c769071817d0390180ec72c8e690bc76375e813715` |
 
 ### How `libadrenotools` Turnip Connects to `dxvk-native` on Android
-1. `MainActivity.kt` invokes `nativeInitDriver(...)` -> `LoadAdrenoVulkanDriver(...)` in [adreno_driver.cpp](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android/app/src/main/cpp/adreno_driver.cpp), which extracts the chosen Turnip `.zip` into app-private `<filesDir>/turnip_driver/` and opens it inside an isolated Android linker namespace via `adrenotools_open_libvulkan(...)` (with automatic fallback to system `libvulkan.so`).
+1. `MainActivity.kt` invokes `nativeInitDriver(...)` -> `LoadAdrenoVulkanDriver(...)` in `android/app/src/main/cpp/adreno_driver.cpp` (legacy RP6 Turnip loader, removed in Y700 migration), which extracts the chosen Turnip `.zip` into app-private `<filesDir>/turnip_driver/` and opens it inside an isolated Android linker namespace via `adrenotools_open_libvulkan(...)` (with automatic fallback to system `libvulkan.so`).
 2. `adreno_driver.cpp` caches `dlsym(vk_handle, "vkGetInstanceProcAddr")` and exports C symbols from `libdw8recomp.so`:
    - `dw8_android_get_vk_instance_proc_addr()`
    - `dw8_android_get_vulkan_handle()`
    - `dw8_android_is_using_turnip()`
 3. [jni_bridge.cpp](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android/app/src/main/cpp/jni_bridge.cpp) exports `dw8_android_get_native_window()` returning the active `ANativeWindow*` attached from `MainActivity`'s `SurfaceView`.
-4. [apply_dxvk_android_patch.py](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/apply_dxvk_android_patch.py) applies minimal `#if defined(__ANDROID__)`-only hooks to `third_party/dxvk` so `libdxvk_d3d9.so`:
+4. `tools/android/apply_dxvk_android_patch.py` (legacy RP6 patch, removed in Y700 migration) applies minimal `#if defined(__ANDROID__)`-only hooks to `third_party/dxvk` so `libdxvk_d3d9.so`:
    - Resolves `dw8_android_get_vk_instance_proc_addr` via `dlsym(RTLD_DEFAULT, ...)` before falling back to `libvulkan.so` (avoiding premature `dlclose` of the Turnip handle).
    - Loads `libSDL2.so` (Android SONAME) instead of `libSDL2-2.0.so.0`.
    - Returns `{ "VK_KHR_surface", "VK_KHR_android_surface" }` directly without calling `SDL_Vulkan_LoadLibrary(nullptr)` (which would open system `libvulkan.so`).

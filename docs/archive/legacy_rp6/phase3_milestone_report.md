@@ -12,12 +12,12 @@
 
 ### B. Retroid Pocket 6（骁龙 8 Gen 2 / Adreno 740）Android `arm64-v8a` 工具链与原生库闭环
 - **Android NDK r27c**（Clang 18.0.3, `aarch64-linux-android29`）部署至 `/opt/android-ndk/current`；
-- **`bylaws/libadrenotools`** 与两版 **Adreno 740 Mesa Turnip 驱动**已下载并完成 SHA-256 校验（见 [fetch_turnip_drivers.sh](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/fetch_turnip_drivers.sh)）：
+- **`bylaws/libadrenotools`** 与两版 **Adreno 740 Mesa Turnip 驱动**已下载并完成 SHA-256 校验（原 RP6 脚本 `tools/android/fetch_turnip_drivers.sh` 已于 Y700 迁移归档移除）：
   - 稳定基线：`Turnip_v25.3.0_R11.zip`（Vulkan 1.4.328，`vulkan.ad07xx.so`）
   - 最新版：`Turnip_v26.0.0_R8.zip`（Vulkan 1.4.335，`vulkan.ad07xx.so`）
 - **全部 31,709 个重编译函数原生交叉编译为 `AArch64`**：`build/android_arm64/libdw8_lifted_arm64.a`（75/75 `ELF64 AArch64` 目标文件，58.43 MiB，**0 错误 0 警告**）；
 - **完整 Android JNI 共享库链接通过**：`build/android_arm64/cmake_arm64/libdw8recomp.so`（53 MiB `ELF64 DYN AArch64`，含全部 31,709 函数 + Phase 3 全量运行时含 `d3d9_ctab.c` + `libadrenotools` + `adreno_driver.cpp` + `jni_bridge.cpp`，**0 错误 0 警告**）；
-- **Android Studio / Gradle / Kotlin 工程就绪**：见 [android/](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android) 与 [android_build_guide.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/android_build_guide.md)。
+- **Android Studio / Gradle / Kotlin 工程就绪**：见 [android/](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/android) 与 [android_build_guide.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/archive/legacy_rp6/android_build_guide.md)。
 
 ## 2. 下一阶段（Phase 4：接入真实图形、音频与手柄后端）
 

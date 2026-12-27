@@ -18,7 +18,7 @@
 - **三大真后端全部交叉编译为 Android `arm64-v8a` (API 29)**：
   - `libSDL2.so` (`2.30.11`, 5.60 MiB, `AAudio` + `OpenSLES` + `Vulkan` + `GameController`)
   - `libFAudio.a` (1.36 MiB, `HAVE_NEON_INTRINSICS=1` AArch64 NEON SIMD)
-  - `libdxvk_d3d9.so` (6.25 MiB, 通过 [apply_dxvk_android_patch.py](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/apply_dxvk_android_patch.py) 直连 `libadrenotools` Turnip `vkGetInstanceProcAddr` 与 `ANativeWindow`)
+  - `libdxvk_d3d9.so` (6.25 MiB, 通过历史 RP6 脚本 `tools/android/apply_dxvk_android_patch.py` 直连 `libadrenotools` Turnip `vkGetInstanceProcAddr` 与 `ANativeWindow`)
 - **全真后端 `libdw8recomp.so`（54.03 MiB `AArch64`）与签名 APK**：
   - 通过 [build_apk.sh](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/android/build_apk.sh) 一键打包出 `build/android_arm64/dw8-recomp-rp6-debug.apk`（23.48 MiB），含全部 8 个 `arm64-v8a` `.so`，`apksigner verify` v3 签名校验通过。
-  - 详细部署与真机排障指南见 [android_build_guide.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/android_build_guide.md)。
+  - 详细部署与真机排障指南见 [android_build_guide.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/archive/legacy_rp6/android_build_guide.md)。

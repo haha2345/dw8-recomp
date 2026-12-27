@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **文档状态、基线指纹与验证铁律（v2.0 权威定版）**
-> - **文档状态**：Implementation-Ready Specification **v2.0（Swarm 源码级交叉核验定版）**；v1.0 原始快照已完整归档于同目录 [Y700_Phase_A_止血与可信观测详细实施方案与里程碑_v1.0_归档.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/Y700_Phase_A_止血与可信观测详细实施方案与里程碑_v1.0_归档.md)（`110,546 B`，SHA-256 `57D2A13DAA47F6A0F40B2839EA4E86756A2447AE1B60D60DCE79C8BD7524FDEF`）。
+> - **文档状态**：Implementation-Ready Specification **v2.0（Swarm 源码级交叉核验定版）**；v1.0 原始快照已完整归档于同目录 [Y700_Phase_A_止血与可信观测详细实施方案与里程碑_v1.0_归档.md](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/docs/archive/Y700_Phase_A_止血与可信观测详细实施方案与里程碑_v1.0_归档.md)（`110,546 B`，SHA-256 `57D2A13DAA47F6A0F40B2839EA4E86756A2447AE1B60D60DCE79C8BD7524FDEF`）。
 > - **项目定位**：**个人独享旗舰移植工程** —— 仅个人自用、绝不对外分发、不上架应用商店、仅针对唯一目标硬件 **`Lenovo Legion Y700 Gen 5（TB323FU）`** 做商业级稳定性与画音操控品质定制（豁免商店审核、版权法务、多机型适配、云端遥测与 RAR5 在线流式解压）。
 > - **目标平台指纹**：`SM8850P`（`ro.board.platform=canoe`，Oryon 2 Prime `CPU 6..7` @ `4.61 GHz` + 6 Perf `CPU 0..5` @ `3.63 GHz`，无小核）、Adreno 840（`0x5143:0x44050A31`, Vulkan `1.4.295`, `driverVersion=0x8034A01F`）、内核可见内存 `10.98 GiB` + ZRAM `12.00 GiB`、Linux `6.12.30-android16`（页大小 `4096 B`）、Android 16 / ZUXOS `2.0.12.088`（`compileSdk=36`, `targetSdk=36`, `minSdk=29`, `ndkVersion=28.2.13676358`）、8.8" `3040×1904` 16:10 面板（`modeId=1` `120.00 Hz` / `modeId=5` `60.00 Hz`，四角圆角 `22 px`）、`aw-haptic-hv` 线性马达、Dolby Atmos（`dap`）、双 USB-C 旁路供电、主测试手柄 **`GameSir X5 Lite`（`0x3537:0x1116`）**。
 > - **代码仓与持久证据基线**：Git `HEAD = 88756cb97bc57253c30708f9f34479e60801cd0d` + 工作区 **`97`** 项 RP6→Y700 未提交变更。v1.0 中全部临时会话编号已替换为仓内持久证据：

@@ -85,13 +85,13 @@ flowchart TB
 
 2. **Adreno 740 / Turnip Vulkan 渲染与「战前黑网格」根治（[runtime/d3d9_bridge/](runtime/d3d9_bridge/) & [android/app/src/main/cpp/jni_bridge.cpp](android/app/src/main/cpp/jni_bridge.cpp)）**
    - 集成 `dxvk-native 3.2.0` 与微软官方 `DirectXMath`（ARM64 NEON 加速 `d3dx9_43`），支持 CTAB 常量表批量转置与 UMA 显存预算限制（`dxvk.maxMemoryBudget=3072`, `d3d9.maxAvailableMemory=2048`）。
-   - **彻底解决战前地图播报（`B00418.bin`）黑色 `4×4` 网格抖动**：实机二分定位确认 **Mesa Turnip v25.3.0-R11** 上默认开启的 `VK_EXT_graphics_pipeline_library`（GPL）会在后台编译下一关约 187 个 VS + 227 个 PS 着色器时丢失离屏场景像素块；通过设置 `dxvk.enableGraphicsPipelineLibrary = False`、保留 3 线程全管线并发编译、以 `std::recursive_timed_mutex` 替换 `D3D9VkInteropDevice::LockDevice()` 竞态、并在 [third_party/dxvk_patch](tools/android/apply_dxvk_android_patch.py) 增加 Android KGSL Write-Combined 内存保护，实机连拍扫描黑网格块降至 **`0`**。
+   - **彻底解决战前地图播报（`B00418.bin`）黑色 `4×4` 网格抖动**：实机二分定位确认 **Mesa Turnip v25.3.0-R11** 上默认开启的 `VK_EXT_graphics_pipeline_library`（GPL）会在后台编译下一关约 187 个 VS + 227 个 PS 着色器时丢失离屏场景像素块；通过设置 `dxvk.enableGraphicsPipelineLibrary = False`、保留 3 线程全管线并发编译、以 `std::recursive_timed_mutex` 替换 `D3D9VkInteropDevice::LockDevice()` 竞态、并在 `tools/android/apply_dxvk_android_patch.py`（历史 RP6 补丁，Y700 原生后端已移除）增加 Android KGSL Write-Combined 内存保护，实机连拍扫描黑网格块降至 **`0`**。
 
 3. **骁龙 8 Gen 2 超大核 `CPU 7` 稳态锁定与 ADPF 调度（[runtime/vcomp/vcomp_shim.c](runtime/vcomp/vcomp_shim.c) & [jni_bridge.cpp](android/app/src/main/cpp/jni_bridge.cpp)）**
    - 定位并修复攻击震动触发时 `AndroidRumbleCallback` 在主线程同步调用 ART `AttachCurrentThread`/`DetachCurrentThread`，导致 ART 将主线程重命名为 `Thread-XXXX` 并重置 CPU 亲和掩码脱离 `CPU 7` 的隐蔽问题：将震动逻辑卸载至独立小核线程 **`DW8_Rumble`**（单次附着 ART）。
    - 结合 **10 帧级（约 `167 ms`）Prime 亲和校验回迁**、`12.00 ms` ADPF `PerformanceHintSession`、`Auto` 模式下同步激活 KGSL GPU Boost 以及 Win32 工作线程 `0-6` 核隔离，确保 `DW8_Main` 在整场战斗中稳定驻留 `CPU 7`（`3187 MHz`）。
 
-4. **RP6 原生手感、固件自识别与 1:1 Retro 按键图标（[rp6_glyphs.c](runtime/d3d9_bridge/rp6_glyphs.c) & [sdl_input_backend.c](runtime/input/sdl_input_backend.c)）**
+4. **RP6 原生手感、固件自识别与 1:1 Retro 按键图标（[y700_glyphs.c](runtime/d3d9_bridge/y700_glyphs.c) & [sdl_input_backend.c](runtime/input/sdl_input_backend.c)）**
    - 自动读取 `persist.sys.gamepad.type` 区分设备 `[FW: Retro]` / `[FW: Xbox]`，结合 `userSwap xor hwRetroSwap` 避免底层与上层双重反转；在 Pack-7 纹理更新阶段基于 `FNV-1a` 哈希实时替换为高清 RGBA8888 掌机图标（含战前播报 `SEL 暂停` / `START 跳过` 与主菜单 `Ⓐ 决定` / `Ⓑ 返回`）。
    - 内置霍尔摇杆径向死区 + 圆转方满速映射、2P 蓝牙手柄热插拔、边缘防误触排除区以及 `onPause`/`surfaceDestroyed` 安全重建 Swapchain（约 `14 ms` 热恢复）。
 
@@ -191,10 +191,10 @@ python3 ./tools/asset_check/verify_dw8_assets.py --game-dir /path/to/DW8_RP6_Dep
 ## 相关工程文档
 
 - [PE 逆向基线与导出表清单](docs/pe_inventory.md)
-- [Retroid Pocket 6 目标硬件画像与调优契约](docs/target_profile_rp6.md)
+- [Retroid Pocket 6 目标硬件画像与调优契约](docs/archive/legacy_rp6/target_profile_rp6.md)
 - [17 项画质与音频注册表 Schema 规范](docs/config_registry_spec.md)
-- [Android ARM64 NDK 构建与免 Root Turnip 指南](docs/android_build_guide.md)
-- [Phase 1 ~ Phase 5 里程碑技术报告](docs/phase5_milestone_report.md)
+- [Android ARM64 NDK 构建与免 Root Turnip 指南（RP6 历史归档）](docs/archive/legacy_rp6/android_build_guide.md)
+- [Phase 1 ~ Phase 5 里程碑技术报告](docs/archive/legacy_rp6/phase5_milestone_report.md)
 - [已标定 WSL2 Y700 Gen 5 仿真环境工作流（固定入口）](docs/y700_wsl2_calibrated_sim_workflow.md) · [AGENTS.md](AGENTS.md)
 
 ## Y700 Gen 5 已标定 WSL2 仿真环境（后续移植固定入口）
