@@ -5,6 +5,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Lenovo Legion Y700 Gen 5 (TB323FU) Gradle project.
+// IMPORTANT (Phase A WP-A7 / AUDIT #7): tools/android/build_apk.sh is the SOLE
+// authoritative APK build & signing pipeline. This Gradle file exists for IDE
+// indexing/sync only and is statically verified against build_apk.sh.
 android {
     namespace = "com.dw8recomp"
     compileSdk = 36
@@ -17,7 +21,7 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 1
-        versionName = "0.3.0-y700"
+        versionName = "1.0.0-y700"
 
         // Lenovo Legion Y700 Gen 5 (Snapdragon 8 Elite Gen 5 / Adreno 840) is strictly arm64-v8a.
         ndk {
@@ -46,6 +50,7 @@ android {
 
     signingConfigs {
         create("release") {
+            // Permanent personal keystore only (D-05 / WP-A7): ZERO debug.keystore fallback.
             val ksPropsFile = rootProject.file("keystore.properties")
             val ksProps = Properties()
             if (ksPropsFile.exists()) {
@@ -53,19 +58,21 @@ android {
             }
             val ksPath = System.getenv("DW8_KEYSTORE_PATH")
                 ?: ksProps.getProperty("storeFile")
-                ?: "${System.getProperty("user.home")}/.android/debug.keystore"
+                ?: "${System.getProperty("user.home")}/.dw8_y700_personal.jks"
+            val ksPass = System.getenv("DW8_KEYSTORE_PASS")
+                ?: ksProps.getProperty("storePassword")
+            val ksAlias = System.getenv("DW8_KEY_ALIAS")
+                ?: ksProps.getProperty("keyAlias")
+                ?: "dw8_y700_personal"
+            val kPass = System.getenv("DW8_KEY_PASS")
+                ?: ksProps.getProperty("keyPassword")
+                ?: ksPass
             val ksFile = file(ksPath)
-            if (ksFile.exists()) {
+            if (ksFile.exists() && !ksPass.isNullOrEmpty() && !kPass.isNullOrEmpty()) {
                 storeFile = ksFile
-                storePassword = System.getenv("DW8_KEYSTORE_PASS")
-                    ?: ksProps.getProperty("storePassword")
-                    ?: "android"
-                keyAlias = System.getenv("DW8_KEY_ALIAS")
-                    ?: ksProps.getProperty("keyAlias")
-                    ?: "androiddebugkey"
-                keyPassword = System.getenv("DW8_KEY_PASS")
-                    ?: ksProps.getProperty("keyPassword")
-                    ?: storePassword
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = kPass
             }
         }
     }

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # tools/android/build_apk.sh
 #
-# Stage-2 Y700 Android ARM64 APK builder for dw8-recomp
+# SOLE AUTHORITATIVE Stage-2 Y700 Android ARM64 APK builder for dw8-recomp
 # (Lenovo Legion Y700 Gen 5 TB323FU: SM8850P / Adreno 840 / arm64-v8a / API 29..36).
+# android/app/build.gradle.kts is IDE sync/index only and statically checked here.
+#
+# Usage:
+#   bash tools/android/build_apk.sh [--variant release|debug-repro]
 #
 # Full pipeline:
 #   1) Build & run ARM64 PGO harness (dw8_pgo_harness_arm64) under qemu-aarch64
@@ -14,11 +18,134 @@
 #      -> llvm-strip -> check_arm64_isa.sh (SVE=0 MOPS=0 CSSC=0) -> DT_NEEDED audit
 #   4) Stage assets/prewarm/shaders_v1.dw8spv (keyed 0x8034A01F; zero game assets),
 #      compile resources (aapt2 SDK 36), Kotlin/Java + d8 (--min-api 29),
-#      zipalign -p 4, and sign with local/debug keystore (apksigner verify --verbose).
+#      zipalign -p 4, sign with permanent personal keystore (~/.dw8_y700_personal.jks),
+#      and strictly verify Signer #1 SHA-256 matches expected_signing_cert_sha256.txt.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# ---------------------------------------------------------------------------
+# 0. Authoritative CLI & signing/hygiene preflight (fail fast before building)
+# ---------------------------------------------------------------------------
+EXPECTED_VERSION_NAME="1.0.0-y700"
+EXPECTED_VERSION_CODE="1"
+EXPECTED_MIN_SDK="29"
+EXPECTED_TARGET_SDK="36"
+EXPECTED_COMPILE_SDK="36"
+EXPECTED_NDK_VERSION="28.2.13676358"
+
+BUILD_TYPE="${DW8_BUILD_TYPE:-release}"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --variant)
+            if [[ $# -lt 2 ]]; then
+                echo "[ERR] --variant requires an argument: release|debug-repro" >&2
+                exit 1
+            fi
+            BUILD_TYPE="$2"
+            shift 2
+            ;;
+        --variant=*)
+            BUILD_TYPE="${1#--variant=}"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--variant release|debug-repro]"
+            exit 0
+            ;;
+        *)
+            echo "[ERR] Unknown argument: $1 (expected --variant release|debug-repro)" >&2
+            exit 1
+            ;;
+    esac
+done
+if [[ "$BUILD_TYPE" != "release" && "$BUILD_TYPE" != "debug-repro" ]]; then
+    echo "[ERR] Invalid variant '$BUILD_TYPE' (expected release or debug-repro)" >&2
+    exit 1
+fi
+
+# Resolve mandatory permanent personal keystore (ZERO debug.keystore fallback!)
+EXPECTED_CERT_FILE="$SCRIPT_DIR/expected_signing_cert_sha256.txt"
+KS_PROPS_FILE="$REPO_ROOT/android/keystore.properties"
+read_prop() {
+    local key="$1"
+    if [[ -f "$KS_PROPS_FILE" ]]; then
+        grep -E "^${key}=" "$KS_PROPS_FILE" | tail -n 1 | cut -d'=' -f2- | tr -d '\r' || true
+    fi
+}
+
+KEYSTORE="${DW8_KEYSTORE_PATH:-$(read_prop storeFile)}"
+if [[ -z "$KEYSTORE" ]]; then
+    KEYSTORE="$HOME/.dw8_y700_personal.jks"
+fi
+KEY_ALIAS="${DW8_KEY_ALIAS:-$(read_prop keyAlias)}"
+if [[ -z "$KEY_ALIAS" ]]; then
+    KEY_ALIAS="dw8_y700_personal"
+fi
+KEYSTORE_PASS="${DW8_KEYSTORE_PASS:-$(read_prop storePassword)}"
+PASS_FILE="${DW8_KEYSTORE_PASS_FILE:-$HOME/.dw8_y700_personal.pass}"
+if [[ -z "$KEYSTORE_PASS" && -s "$PASS_FILE" ]]; then
+    KEYSTORE_PASS="$(tr -d '\r\n' < "$PASS_FILE")"
+fi
+KEY_PASS="${DW8_KEY_PASS:-$(read_prop keyPassword)}"
+if [[ -z "$KEY_PASS" ]]; then
+    KEY_PASS="$KEYSTORE_PASS"
+fi
+
+if [[ ! -f "$KEYSTORE" || ! -r "$KEYSTORE" ]]; then
+    echo "[ERR] Permanent personal keystore missing or unreadable: $KEYSTORE" >&2
+    echo "[ERR] Run 'bash tools/android/init_personal_keystore.sh' once to initialize it (zero debug.keystore fallback)." >&2
+    exit 1
+fi
+if [[ -z "$KEYSTORE_PASS" || -z "$KEY_PASS" ]]; then
+    echo "[ERR] Keystore password missing (set DW8_KEYSTORE_PASS, DW8_KEYSTORE_PASS_FILE, or android/keystore.properties)." >&2
+    exit 1
+fi
+if [[ ! -s "$EXPECTED_CERT_FILE" ]]; then
+    echo "[ERR] Missing signing cert anchor file: $EXPECTED_CERT_FILE" >&2
+    exit 1
+fi
+EXPECTED_CERT_SHA256="$(tr -d ':\r\n \t' < "$EXPECTED_CERT_FILE" | tr '[:upper:]' '[:lower:]')"
+if [[ ! "$EXPECTED_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "[ERR] Invalid 64-hex SHA-256 fingerprint in $EXPECTED_CERT_FILE: '$EXPECTED_CERT_SHA256'" >&2
+    exit 1
+fi
+
+# Static lock: assert android/app/build.gradle.kts matches authoritative build_apk.sh constants
+GRADLE_KTS="$REPO_ROOT/android/app/build.gradle.kts"
+if [[ ! -f "$GRADLE_KTS" ]]; then
+    echo "[ERR] Missing Gradle file for consistency check: $GRADLE_KTS" >&2
+    exit 1
+fi
+python3 - "$GRADLE_KTS" \
+    "$EXPECTED_VERSION_NAME" "$EXPECTED_VERSION_CODE" \
+    "$EXPECTED_MIN_SDK" "$EXPECTED_TARGET_SDK" \
+    "$EXPECTED_COMPILE_SDK" "$EXPECTED_NDK_VERSION" <<'PY'
+import re, sys
+from pathlib import Path
+txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+checks = [
+    ("versionName", rf'versionName\s*=\s*"{re.escape(sys.argv[2])}"', sys.argv[2]),
+    ("versionCode", rf'versionCode\s*=\s*{re.escape(sys.argv[3])}\b', sys.argv[3]),
+    ("minSdk",      rf'minSdk\s*=\s*{re.escape(sys.argv[4])}\b', sys.argv[4]),
+    ("targetSdk",   rf'targetSdk\s*=\s*{re.escape(sys.argv[5])}\b', sys.argv[5]),
+    ("compileSdk",  rf'compileSdk\s*=\s*{re.escape(sys.argv[6])}\b', sys.argv[6]),
+    ("ndkVersion",  rf'ndkVersion\s*=\s*"{re.escape(sys.argv[7])}"', sys.argv[7]),
+]
+errs = [f"{name} != {val}" for name, pat, val in checks if not re.search(pat, txt)]
+if errs:
+    sys.stderr.write("[ERR] build.gradle.kts drifted from authoritative build_apk.sh: " + ", ".join(errs) + "\n")
+    sys.exit(1)
+PY
+
+# [HOOK FOR glue-integrator / Wave 2 - AUDIT #20]
+# Do NOT enable this fatal Hor+ grep gate until MainActivity.kt:111 and :1930
+# are updated to "16:10 视口（待 Vert+）":
+#   if grep -rn "Hor+" "$REPO_ROOT/android/app/src/main/java/"; then
+#       echo "[ERR] stale Hor+ UI text found" >&2
+#       exit 1
+#   fi
 
 SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
 if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
@@ -67,21 +194,28 @@ PGO_RAW_DIR="$PGO_DIR/raw"
 PGO_RT_OBJ_DIR="$BUILD_ROOT/pgo_rt_obj"
 PREWARM_DIR="$BUILD_ROOT/prewarm"
 
-GAME_DIR="${DW8_GAME_DIR:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8}"
-if [[ ! -d "$GAME_DIR" ]]; then
-    GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"
+if [[ -n "${DW8_GAME_DIR:-}" ]]; then
+    GAME_DIR="$DW8_GAME_DIR"
+elif [[ -d "$HOME/workspace/DW8_Canonical" ]]; then
+    GAME_DIR="$HOME/workspace/DW8_Canonical"
+else
+    GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_Canonical"
 fi
 
-BUILD_TYPE="${DW8_BUILD_TYPE:-release}"
 ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
 ENABLE_BOLT="${DW8_ENABLE_BOLT:-1}"
 PGO_FRAMES="${DW8_PGO_FRAMES:-20}"
+EXTRA_VARIANT_CFLAGS=""
+EXTRA_VARIANT_LDFLAGS=""
 if [[ "$BUILD_TYPE" == "release" ]]; then
     OUT_APK="$BUILD_ROOT/dw8-recomp-y700.apk"
     CMAKE_BUILD_TYPE="Release"
 else
-    OUT_APK="$BUILD_ROOT/dw8-recomp-y700-debug.apk"
+    OUT_APK="$BUILD_ROOT/dw8-recomp-y700-debug-repro.apk"
     CMAKE_BUILD_TYPE="RelWithDebInfo"
+    ENABLE_BOLT=0
+    EXTRA_VARIANT_CFLAGS="-fsanitize=hwaddress -fno-omit-frame-pointer -O1 -gdwarf-4 -gline-tables-only"
+    EXTRA_VARIANT_LDFLAGS="-fsanitize=hwaddress"
 fi
 JOBS="${DW8_JOBS:-16}"
 ISA_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28 -DDW8_USE_FIXED_X28=1"
@@ -102,13 +236,22 @@ if [[ -z "$KOTLIN_COMPILER_JAR" || -z "$KOTLIN_STDLIB_JAR" ]]; then
 fi
 
 echo "=== dw8-recomp Android ARM64 Y700 APK Build (Stage-2 ThinLTO + PGO + BOLT) ==="
+echo "Variant:      $BUILD_TYPE"
 echo "JAVA_HOME:    $JAVA_HOME"
 echo "ANDROID_HOME: $SDK_HOME"
 echo "NDK_HOME:     $NDK_HOME"
 echo "Kotlin JAR:   $(basename "$KOTLIN_COMPILER_JAR")"
 echo "Game Dir:     $GAME_DIR"
+echo "Keystore:     $KEYSTORE (alias=$KEY_ALIAS)"
 echo "ThinLTO/BOLT: ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT"
 echo ""
+
+# D-01 Option B asset preflight check
+ASSET_CHECKER="$REPO_ROOT/tools/sim/check_dw8_assets.py"
+if [[ -f "$ASSET_CHECKER" ]]; then
+    mkdir -p "$BUILD_ROOT"
+    python3 "$ASSET_CHECKER" "$GAME_DIR" "$BUILD_ROOT/preflight_assets.json"
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Ensure prebuilt ARM64 middleware dependencies exist
@@ -281,9 +424,9 @@ cmake -G Ninja \
     -B "$CMAKE_DIR" \
     -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
     -DCMAKE_BUILD_TYPE="$CMAKE_BUILD_TYPE" \
-    -DCMAKE_C_FLAGS="$PGO_USE_FLAGS" \
-    -DCMAKE_CXX_FLAGS="$PGO_USE_FLAGS" \
-    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--emit-relocs $PGO_USE_FLAGS" \
+    -DCMAKE_C_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
+    -DCMAKE_CXX_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--emit-relocs $PGO_USE_FLAGS $EXTRA_VARIANT_LDFLAGS" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-29 \
     -DANDROID_STL=c++_shared \
@@ -384,13 +527,18 @@ rm -rf "$APK_WORK"
 mkdir -p "$APK_WORK/res_flat" "$APK_WORK/gen_java" "$APK_WORK/classes" "$APK_WORK/dex" \
          "$APK_WORK/stage/lib/arm64-v8a" "$APK_WORK/stage/assets/prewarm"
 
-python3 - "$REPO_ROOT/android/app/src/main/AndroidManifest.xml" "$APK_WORK/AndroidManifest.xml" <<'PY'
-import sys
+python3 - "$REPO_ROOT/android/app/src/main/AndroidManifest.xml" "$APK_WORK/AndroidManifest.xml" "$BUILD_TYPE" <<'PY'
+import re, sys
 from pathlib import Path
-src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+src, dst, variant = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 text = src.read_text(encoding="utf-8")
 if 'package="' not in text:
     text = text.replace('<manifest ', '<manifest package="com.dw8recomp" ', 1)
+if variant == "debug-repro":
+    if 'android:debuggable=' in text:
+        text = re.sub(r'android:debuggable="[^"]*"', 'android:debuggable="true"', text)
+    else:
+        text = text.replace('<application ', '<application android:debuggable="true" ', 1)
 dst.write_text(text, encoding="utf-8")
 PY
 
@@ -398,10 +546,10 @@ PY
 "$AAPT2" link \
     -I "$ANDROID_JAR" \
     --manifest "$APK_WORK/AndroidManifest.xml" \
-    --min-sdk-version 29 \
-    --target-sdk-version 36 \
-    --version-code 1 \
-    --version-name "1.0.0-y700" \
+    --min-sdk-version "$EXPECTED_MIN_SDK" \
+    --target-sdk-version "$EXPECTED_TARGET_SDK" \
+    --version-code "$EXPECTED_VERSION_CODE" \
+    --version-name "$EXPECTED_VERSION_NAME" \
     --java "$APK_WORK/gen_java" \
     --auto-add-overlay \
     -o "$APK_WORK/base.apk" \
@@ -457,6 +605,24 @@ cp -f "$CMAKE_DIR/libdw8recomp.so"       "$ABI_DIR/"
 cp -f "$BUILD_ROOT/sdl2/lib/libSDL2.so" "$ABI_DIR/"
 cp -f "$LIBCPP_SHARED"                   "$ABI_DIR/"
 
+if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
+    HWASAN_RT="$(find "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib" -name 'libclang_rt.hwasan-aarch64-android.so' 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$HWASAN_RT" || ! -f "$HWASAN_RT" ]]; then
+        echo "[ERR] debug-repro requires libclang_rt.hwasan-aarch64-android.so in NDK $NDK_HOME" >&2
+        exit 1
+    fi
+    cp -f "$HWASAN_RT" "$ABI_DIR/libclang_rt.hwasan-aarch64-android.so"
+    cat <<'WRAP' > "$ABI_DIR/wrap.sh"
+#!/system/bin/sh
+HERE="$(cd "$(dirname "$0")" && pwd)"
+export LD_HWASAN=1
+export HWASAN_OPTIONS="halt_on_error=0:log_path=/data/data/com.dw8recomp/files/diagnostics/hwasan.log"
+export LD_PRELOAD="${HERE}/libclang_rt.hwasan-aarch64-android.so"
+exec "$@"
+WRAP
+    chmod 0755 "$ABI_DIR/wrap.sh"
+fi
+
 cp -f "$PREWARM_SPV" "$ASSETS_PREWARM_DIR/shaders_v1.dw8spv"
 if [[ -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" ]]; then
     cp -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" "$ASSETS_PREWARM_DIR/"
@@ -504,6 +670,14 @@ with zipfile.ZipFile(base_apk, "r") as zin, \
     for so in sorted(abi_dir.glob("*.so")):
         zout.write(so, f"lib/arm64-v8a/{so.name}", compress_type=zipfile.ZIP_DEFLATED)
 
+    wrap_sh = abi_dir / "wrap.sh"
+    if wrap_sh.is_file():
+        zi = zipfile.ZipInfo("lib/arm64-v8a/wrap.sh")
+        zi.compress_type = zipfile.ZIP_STORED
+        zi.create_system = 3  # Unix
+        zi.external_attr = 0o100755 << 16
+        zout.writestr(zi, wrap_sh.read_bytes())
+
     for asset in sorted(prewarm_dir.iterdir()):
         if asset.is_file():
             # Store prewarm caches uncompressed for zero-copy mmap/read
@@ -511,23 +685,6 @@ with zipfile.ZipFile(base_apk, "r") as zin, \
 PY
 
 "$ZIPALIGN" -f -p 4 "$APK_WORK/unaligned.apk" "$APK_WORK/aligned.apk"
-
-KEYSTORE="${DW8_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
-KEY_ALIAS="${DW8_KEY_ALIAS:-androiddebugkey}"
-KEYSTORE_PASS="${DW8_KEYSTORE_PASS:-android}"
-KEY_PASS="${DW8_KEY_PASS:-$KEYSTORE_PASS}"
-mkdir -p "$(dirname "$KEYSTORE")"
-if [[ ! -f "$KEYSTORE" ]]; then
-    "$JAVA_HOME/bin/keytool" -genkeypair -v \
-        -keystore "$KEYSTORE" \
-        -storepass "$KEYSTORE_PASS" \
-        -alias "$KEY_ALIAS" \
-        -keypass "$KEY_PASS" \
-        -keyalg RSA \
-        -keysize 2048 \
-        -validity 10000 \
-        -dname "CN=DW8-Recomp Y700,O=DW8Recomp,C=US"
-fi
 
 "$APKSIGNER" sign \
     --ks "$KEYSTORE" \
@@ -541,7 +698,7 @@ fi
     "$APK_WORK/aligned.apk"
 
 # ---------------------------------------------------------------------------
-# 8. Verify APK contents, zero commercial game assets, and signatures
+# 8. Verify APK contents, zero commercial game assets, and certificate anchor
 # ---------------------------------------------------------------------------
 echo ""
 echo "[8/8] Verifying $OUT_APK..."
@@ -553,6 +710,12 @@ REQUIRED_ENTRIES=(
     "lib/arm64-v8a/libc++_shared.so"
     "assets/prewarm/shaders_v1.dw8spv"
 )
+if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
+    REQUIRED_ENTRIES+=(
+        "lib/arm64-v8a/libclang_rt.hwasan-aarch64-android.so"
+        "lib/arm64-v8a/wrap.sh"
+    )
+fi
 
 APK_LIST="$(unzip -l "$OUT_APK")"
 for entry in "${REQUIRED_ENTRIES[@]}"; do
@@ -566,5 +729,20 @@ if printf '%s\n' "$APK_LIST" | grep -qiE "turnip|libdxvk_d3d9|libhook_impl|adren
     exit 1
 fi
 
-"$APKSIGNER" verify --verbose "$OUT_APK"
+VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")"
+printf '%s\n' "$VERIFY_OUT"
+ACTUAL_CERT_SHA256="$(printf '%s\n' "$VERIFY_OUT" | python3 -c '
+import re, sys
+txt = sys.stdin.read()
+m = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)", txt)
+if not m:
+    sys.exit(1)
+print(m.group(1).replace(":", "").strip().lower())
+' || true)"
+if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+    echo "[ERR] Signer #1 SHA-256 mismatch! expected=$EXPECTED_CERT_SHA256 actual=${ACTUAL_CERT_SHA256:-<missing>}" >&2
+    rm -f "$OUT_APK"
+    exit 1
+fi
+echo "    [OK] Signer #1 SHA-256 matches anchor: $ACTUAL_CERT_SHA256"
 ls -lh "$OUT_APK"

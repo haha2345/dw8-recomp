@@ -92,7 +92,6 @@ cd "${WORK_DIR}"
     --prefix="${PREFIX}" \
     --enable-cross-compile \
     --arch=aarch64 \
-    --cpu=armv8.2-a \
     --target-os=android \
     --enable-neon \
     --enable-asm \
