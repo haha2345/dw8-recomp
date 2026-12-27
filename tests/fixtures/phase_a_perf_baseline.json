@@ -1,0 +1,191 @@
+{
+  "schema": "dw8-phase-a-perf-baseline/v1",
+  "baseline_tag": "y700-phase-a-base",
+  "git_commit": "7a2208c4882c047a3dcbb2a5a1aa83d0defab853",
+  "timestamp_utc": "2026-12-27T06:45:49Z",
+  "elapsed_s": 105.76,
+  "environment": {
+    "workers": 1,
+    "uncontended": true,
+    "vk_backend": "RTX4090_DZN",
+    "display": ":99",
+    "host_bin": "/home/xx/workspace/dw8-recomp/build/host_pc/dw8_host_y700",
+    "game_dir": "<DW8_Canonical>",
+    "preload_so": "/home/xx/workspace/y700-sim-kit/build/liby700_preload.so"
+  },
+  "cli": {
+    "max_frames": 2700,
+    "min_combat_draws": 1500,
+    "input_script": "70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8,500:RETURN:8,700:RETURN:8,800:RETURN:8,900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1680:SPACE:10,1940:RETURN:10,2080:RETURN:10,2400:SPACE:10,2425:W:100,2440:J:10,2455:K:10,2470:L:12,2490:I:15,2510:O:15,2530:R:15",
+    "prewarm_dir": "",
+    "cmd_args": [
+      "--writable-dir",
+      "/home/xx/workspace/dw8-recomp/build/host_pc/s3_perf_baseline/writable",
+      "--max-frames",
+      "2700",
+      "--input-script",
+      "70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8,500:RETURN:8,700:RETURN:8,800:RETURN:8,900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1680:SPACE:10,1940:RETURN:10,2080:RETURN:10,2400:SPACE:10,2425:W:100,2440:J:10,2455:K:10,2470:L:12,2490:I:15,2510:O:15,2530:R:15",
+      "--dump-frame",
+      "2390",
+      "/home/xx/workspace/dw8-recomp/build/host_pc/s3_perf_baseline/shots/s3_f2390.ppm",
+      "--dump-frame",
+      "2520",
+      "/home/xx/workspace/dw8-recomp/build/host_pc/s3_perf_baseline/shots/s3_steady.ppm",
+      "<DW8_Canonical>"
+    ]
+  },
+  "steady_combat_window": {
+    "window_mode": "loaded_3d_battle_fdraws_ge_300",
+    "start_frame": 2340,
+    "end_frame": 2700,
+    "delta_frames": 360,
+    "sample_count": 7,
+    "dw8_main_ms_per_frame": 0.0,
+    "dw8_render_ms_per_frame": 43.194,
+    "dw8_vkenc_ms_per_frame": 16.583,
+    "mean_fdraws": 1110.4,
+    "mean_total_draws_per_frame": 970.4,
+    "wall_ms_per_frame": 65.339
+  },
+  "metrics": {
+    "prod_cpu_ms": 21.597,
+    "enc_cpu_ms": 38.181,
+    "prod_plus_enc_cpu_ms": 59.778,
+    "active_draws": 2201,
+    "peak_draws": 2201,
+    "active_ib": 835,
+    "rt_w": 3040,
+    "rt_h": 1904,
+    "mpix_3d": 5.78816,
+    "pred_y700_gpu_ms": 12.87,
+    "pred_y700_watts": 8.49,
+    "pred_y700_gpu_ms_mean_draws": 12.13,
+    "pred_y700_watts_mean_draws": 7.64
+  },
+  "model": {
+    "path": "tools/sim/models/y700_calibrated_perf_model_v2.json",
+    "model_version": 2,
+    "sha256": "3c018568460c560ac0289495d2511ed57f02838684cdebc5b47ffa728e788119",
+    "gpu_mape_pct": 5.3,
+    "watts_mape_pct": 6.18,
+    "power_budget_note": "3040x1904 sanity 12.09ms / 7.60W > 7.0W budget; Phase B/E Eco 60Hz/DRS/Tile/FDM mitigation required"
+  },
+  "contracts": {
+    "vuid_errors": 0,
+    "sim_violations": 0,
+    "rc": 0
+  },
+  "host_metrics_tail": {
+    "frames": 2700,
+    "rss_mb": 1262.2,
+    "avg_ms": 39.123,
+    "p99_ms": 75.388,
+    "cal_gpu_ms": 12.87,
+    "cal_watts": 8.49
+  },
+  "regression_limits": {
+    "prod_plus_enc_cpu_max_pct": 3.0,
+    "pred_y700_gpu_ms_max_pct": 2.0,
+    "pred_y700_watts_max_pct": 2.0
+  },
+  "combat_samples": [
+    {
+      "frame": 2340,
+      "fdraws": 1054,
+      "total_draws": 118272,
+      "tex": 4485,
+      "vb": 970,
+      "ib": 835,
+      "wall_s": 80.785,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 11490.0,
+        "DW8_VkEnc": 3990.0
+      }
+    },
+    {
+      "frame": 2400,
+      "fdraws": 1613,
+      "total_draws": 213617,
+      "tex": 4485,
+      "vb": 970,
+      "ib": 835,
+      "wall_s": 85.47,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 15390.0,
+        "DW8_VkEnc": 5530.0
+      }
+    },
+    {
+      "frame": 2460,
+      "fdraws": 1084,
+      "total_draws": 252857,
+      "tex": 4485,
+      "vb": 979,
+      "ib": 835,
+      "wall_s": 88.97,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 17350.0,
+        "DW8_VkEnc": 6270.0
+      }
+    },
+    {
+      "frame": 2520,
+      "fdraws": 879,
+      "total_draws": 306452,
+      "tex": 4485,
+      "vb": 979,
+      "ib": 835,
+      "wall_s": 92.997,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 19760.0,
+        "DW8_VkEnc": 7220.0
+      }
+    },
+    {
+      "frame": 2580,
+      "fdraws": 1295,
+      "total_draws": 336517,
+      "tex": 4485,
+      "vb": 979,
+      "ib": 835,
+      "wall_s": 96.556,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 21740.0,
+        "DW8_VkEnc": 7790.0
+      }
+    },
+    {
+      "frame": 2640,
+      "fdraws": 1258,
+      "total_draws": 414791,
+      "tex": 4485,
+      "vb": 979,
+      "ib": 835,
+      "wall_s": 100.543,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 24740.0,
+        "DW8_VkEnc": 9050.0
+      }
+    },
+    {
+      "frame": 2700,
+      "fdraws": 590,
+      "total_draws": 467610,
+      "tex": 4485,
+      "vb": 994,
+      "ib": 835,
+      "wall_s": 104.307,
+      "cpu_ms": {
+        "DW8_Main": 110.0,
+        "DW8_Render": 27040.0,
+        "DW8_VkEnc": 9960.0
+      }
+    }
+  ]
+}

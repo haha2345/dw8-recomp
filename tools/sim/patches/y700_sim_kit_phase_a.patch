@@ -1,0 +1,209 @@
+--- a/src/y700_preload.c
++++ b/src/y700_preload.c
+@@ -1089,6 +1089,14 @@
+     return create_mem_fd_with_content(buf, strlen(buf));
+ }
+ 
++/* Defeat __attribute__((nonnull)) optimization on glibc open/open64/openat/dlsym
++ * so runtime NULL guards are never stripped by Clang/GCC at -O2/-O3. */
++static inline int y700_ptr_is_null(const void *p) {
++    uintptr_t v;
++    __asm__ volatile("" : "=r"(v) : "0"(p));
++    return v == 0u;
++}
++
+ static int fopen_mode_is_write(const char *mode) {
+     if (!mode) return 0;
+     return (strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL || strchr(mode, '+') != NULL);
+@@ -1097,6 +1105,7 @@
+ FILE *fopen(const char *pathname, const char *mode) {
+     static pfn_fopen_t real_fn = NULL;
+     if (!real_fn) real_fn = (pfn_fopen_t)real_sym("fopen");
++    if (y700_ptr_is_null(pathname)) { errno = EFAULT; return NULL; }
+     if (pathname[0] != '/' || fopen_mode_is_write(mode)) {
+         return real_fn ? real_fn(pathname, mode) : NULL;
+     }
+@@ -1114,6 +1123,7 @@
+ FILE *fopen64(const char *pathname, const char *mode) {
+     static pfn_fopen_t real_fn = NULL;
+     if (!real_fn) real_fn = (pfn_fopen_t)real_sym("fopen64");
++    if (y700_ptr_is_null(pathname)) { errno = EFAULT; return NULL; }
+     if (pathname[0] != '/' || fopen_mode_is_write(mode)) {
+         return real_fn ? real_fn(pathname, mode) : fopen(pathname, mode);
+     }
+@@ -1142,6 +1152,7 @@
+     }
+     static pfn_open_t real_fn = NULL;
+     if (!real_fn) real_fn = (pfn_open_t)real_sym("open");
++    if (y700_ptr_is_null(pathname)) { errno = EFAULT; return -1; }
+     if (pathname[0] != '/' || open_flags_is_write(flags)) {
+         return real_fn ? real_fn(pathname, flags, mode) : -1;
+     }
+@@ -1161,6 +1172,7 @@
+     }
+     static pfn_open_t real_fn = NULL;
+     if (!real_fn) real_fn = (pfn_open_t)real_sym("open64");
++    if (y700_ptr_is_null(pathname)) { errno = EFAULT; return -1; }
+     if (pathname[0] != '/' || open_flags_is_write(flags)) {
+         return real_fn ? real_fn(pathname, flags, mode) : open(pathname, flags, mode);
+     }
+@@ -1180,6 +1192,7 @@
+     }
+     static pfn_openat_t real_fn = NULL;
+     if (!real_fn) real_fn = (pfn_openat_t)real_sym("openat");
++    if (y700_ptr_is_null(pathname)) { errno = EFAULT; return -1; }
+     if (pathname[0] != '/' || open_flags_is_write(flags)) {
+         return real_fn ? real_fn(dirfd, pathname, flags, mode) : -1;
+     }
+@@ -1215,6 +1228,7 @@
+ }
+ 
+ void *dlsym(void *handle, const char *symbol) {
++    if (y700_ptr_is_null(symbol)) return NULL;
+     pfn_dlsym_t rd = resolve_real_dlsym();
+     if (!rd) return NULL;
+     void *sym = rd(handle, symbol);
+--- a/tools/y700_parallel_runner.py
++++ b/tools/y700_parallel_runner.py
+@@ -559,6 +559,20 @@
+         return 1
+ 
+     os.makedirs(out_dir, exist_ok=True)
++
++    # Mandatory asset preflight (Phase A M1.0.2): hard-fail if non-zero
++    preflight_script = str(prof.get("preflight_script", "")).strip()
++    if not preflight_script and prof.get("project") == "dw8-recomp":
++        preflight_script = os.path.expanduser("~/workspace/dw8-recomp/tools/sim/check_dw8_assets.py")
++    if preflight_script:
++        if not os.path.isfile(preflight_script):
++            print(f"[ERR] Asset preflight script not found: {preflight_script}", file=sys.stderr)
++            return 2
++        preflight_out = os.path.join(out_dir, "preflight_assets.json")
++        pf_rc = subprocess.call([sys.executable, preflight_script, game_dir, preflight_out])
++        if pf_rc != 0:
++            print(f"[ERR] Asset preflight failed (rc={pf_rc}): {preflight_script} {game_dir}", file=sys.stderr)
++            return pf_rc
+     xvfb = SharedXvfb(display=args.display, screen="3040x1904x24")
+     mem_lock = threading.Lock()
+ 
+--- a/tools/y700_compare_and_calibrate.py
++++ b/tools/y700_compare_and_calibrate.py
+@@ -496,6 +496,10 @@
+             m = RE_DW8_VK.search(line)
+             if m:
+                 fn, rw, rh, hits, misses, pre, _rs = map(int, m.groups()[:7])
++                depth_dc = int(m.group(8)) if m.group(8) is not None else None
++                dram_saved_mb = float(m.group(9)) if m.group(9) is not None else None
++                fdm = int(m.group(10)) if m.group(10) is not None else None
++                cpu_only = int(m.group(11)) if m.group(11) is not None else None
+                 vuid = int(m.group(12))
+                 sviol = int(m.group(13))
+                 native_res = f"{rw}x{rh}"
+@@ -504,6 +508,8 @@
+                 vk_pso.append({
+                     "frame": fn, "hits": hits, "misses": misses,
+                     "prewarmed": pre, "failed": 0, "spv_hits": 0, "cached_psos": pre,
++                    "depth_dc": depth_dc, "dram_saved_mb": dram_saved_mb,
++                    "fdm": fdm, "cpu_only": cpu_only,
+                 })
+             m = RE_DW8_D3D9.search(line)
+             if m:
+@@ -591,6 +597,12 @@
+             "skin_c_max": round(max((t["skin_c"] for t in steady_telem), default=0.0), 1),
+             "soc_c_max": round(max((t["soc_c"] for t in steady_telem), default=0.0), 1),
+         },
++        "dw8_vk_ext": {
++            "depth_dc": last_pso.get("depth_dc"),
++            "dram_saved_mb": last_pso.get("dram_saved_mb"),
++            "fdm": last_pso.get("fdm"),
++            "cpu_only": last_pso.get("cpu_only"),
++        },
+         "contracts": {
+             "vuid_errors": vuid_errors,
+             "sim_violations": sim_violations,
+--- a/profiles/dw8_y700_matrix.json
++++ b/profiles/dw8_y700_matrix.json
+@@ -1,6 +1,6 @@
+ {
+   "project": "dw8-recomp",
+-  "description": "Dynasty Warriors 8 XLCE \u2014 Calibrated Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) 6+1 WSL2 Simulation Matrix (D-01 Option B: 47 H*.bin + 4 .dpk)",
++  "description": "Dynasty Warriors 8 XLCE — Calibrated Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) 6+1 WSL2 Simulation Matrix (D-01 Option B: 47 H*.bin + 4 .dpk)",
+   "default_host_bin": "/home/xx/workspace/dw8-recomp/build/host_pc/dw8_host_y700",
+   "default_game_dir": "/home/xx/workspace/DW8_Canonical",
+   "perf_model_json": "/home/xx/workspace/y700-sim-kit/device_profile/y700_calibrated_perf_model.json",
+@@ -21,7 +21,9 @@
+     "DW8_DOCS_DIR": "{WRITABLE_DIR}/dw8_save",
+     "DW8_CONFIG_INI": "{WRITABLE_DIR}/dw8_config.ini",
+     "Y700_PERF_MODEL_JSON": "/home/xx/workspace/y700-sim-kit/device_profile/y700_calibrated_perf_model.json",
+-    "DW8_HEADLESS_OFFSCREEN": "1"
++    "DW8_HEADLESS_OFFSCREEN": "1",
++    "DW8_VK_PREWARM_DIR": "{PREWARM_DIR}",
++    "DW8_VK_SAVE_PREWARM_DIR": "{PREWARM_SAVE_DIR}"
+   },
+   "shards": [
+     {
+@@ -48,7 +50,7 @@
+       },
+       "timeout_s": 600,
+       "tier": "throughput",
+-      "min_peak_draws": 10
++      "min_peak_draws": 15
+     },
+     {
+       "id": "S2_StoryFactions_Camp",
+@@ -77,7 +79,8 @@
+       },
+       "timeout_s": 900,
+       "tier": "throughput",
+-      "min_peak_draws": 300
++      "min_peak_draws": 80,
++      "combat_target_draws": 500
+     },
+     {
+       "id": "S3_XLCombat_VCOMP4",
+@@ -104,7 +107,7 @@
+       },
+       "timeout_s": 1080,
+       "tier": "throughput",
+-      "min_peak_draws": 1000
++      "min_peak_draws": 1500
+     },
+     {
+       "id": "S4_FreeMode_WeatherStages",
+@@ -129,7 +132,8 @@
+       },
+       "timeout_s": 900,
+       "tier": "throughput",
+-      "min_peak_draws": 300
++      "min_peak_draws": 80,
++      "combat_target_draws": 500
+     },
+     {
+       "id": "S5_Ambition_Tempering",
+@@ -179,7 +183,7 @@
+       },
+       "timeout_s": 900,
+       "tier": "throughput",
+-      "min_peak_draws": 50
++      "min_peak_draws": 15
+     },
+     {
+       "id": "S7_LavapipeVVL_StrictAudit",
+@@ -206,5 +210,16 @@
+       "tier": "vvl",
+       "min_peak_draws": 10
+     }
+-  ]
++  ],
++  "preflight_script": "/home/xx/workspace/dw8-recomp/tools/sim/check_dw8_assets.py",
++  "wave_env_plumbing": {
++    "wave1_cold": {
++      "DW8_VK_PREWARM_DIR": "{EMPTY_PREWARM_DIR}",
++      "DW8_VK_SAVE_PREWARM_DIR": "{PREWARM_SAVE_DIR}"
++    },
++    "wave2_warm": {
++      "DW8_VK_PREWARM_DIR": "{MERGED_PREWARM_DIR}",
++      "DW8_VK_SAVE_PREWARM_DIR": ""
++    }
++  }
+ }

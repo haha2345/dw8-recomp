@@ -1,0 +1,352 @@
+# CMD: <REPO_ROOT>/build/host_pc/dw8_host_y700 --writable-dir <MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable --max-frames 2350 --input-script 70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8,500:DOWN:8,560:RETURN:8,720:RETURN:8,860:DOWN:8,940:RETURN:8,1100:RETURN:8,1320:RETURN:8,1520:SPACE:10,1780:RETURN:10,1920:RETURN:10,2180:SPACE:10 --dump-frame 700 <MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/shots/S4_FreeMode_WeatherStages_freemode_menu_3040x1904.ppm --dump-frame 2300 <MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/shots/S4_FreeMode_WeatherStages_freemode_stage_3040x1904.ppm <GAME_DIR>
+[host] Isolated writable dir: <MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable (DW8_DOCS_DIR=<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save DW8_CONFIG_INI=<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_config.ini)
+[dw8_sched] Simulated Oryon 2+6 topology: online=8 Prime=2(4608MHz,0xC0) Perf=6(3628MHz,0x3F)
+[dw8_sched] Oryon route -> PRIME (p0_max=3628MHz p6_max=4608MHz Main=CPU7 Render=CPU6 VkEnc=CPU5 workers=0x1E bg=CPU0)
+[input-script] Scheduled 15 input events (total=15)
+[host] Loaded Launch.exe: ImageBase=0x00400000 Entry=0x005B257C Sections=5 (skipped=1) DLLs=12 Imports=201/201 resolved (unresolved=0)
+[host] Starting main thread: ESP=0x0FFFF000 FS_BASE=0x00010000 Entry=0x005B257C (lifted=25901)
+[advapi32] DW8_CONFIG_INI not readable: "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_config.ini"
+[steam_api] SteamAPI_Init() -> 1 (offline stub)
+[user32] RegisterClassExW("SM7EX_WIN_TC", wndproc=0x009C8B40) -> atom 0xC001
+[user32] CreateWindowExW(class="SM7EX_WIN_TC", title="庐䖁侎ꂚ뎖풙嚂眠瑩⁨튖銛䊙", 3040x1904) -> HWND 0x00200010
+[sdl2] Created SDL_Window 0x568d3cb50020 (3040x1904, title="Dynasty Warriors 8 (dw8-recomp)") for HWND 0x00200010
+[d3d9] Direct3DCreate9(sdk=0x20) -> vk_adreno ACTIVE (3040x1904)
+[dw8_sched] Oryon 2+6 PRIME split: DW8_Main tid=0 -> CPU 7, DW8_Render tid=513 -> CPU 6 (workers=0x1E)
+[d3d9] IDirect3D9::CreateDevice(hwnd=0x00200010, 1920x1200) -> IDirect3DDevice9 0x0E180470
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400010
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400011
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400012
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400013
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400014
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400015
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x400016
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x400017
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x400018
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400019
+[dw8_sched] DW8_VkEnc tid=566 -> CPU 5 (ok=1, workers=CPU1..4 0x1E)
+[dinput8] DirectInput8Create() -> IDirectInput8A 0x0E180550
+[d3d9] Direct3DCreate9(sdk=0x20) -> vk_adreno ACTIVE (3040x1904)
+[dw8_sched] Oryon 2+6 PRIME split: DW8_Main tid=0 -> CPU 7, DW8_Render tid=513 -> CPU 6 (workers=0x1E)
+[vcomp] Oryon 2+6 Topology: online=8 Prime=2(4608MHz) Perf=6(3628MHz) Silver=0 VCOMP_mask=0x1E
+[d3d9] IDirect3D9::CreateDevice(hwnd=0x00200010, 1920x1080) -> IDirect3DDevice9 0x0E180580
+[faudio] Created real FAudio engine 0x7f958c000d30 for guest IXAudio2 0x0E180780 (FAudio v261200)
+[ole32] CoCreateInstance(clsid=5a508685-a254-4fba-9b82-9a24b00306af, iid=8bcf1f58-9fe7-4583-8ac6-e2adc465c8bb) -> 0x0E180780
+[faudio] IXAudio2::Initialize(flags=0x0 -> 0x0) -> 0x00000000
+[faudio] CreateMasteringVoice -> guest 0x0E180810 (0x7f958c001170, 2ch @ 48000Hz, out=2ch, q=480, mastering=ON)
+[xaudio2] Created XAPO (AudioVolumeMeter, tag=2) 0x0E180890
+[ole32] CoCreateInstance(clsid=6a93130e-1d53-41d1-a9cf-e758800bb179, iid=00000000-0000-0000-c000-000000000046) -> 0x0E180890
+[xaudio2] Created XAPO (AudioVolumeMeter, tag=2) 0x0E180890
+[ole32] CoCreateInstance(clsid=6a93130e-1d53-41d1-a9cf-e758800bb179, iid=00000000-0000-0000-c000-000000000046) -> 0x0E180890
+[kernel32] PulseEvent #1 h=0x1001F manual=1 waiters=0
+[kernel32] PulseEvent #2 h=0x1001F manual=1 waiters=0
+[kernel32] PulseEvent #3 h=0x1001F manual=1 waiters=0
+[kernel32] PulseEvent #4 h=0x1001F manual=1 waiters=0
+[kernel32] PulseEvent #5 h=0x1001F manual=1 waiters=0
+[dinput8] IDirectInput8A::CreateDevice(keyboard, pad=0) -> 0x0E1809E0
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap1.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap1.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap1.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap1.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap2.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap2.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap2.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap2.dat") FAILED (No such file or directory)
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x40001A
+[vfs] io_uring DENIED (EACCES); mounting DPK/BIN via lock-free pread64 + mmap
+[vfs] Mounted 4 DPK pack(s), 12137 virtual DLC entries (pread64+mmap) from "<GAME_DIR>"
+[file] CreateFile("C:\DW8\LINKDATA.IDX" -> "<GAME_DIR>/LINKDATA.IDX") -> 0x10020
+[file] CreateFile("C:\DW8\LINKDATA0.BIN" -> "<GAME_DIR>/LINKDATA0.BIN") -> 0x10032
+[d3d9] CreateVertexShader #1 (func=0x14C41ADC)
+[ctab] Parsed #1 (VS ver=0xFFFE0300 target="vs_3_0" constants=2 nodes=2)
+[d3d9] CreatePixelShader #1 (func=0x14C41C90)
+[ctab] Parsed #2 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[d3d9] CreatePixelShader #2 (func=0x14C41D94)
+[ctab] Parsed #3 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[d3d9] CreatePixelShader #3 (func=0x14C41F18)
+[ctab] Parsed #4 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[d3d9] CreatePixelShader #4 (func=0x14C42014)
+[ctab] Parsed #5 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[d3d9] CreatePixelShader #5 (func=0x14C42148)
+[ctab] Parsed #6 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[ctab] Parsed #7 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[DW8Sched] fps=60.0 p99_ms=10.56 frames=1 target_ns=13333333 actual_ns=10560642 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1 (fdraws=0 total_draws=0 tex=262 vb=3 ib=6 vs=1 ps=6)
+[d3d9] IDirect3DDevice9::Present() frame #2 (fdraws=2 total_draws=2 tex=262 vb=3 ib=6 vs=1 ps=6)
+[d3d9] IDirect3DDevice9::Present() frame #3 (fdraws=2 total_draws=4 tex=262 vb=3 ib=6 vs=1 ps=6)
+[steam_api] Dispatching UserStatsReceived_t (AppID=278080, OK)
+[d3d9] IDirect3DDevice9::Present() frame #4 (fdraws=2 total_draws=6 tex=262 vb=3 ib=6 vs=1 ps=6)
+[d3d9] IDirect3DDevice9::Present() frame #5 (fdraws=0 total_draws=6 tex=262 vb=3 ib=6 vs=1 ps=6)
+[d3d9] IDirect3DDevice9::Present() frame #6 (fdraws=0 total_draws=6 tex=262 vb=3 ib=6 vs=1 ps=6)
+[d3d9] IDirect3DDevice9::Present() frame #7 (fdraws=0 total_draws=6 tex=262 vb=3 ib=6 vs=1 ps=6)
+[file] CreateFile("C:\DW8\LINKDATA2.BIN" -> "<GAME_DIR>/LINKDATA2.BIN") -> 0x1004B
+[file] CreateFile("C:\DW8\LINKDATA3.BIN" -> "<GAME_DIR>/LINKDATA3.BIN") -> 0x1004C
+[file] CreateFile("C:\DW8\LINKDATA1.BIN" -> "<GAME_DIR>/LINKDATA1.BIN") -> 0x1004D
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\Savedata\save.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/Savedata/save.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap1.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap1.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap1.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap1.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap2.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap2.dat") FAILED (No such file or directory)
+[file] CreateFile("<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save\TecmoKoei\Shin Sangokumusou 7 TC\inputmap2.dat" -> "<MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/writable/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/inputmap2.dat") FAILED (No such file or directory)
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x40001B
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x40001C
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x40001D
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x40001E
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x40001F
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Sound Setting") -> 0x400020
+[advapi32] RegOpenKeyExA("Software\TecmoKoei\Shin Sangokumusou 7 TC\Graphic Setting") -> 0x400021
+[DW8Sched] fps=1.3 p99_ms=6172.08 frames=8 target_ns=13333333 actual_ns=6172080931 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #8 (fdraws=0 total_draws=6 tex=272 vb=3 ib=6 vs=1 ps=6)
+[steam_api] BIsDlcInstalled(349930 -> 316440) -> 1 (payload=1, manifest=1)
+[d3d9] IDirect3DDevice9::Present() frame #9 (fdraws=2 total_draws=8 tex=272 vb=3 ib=6 vs=1 ps=6)
+[file] CreateFile("C:\DW8\RES\316440S.bin" -> "<GAME_DIR>/RES/316440S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349931 -> 316441) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316441S.bin" -> "<GAME_DIR>/RES/316441S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349932 -> 316442) -> 1 (payload=1, manifest=1)
+[d3d9] IDirect3DDevice9::Present() frame #10 (fdraws=2 total_draws=10 tex=272 vb=3 ib=6 vs=1 ps=6)
+[file] CreateFile("C:\DW8\RES\316442S.bin" -> "<GAME_DIR>/RES/316442S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349933 -> 316443) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316443S.bin" -> "<GAME_DIR>/RES/316443S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349934 -> 316444) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316444S.bin" -> "<GAME_DIR>/RES/316444S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349935 -> 316445) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316445S.bin" -> "<GAME_DIR>/RES/316445S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349936 -> 316860) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316860S.bin" -> "<GAME_DIR>/RES/316860S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349937 -> 316861) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316861S.bin" -> "<GAME_DIR>/RES/316861S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349938 -> 316862) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316862S.bin" -> "<GAME_DIR>/RES/316862S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349939 -> 316863) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316863S.bin" -> "<GAME_DIR>/RES/316863S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349940 -> 316820) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316820S.bin" -> "<GAME_DIR>/RES/316820S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(349941 -> 316821) -> 1 (payload=1, manifest=1)
+[steam_api] BIsDlcInstalled(316440 -> 316440) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316440S.bin" -> "<GAME_DIR>/RES/316440S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316441 -> 316441) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316441S.bin" -> "<GAME_DIR>/RES/316441S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316442 -> 316442) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316442S.bin" -> "<GAME_DIR>/RES/316442S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316443 -> 316443) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316443S.bin" -> "<GAME_DIR>/RES/316443S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316444 -> 316444) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316444S.bin" -> "<GAME_DIR>/RES/316444S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316445 -> 316445) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316445S.bin" -> "<GAME_DIR>/RES/316445S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316446 -> 316446) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316446S.bin" -> "<GAME_DIR>/RES/316446S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316447 -> 316447) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316447S.bin" -> "<GAME_DIR>/RES/316447S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316448 -> 316448) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316448S.bin" -> "<GAME_DIR>/RES/316448S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316820 -> 316820) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316820S.bin" -> "<GAME_DIR>/RES/316820S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316821 -> 316821) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316821T.bin" -> "<GAME_DIR>/RES/316821T.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316860 -> 316860) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316860S.bin" -> "<GAME_DIR>/RES/316860S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316861 -> 316861) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316861S.bin" -> "<GAME_DIR>/RES/316861S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316862 -> 316862) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316862S.bin" -> "<GAME_DIR>/RES/316862S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316863 -> 316863) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316863S.bin" -> "<GAME_DIR>/RES/316863S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316864 -> 316864) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316864S.bin" -> "<GAME_DIR>/RES/316864S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316865 -> 316865) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316865S.bin" -> "<GAME_DIR>/RES/316865S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316866 -> 316866) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316866S.bin" -> "<GAME_DIR>/RES/316866S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316867 -> 316867) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316867S.bin" -> "<GAME_DIR>/RES/316867S.bin") -> 0x1004F
+[steam_api] BIsDlcInstalled(316868 -> 316868) -> 1 (payload=1, manifest=1)
+[file] CreateFile("C:\DW8\RES\316868S.bin" -> "<GAME_DIR>/RES/316868S.bin") -> 0x1004F
+[file] CreateFile("./RES/H00000.bin" -> "<GAME_DIR>/RES/M00000.bin") -> 0x10051
+[dshow] Created IGraphBuilder 0x0E182F00 (slot=0)
+[ole32] CoCreateInstance(clsid=e436ebb3-524f-11ce-9f53-0020af0ba770, iid=56a868a9-0ad4-11ce-b03a-0020af0ba770) -> 0x0E182F00
+[dshow] Created WMAsfReader 0x0E182F50 (slot=0)
+[ole32] CoCreateInstance(clsid=187463a0-5bb7-11d3-acbe-0080c75e246e, iid=56a86895-0ad4-11ce-b03a-0020af0ba770) -> 0x0E182F50
+[file] CreateFile("./RES/H00001.bin" -> "<GAME_DIR>/RES/M00001.bin") -> 0x10051
+[dshow] Created IGraphBuilder 0x0E182F00 (slot=0)
+[ole32] CoCreateInstance(clsid=e436ebb3-524f-11ce-9f53-0020af0ba770, iid=56a868a9-0ad4-11ce-b03a-0020af0ba770) -> 0x0E182F00
+[dshow] Created WMAsfReader 0x0E1830A0 (slot=0)
+[ole32] CoCreateInstance(clsid=187463a0-5bb7-11d3-acbe-0080c75e246e, iid=56a86895-0ad4-11ce-b03a-0020af0ba770) -> 0x0E1830A0
+[d3d9] IDirect3DDevice9::Present() frame #60 (fdraws=0 total_draws=83 tex=272 vb=3 ib=6 vs=1 ps=6)
+[file] CreateFile("./RES/H00036.bin" -> "<GAME_DIR>/RES/M00036.bin") -> 0x10051
+[dshow] Created IGraphBuilder 0x0E182F00 (slot=0)
+[ole32] CoCreateInstance(clsid=e436ebb3-524f-11ce-9f53-0020af0ba770, iid=56a868a9-0ad4-11ce-b03a-0020af0ba770) -> 0x0E182F00
+[dshow] Created WMAsfReader 0x0E182F80 (slot=0)
+[ole32] CoCreateInstance(clsid=187463a0-5bb7-11d3-acbe-0080c75e246e, iid=56a86895-0ad4-11ce-b03a-0020af0ba770) -> 0x0E182F80
+[DW8Sched] fps=8.8 p99_ms=6172.08 frames=68 target_ns=13333333 actual_ns=15452813 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=70 PRESS SPACE
+[input-script] frame=78 RELEASE SPACE
+[DW8Sched] fps=46.4 p99_ms=130.25 frames=112 target_ns=13333333 actual_ns=28583327 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #120 (fdraws=34 total_draws=1132 tex=427 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=41.7 p99_ms=34.31 frames=155 target_ns=13333333 actual_ns=30680153 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=160 PRESS SPACE
+[input-script] frame=168 RELEASE SPACE
+[d3d9] IDirect3DDevice9::Present() frame #180 (fdraws=0 total_draws=3086 tex=427 vb=3 ib=6 vs=1 ps=6)
+[file] CreateFile("C:\DW8\RES\B00000.bin" -> "<GAME_DIR>/RES/B00000.bin") -> 0x10051
+[file] CreateFile("C:\DW8\RES\B00048.bin" -> "<GAME_DIR>/RES/B00048.bin") -> 0x10051
+[DW8Sched] fps=32.9 p99_ms=271.56 frames=186 target_ns=13333333 actual_ns=212018147 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=29.2 p99_ms=271.56 frames=220 target_ns=13333333 actual_ns=29419611 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #240 (fdraws=1 total_draws=3140 tex=705 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=32.1 p99_ms=98.44 frames=252 target_ns=13333333 actual_ns=26429468 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=260 PRESS SPACE
+[input-script] frame=268 RELEASE SPACE
+[DW8Sched] fps=28.7 p99_ms=87.50 frames=277 target_ns=13333333 actual_ns=87502126 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=22.5 p99_ms=100.22 frames=292 target_ns=13333333 actual_ns=74247329 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #300 (fdraws=54 total_draws=5802 tex=706 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=20.4 p99_ms=150.06 frames=315 target_ns=13333333 actual_ns=36127744 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=17.0 p99_ms=214.95 frames=332 target_ns=13333333 actual_ns=214949556 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=340 PRESS SPACE
+[DW8Sched] fps=15.0 p99_ms=214.95 frames=342 target_ns=13333333 actual_ns=74975972 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=348 RELEASE SPACE
+[DW8Sched] fps=14.1 p99_ms=214.95 frames=353 target_ns=13333333 actual_ns=82866138 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=12.5 p99_ms=329.64 frames=360 target_ns=13333333 actual_ns=125971351 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #360 (fdraws=54 total_draws=9042 tex=706 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=11.3 p99_ms=329.64 frames=370 target_ns=13333333 actual_ns=118587563 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=9.9 p99_ms=329.64 frames=379 target_ns=13333333 actual_ns=180022519 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=8.7 p99_ms=329.64 frames=386 target_ns=13333333 actual_ns=159799039 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=8.8 p99_ms=329.64 frames=398 target_ns=13333333 actual_ns=80921913 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=8.8 p99_ms=329.64 frames=408 target_ns=13333333 actual_ns=130200495 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=8.8 p99_ms=329.64 frames=418 target_ns=13333333 actual_ns=47123184 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #420 (fdraws=54 total_draws=12282 tex=706 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=9.7 p99_ms=213.87 frames=431 target_ns=13333333 actual_ns=91883308 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=9.4 p99_ms=213.87 frames=439 target_ns=13333333 actual_ns=115655073 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=9.9 p99_ms=183.52 frames=449 target_ns=13333333 actual_ns=112438643 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=13.5 p99_ms=168.00 frames=475 target_ns=13333333 actual_ns=31822777 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #480 (fdraws=54 total_draws=15522 tex=706 vb=3 ib=6 vs=1 ps=6)
+[input-script] frame=500 PRESS DOWN
+[DW8Sched] fps=24.7 p99_ms=145.90 frames=507 target_ns=13333333 actual_ns=24085183 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=508 RELEASE DOWN
+[d3d9] IDirect3DDevice9::Present() frame #540 (fdraws=54 total_draws=18776 tex=706 vb=3 ib=6 vs=1 ps=6)
+[DW8Sched] fps=35.4 p99_ms=48.71 frames=545 target_ns=13333333 actual_ns=24137587 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=560 PRESS RETURN
+[DW8Sched] fps=20.7 p99_ms=1395.96 frames=566 target_ns=13333333 actual_ns=1395958786 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=568 RELEASE RETURN
+[DW8Sched] fps=6.1 p99_ms=7536.01 frames=568 target_ns=13333333 actual_ns=7536008574 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=5.5 p99_ms=7536.01 frames=584 target_ns=13333333 actual_ns=921893551 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=4.7 p99_ms=7536.01 frames=587 target_ns=13333333 actual_ns=989417859 adpf_rc=0 main_prime=0 pe=1
+[d3d9] CreateVertexShader #2 (func=0x1371A510)
+[ctab] Parsed #8 (VS ver=0xFFFE0300 target="vs_3_0" constants=1 nodes=1)
+[d3d9] CreateVertexShader #3 (func=0x1371A640)
+[d3d9] CreateVertexShader #4 (func=0x1371B770)
+[d3d9] CreateVertexShader #5 (func=0x1371BF30)
+[ctab] Parsed #50 (VS ver=0xFFFE0300 target="vs_3_0" constants=3 nodes=3)
+[d3d9] CreatePixelShader #50 (func=0x15F7E990)
+[ctab] Parsed #100 (PS ver=0xFFFF0300 target="ps_3_0" constants=1 nodes=1)
+[d3d9] CreatePixelShader #100 (func=0x15F8A760)
+[ctab] Parsed #150 (VS ver=0xFFFE0300 target="vs_3_0" constants=10 nodes=10)
+[d3d9] CreateVertexShader #50 (func=0x137F08E0)
+[ctab] Parsed #200 (VS ver=0xFFFE0300 target="vs_3_0" constants=6 nodes=6)
+[d3d9] CreatePixelShader #150 (func=0x137F4780)
+[ctab] Parsed #250 (PS ver=0xFFFF0300 target="ps_3_0" constants=21 nodes=21)
+[d3d9] CreateVertexShader #100 (func=0x1381FC80)
+[d3d9] IDirect3DDevice9::Present() frame #600 (fdraws=3 total_draws=20043 tex=961 vb=21 ib=20 vs=105 ps=175)
+[DW8Sched] fps=4.5 p99_ms=7536.01 frames=601 target_ns=13333333 actual_ns=261701203 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=4.2 p99_ms=7536.01 frames=609 target_ns=13333333 actual_ns=264415836 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=4.0 p99_ms=7536.01 frames=613 target_ns=13333333 actual_ns=732066231 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=3.8 p99_ms=7536.01 frames=625 target_ns=13333333 actual_ns=59344739 adpf_rc=0 main_prime=0 pe=1
+[file] CreateFile("C:\DW8\RES\B00049.bin" -> "<GAME_DIR>/RES/B00049.bin") -> 0x10051
+[DW8Sched] fps=7.5 p99_ms=989.42 frames=643 target_ns=13333333 actual_ns=95438667 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #660 (fdraws=69 total_draws=22659 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=11.5 p99_ms=756.69 frames=663 target_ns=13333333 actual_ns=42434714 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=20.6 p99_ms=117.16 frames=689 target_ns=13333333 actual_ns=37726955 adpf_rc=0 main_prime=0 pe=1
+[vk_adreno] Frame #700 telemetry: rt=3040x1904 pso_hits=26104 pso_misses=8 prewarm_pso=5 rs194=1 depth_dc=2039 dram_saved_mb=45021.28 fdm=0 cpu_only=0 vuid=0 sim_viol=0
+[DW8Sched] fps=2.0 p99_ms=28436.96 frames=700 target_ns=13333333 actual_ns=28436956502 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=720 PRESS RETURN
+[d3d9] IDirect3DDevice9::Present() frame #720 (fdraws=69 total_draws=26799 tex=998 vb=27 ib=27 vs=105 ps=175)
+[input-script] frame=728 RELEASE RETURN
+[DW8Sched] fps=2.1 p99_ms=28436.96 frames=747 target_ns=13333333 actual_ns=51133403 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #780 (fdraws=69 total_draws=30939 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=45.5 p99_ms=51.82 frames=794 target_ns=13333333 actual_ns=31840005 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=43.0 p99_ms=51.82 frames=837 target_ns=13333333 actual_ns=48137543 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #840 (fdraws=69 total_draws=35079 tex=998 vb=27 ib=27 vs=105 ps=175)
+[input-script] frame=860 PRESS DOWN
+[input-script] frame=868 RELEASE DOWN
+[DW8Sched] fps=36.1 p99_ms=56.65 frames=871 target_ns=13333333 actual_ns=56653043 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #900 (fdraws=69 total_draws=39219 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=32.0 p99_ms=56.65 frames=903 target_ns=13333333 actual_ns=24400892 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=33.7 p99_ms=56.30 frames=939 target_ns=13333333 actual_ns=34452537 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=940 PRESS RETURN
+[input-script] frame=948 RELEASE RETURN
+[DW8Sched] fps=28.4 p99_ms=106.91 frames=960 target_ns=13333333 actual_ns=106913678 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #960 (fdraws=83 total_draws=43587 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=24.5 p99_ms=106.91 frames=984 target_ns=13333333 actual_ns=80438635 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=21.4 p99_ms=108.60 frames=1006 target_ns=13333333 actual_ns=32046797 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1020 (fdraws=84 total_draws=48582 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=22.5 p99_ms=108.60 frames=1030 target_ns=13333333 actual_ns=32100495 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=25.5 p99_ms=78.65 frames=1059 target_ns=13333333 actual_ns=33956486 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1080 (fdraws=84 total_draws=53622 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=27.1 p99_ms=86.32 frames=1087 target_ns=13333333 actual_ns=83084945 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1100 PRESS RETURN
+[DW8Sched] fps=22.6 p99_ms=91.47 frames=1102 target_ns=13333333 actual_ns=54045519 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1108 RELEASE RETURN
+[DW8Sched] fps=22.9 p99_ms=91.47 frames=1133 target_ns=13333333 actual_ns=22431486 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1140 (fdraws=67 total_draws=58485 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=35.7 p99_ms=81.39 frames=1170 target_ns=13333333 actual_ns=39996137 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1200 (fdraws=67 total_draws=62505 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=34.7 p99_ms=71.57 frames=1204 target_ns=13333333 actual_ns=12641959 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=37.0 p99_ms=50.69 frames=1244 target_ns=13333333 actual_ns=40033327 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1260 (fdraws=67 total_draws=66555 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=41.1 p99_ms=43.80 frames=1286 target_ns=13333333 actual_ns=14569844 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1320 PRESS RETURN
+[d3d9] IDirect3DDevice9::Present() frame #1320 (fdraws=67 total_draws=70575 tex=998 vb=27 ib=27 vs=105 ps=175)
+[input-script] frame=1328 RELEASE RETURN
+[DW8Sched] fps=44.0 p99_ms=43.80 frames=1333 target_ns=13333333 actual_ns=31036078 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=46.4 p99_ms=42.09 frames=1380 target_ns=13333333 actual_ns=25900448 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1380 (fdraws=69 total_draws=74711 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=44.9 p99_ms=52.71 frames=1426 target_ns=13333333 actual_ns=35524101 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1440 (fdraws=69 total_draws=78851 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=43.3 p99_ms=52.71 frames=1469 target_ns=13333333 actual_ns=28077621 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1500 (fdraws=69 total_draws=82991 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=46.0 p99_ms=47.11 frames=1517 target_ns=13333333 actual_ns=31306604 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1520 PRESS SPACE
+[input-script] frame=1530 RELEASE SPACE
+[d3d9] IDirect3DDevice9::Present() frame #1560 (fdraws=69 total_draws=87131 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=43.9 p99_ms=40.02 frames=1561 target_ns=13333333 actual_ns=35817925 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=39.1 p99_ms=59.45 frames=1600 target_ns=13333333 actual_ns=20193071 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1620 (fdraws=69 total_draws=91271 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=38.3 p99_ms=59.45 frames=1637 target_ns=13333333 actual_ns=22911332 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1680 (fdraws=69 total_draws=95411 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=40.7 p99_ms=55.23 frames=1682 target_ns=13333333 actual_ns=26677933 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=44.5 p99_ms=99.64 frames=1726 target_ns=13333333 actual_ns=26965856 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1740 (fdraws=69 total_draws=99551 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=41.8 p99_ms=71.27 frames=1767 target_ns=13333333 actual_ns=25877960 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1780 PRESS RETURN
+[input-script] frame=1790 RELEASE RETURN
+[d3d9] IDirect3DDevice9::Present() frame #1800 (fdraws=84 total_draws=103943 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=41.8 p99_ms=50.32 frames=1809 target_ns=13333333 actual_ns=29076329 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=43.8 p99_ms=38.51 frames=1854 target_ns=13333333 actual_ns=19988808 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1860 (fdraws=84 total_draws=108983 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=43.2 p99_ms=48.38 frames=1897 target_ns=13333333 actual_ns=25885163 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=1920 PRESS RETURN
+[d3d9] IDirect3DDevice9::Present() frame #1920 (fdraws=84 total_draws=114023 tex=998 vb=27 ib=27 vs=105 ps=175)
+[input-script] frame=1930 RELEASE RETURN
+[DW8Sched] fps=42.0 p99_ms=47.81 frames=1939 target_ns=13333333 actual_ns=24161765 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #1980 (fdraws=67 total_draws=118551 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=44.2 p99_ms=45.29 frames=1985 target_ns=13333333 actual_ns=19367764 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=44.5 p99_ms=85.99 frames=2032 target_ns=13333333 actual_ns=85994793 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2040 (fdraws=68 total_draws=122583 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=45.7 p99_ms=85.99 frames=2080 target_ns=13333333 actual_ns=17862838 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2100 (fdraws=67 total_draws=126621 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=45.5 p99_ms=47.41 frames=2125 target_ns=13333333 actual_ns=28251787 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2160 (fdraws=68 total_draws=130653 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=42.9 p99_ms=64.38 frames=2168 target_ns=13333333 actual_ns=23996867 adpf_rc=0 main_prime=0 pe=1
+[input-script] frame=2180 PRESS SPACE
+[input-script] frame=2190 RELEASE SPACE
+[DW8Sched] fps=47.9 p99_ms=36.00 frames=2218 target_ns=13333333 actual_ns=25787720 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2220 (fdraws=67 total_draws=134710 tex=998 vb=27 ib=27 vs=105 ps=175)
+[DW8Sched] fps=44.1 p99_ms=47.27 frames=2260 target_ns=13333333 actual_ns=30944679 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2280 (fdraws=67 total_draws=138730 tex=998 vb=27 ib=27 vs=105 ps=175)
+[vk_adreno] Frame #2300 telemetry: rt=3040x1904 pso_hits=142361 pso_misses=12 prewarm_pso=5 rs194=1 depth_dc=6839 dram_saved_mb=151005.65 fdm=0 cpu_only=0 vuid=0 sim_viol=0
+[DW8Sched] fps=3.4 p99_ms=17483.03 frames=2300 target_ns=13333333 actual_ns=17483031965 adpf_rc=0 main_prime=0 pe=1
+[DW8Sched] fps=3.4 p99_ms=17483.03 frames=2340 target_ns=13333333 actual_ns=24002961 adpf_rc=0 main_prime=0 pe=1
+[d3d9] IDirect3DDevice9::Present() frame #2340 (fdraws=67 total_draws=142780 tex=998 vb=27 ib=27 vs=105 ps=175)
+[d3d9] IDirect3DDevice9::Present() frame #2350 (fdraws=67 total_draws=143450 tex=998 vb=27 ib=27 vs=105 ps=175)
+[d3d9] Stats: frames=2350 draws=143450 (last_frame=67 peak=126@f1102) textures=998 VBs=27 IBs=27 RTs=3 VS=105 PS=175 VDecls=12 state_filter=296543/703023 (42.2% skipped)
+[ctab] Stats: tables=280 (freed=0 live=280 VS=105 PS=175) parsed_constants=1795 lookups=5795 hits=2356 set_calls=594
+[faudio] Stats: master=1 submix=5 source=17 active=7 buffers_submitted=1018 bytes_submitted=25262890 callbacks=16279 dropped=0
+[faudio] Mastering: enabled=1 blocks=14235 peak_pre_limiter=0.4159 peak_post_limiter=0.4159 limiter_active_blocks=0 clipped_samples=0
+[vcomp] Stats: pool=4 _vcomp_fork=0 (mt=0) omp_get_num_procs=3 static_init=0 dyn_init=0 dyn_next=0 barriers=0 unique_tasks=0
+[mem] Stats: heap_span=362.47 MiB committed=364.00 MiB free_blocks=3 free=0.00 MiB coalesced=1133 dontneed=397 (2134.11 MiB)
+[file] Stats: path_cache=231/285 (81.1% hit) fadvise_random=4
+[vk_adreno] Saving harvested prewarm cache -> <MATRIX_OUT>/wave1/S4_FreeMode_WeatherStages/prewarm
+[host] Reached --max-frames 2350 cleanly; exiting with code 0.
+[y700_host_metrics] frames=2350 rss_mb=1026.1 avg_ms=62.666 p99_ms=17483.032

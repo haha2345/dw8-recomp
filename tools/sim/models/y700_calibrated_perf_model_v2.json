@@ -1,0 +1,151 @@
+{
+  "calibrated": true,
+  "model_version": 2,
+  "target_tolerance_pct": 15.0,
+  "within_15pct_target": true,
+  "formula": {
+    "gpu_features": [
+      "1.0",
+      "mpix_3d",
+      "fdraws_k",
+      "active_ib_k"
+    ],
+    "watts_features": [
+      "1.0",
+      "mpix_3d",
+      "fdraws_k",
+      "pred_gpu_ms"
+    ],
+    "gpu_ms_weights": [
+      1.5,
+      1.55137,
+      0.67301,
+      1.08302
+    ],
+    "watts_weights": [
+      1.75,
+      0.25,
+      0.57301,
+      0.31361
+    ],
+    "k_prod_cpu_host_to_y700": 0.9712,
+    "k_enc_cpu_host_to_y700": 0.9471
+  },
+  "dw8_3040x1904_sanity": {
+    "mpix_3d": 5.788,
+    "fdraws": 1070,
+    "active_ib": 823,
+    "pred_gpu_ms": 12.09,
+    "pred_watts": 7.6
+  },
+  "accuracy_summary": {
+    "calibrated_gpu_mape_pct": 5.3,
+    "calibrated_gpu_max_err_pct": 13.97,
+    "legacy_uncalibrated_gpu_mape_pct": 54.68,
+    "calibrated_watts_mape_pct": 6.18,
+    "calibrated_watts_max_err_pct": 9.12,
+    "legacy_uncalibrated_watts_mape_pct": 42.22
+  },
+  "per_scene": [
+    {
+      "scene": "bench_iv",
+      "guest_res": "2128x1332",
+      "mpix_3d": 2.834,
+      "fdraws": 1206,
+      "actual_y700_gpu_ms": 13.04,
+      "calibrated_pred_gpu_ms": 14.86,
+      "calibrated_gpu_err_pct": 13.97,
+      "loocv_gpu_err_pct": 7.64,
+      "legacy_uncalibrated_gpu_ms": 4.08,
+      "legacy_gpu_err_pct": 68.71,
+      "actual_y700_watts": 7.16,
+      "calibrated_pred_watts": 7.81,
+      "calibrated_watts_err_pct": 9.12,
+      "loocv_watts_err_pct": 7.86,
+      "legacy_uncalibrated_watts": 4.0,
+      "legacy_watts_err_pct": 44.12,
+      "actual_y700_fps": 60.0,
+      "calibrated_pred_fps": 60.0
+    },
+    {
+      "scene": "r1_dock",
+      "guest_res": "2128x1332",
+      "mpix_3d": 2.834,
+      "fdraws": 3710,
+      "actual_y700_gpu_ms": 13.33,
+      "calibrated_pred_gpu_ms": 13.88,
+      "calibrated_gpu_err_pct": 4.14,
+      "loocv_gpu_err_pct": 4.74,
+      "legacy_uncalibrated_gpu_ms": 7.57,
+      "legacy_gpu_err_pct": 43.21,
+      "actual_y700_watts": 8.43,
+      "calibrated_pred_watts": 8.94,
+      "calibrated_watts_err_pct": 6.01,
+      "loocv_watts_err_pct": 7.2,
+      "legacy_uncalibrated_watts": 5.29,
+      "legacy_watts_err_pct": 37.26,
+      "actual_y700_fps": 60.0,
+      "calibrated_pred_fps": 60.0
+    },
+    {
+      "scene": "r2_rain",
+      "guest_res": "2128x1332",
+      "mpix_3d": 2.834,
+      "fdraws": 2008,
+      "actual_y700_gpu_ms": 12.72,
+      "calibrated_pred_gpu_ms": 13.13,
+      "calibrated_gpu_err_pct": 3.23,
+      "loocv_gpu_err_pct": 4.81,
+      "legacy_uncalibrated_gpu_ms": 5.2,
+      "legacy_gpu_err_pct": 59.12,
+      "actual_y700_watts": 8.16,
+      "calibrated_pred_watts": 7.73,
+      "calibrated_watts_err_pct": 5.26,
+      "loocv_watts_err_pct": 4.81,
+      "legacy_uncalibrated_watts": 4.41,
+      "legacy_watts_err_pct": 45.93,
+      "actual_y700_fps": 60.0,
+      "calibrated_pred_fps": 60.0
+    },
+    {
+      "scene": "r3_heli",
+      "guest_res": "2128x1332",
+      "mpix_3d": 2.834,
+      "fdraws": 2824,
+      "actual_y700_gpu_ms": 12.99,
+      "calibrated_pred_gpu_ms": 12.79,
+      "calibrated_gpu_err_pct": 1.56,
+      "loocv_gpu_err_pct": 2.1,
+      "legacy_uncalibrated_gpu_ms": 6.33,
+      "legacy_gpu_err_pct": 51.27,
+      "actual_y700_watts": 7.8,
+      "calibrated_pred_watts": 8.09,
+      "calibrated_watts_err_pct": 3.71,
+      "loocv_watts_err_pct": 4.72,
+      "legacy_uncalibrated_watts": 4.83,
+      "legacy_watts_err_pct": 38.06,
+      "actual_y700_fps": 60.0,
+      "calibrated_pred_fps": 60.0
+    },
+    {
+      "scene": "star_junction_day",
+      "guest_res": "2128x1332",
+      "mpix_3d": 2.834,
+      "fdraws": 3366,
+      "actual_y700_gpu_ms": 14.5,
+      "calibrated_pred_gpu_ms": 13.98,
+      "calibrated_gpu_err_pct": 3.59,
+      "loocv_gpu_err_pct": 6.97,
+      "legacy_uncalibrated_gpu_ms": 7.09,
+      "legacy_gpu_err_pct": 51.1,
+      "actual_y700_watts": 9.41,
+      "calibrated_pred_watts": 8.77,
+      "calibrated_watts_err_pct": 6.81,
+      "loocv_watts_err_pct": 10.79,
+      "legacy_uncalibrated_watts": 5.11,
+      "legacy_watts_err_pct": 45.71,
+      "actual_y700_fps": 60.0,
+      "calibrated_pred_fps": 60.0
+    }
+  ]
+}

@@ -60,6 +60,7 @@ keystore.properties
 .DS_Store
 Thumbs.db
 *.log
+!tests/fixtures/phase_a_logs/*.log
 __pycache__/
 *.pyc
 *.pyo
