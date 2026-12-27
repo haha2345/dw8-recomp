@@ -10,8 +10,14 @@
 #include "../runtime/core/dispatch.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
+#include "../runtime/debug/dw8_crash_handler.h"
+#include "../runtime/debug/dw8_ring_log.h"
 #include "../runtime/d3d9_bridge/dxvk_backend.h"
+#include "../runtime/win32/atomic_file.h"
 #include "../runtime/win32/win32_common.h"
+
+/* Frozen handshake with wp-a5-sim (runtime/input/dinput8_shim.c) */
+extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__((weak));
 #ifdef DW8_ENABLE_FAUDIO
 #include "../runtime/audio/faudio_backend.h"
 #endif
@@ -148,6 +154,8 @@ static void dw8_print_host_metrics(void) {
     double last_frame_ms = 0.0;
     double sched_fps = 0.0;
     double sched_p99_ms = 0.0;
+    uint32_t scene_w = 0u;
+    uint32_t scene_h = 0u;
     uint32_t depth_fmt = 0u;
     uint32_t swap_imgs = 0u;
     uint64_t vk_vuid = 0u;
@@ -159,6 +167,8 @@ static void dw8_print_host_metrics(void) {
     if (dw8_vk_get_frame_telemetry(&vt)) {
         frames = (uint32_t)vt.frames_presented;
         last_frame_ms = vt.last_frame_ms;
+        scene_w = vt.scene_width;
+        scene_h = vt.scene_height;
         depth_fmt = vt.depth_vk_format;
         swap_imgs = vt.swapchain_image_count;
         vk_vuid = vt.vuid_errors;
@@ -213,7 +223,9 @@ static void dw8_print_host_metrics(void) {
     uint32_t active_ib  = dw8_d3d9_get_active_ib_count();
     double fdraws_k = (double)eff_draws / 1000.0;
     double ib_k     = (double)active_ib / 1000.0;
-    double mpix_3d  = (3040.0 * 1904.0) / 1000000.0; /* 5.78816 MPix native Y700 */
+    double mpix_3d  = (scene_w > 0u && scene_h > 0u)
+                          ? ((double)scene_w * (double)scene_h) / 1000000.0
+                          : (3040.0 * 1904.0) / 1000000.0; /* fallback only when 0 */
     double cal_gpu_ms = 0.0, cal_watts = 0.0;
     if (model_ver == 2) {
         cal_gpu_ms = gpu_w[0] + gpu_w[1] * mpix_3d + gpu_w[2] * fdraws_k + gpu_w[3] * ib_k;
@@ -294,73 +306,15 @@ static void dw8_install_profiler_if_enabled(void) {
 static void dw8_install_profiler_if_enabled(void) {}
 #endif
 
-static void dw8_crash_handler(int sig, siginfo_t *info, void *ucontext) {
-    (void)ucontext;
-    const char *sname = (sig == SIGSEGV) ? "SIGSEGV" :
-                        (sig == SIGBUS)  ? "SIGBUS"  :
-                        (sig == SIGILL)  ? "SIGILL"  :
-                        (sig == SIGFPE)  ? "SIGFPE"  : "SIGNAL";
-    uintptr_t fault = info ? (uintptr_t)info->si_addr : 0;
-    uintptr_t base  = (uintptr_t)g_dw8_mem_base;
-
-    char msg[512];
-    int len = 0;
-    if (base != 0 && fault >= base && (fault - base) < (uintptr_t)DW8_MEM_WINDOW_SIZE) {
-        uint32_t guest_va = (uint32_t)(fault - base);
-        len = snprintf(msg, sizeof(msg),
-                       "\n[CRASH] %s (si_code=%d) host_addr=0x%llx mem_base=0x%llx -> guest_va=0x%08X\n",
-                       sname, info ? info->si_code : 0,
-                       (unsigned long long)fault, (unsigned long long)base, guest_va);
-    } else {
-        len = snprintf(msg, sizeof(msg),
-                       "\n[CRASH] %s (si_code=%d) host_addr=0x%llx mem_base=0x%llx (outside 4 GiB guest window)\n",
-                       sname, info ? info->si_code : 0,
-                       (unsigned long long)fault, (unsigned long long)base);
-    }
-    if (len > 0) (void)write(STDERR_FILENO, msg, (size_t)len);
-
-    void *bt[32];
-    int n = backtrace(bt, 32);
-    if (n > 0) {
-        const char *hdr = "[CRASH] Native backtrace:\n";
-        (void)write(STDERR_FILENO, hdr, strlen(hdr));
-        backtrace_symbols_fd(bt, n, STDERR_FILENO);
-    }
-    _exit(128 + sig);
-}
-
-static void dw8_usr1_handler(int sig) {
-    (void)sig;
-    const char *hdr = "\n[DIAG] SIGUSR1 native backtrace:\n";
-    (void)write(STDERR_FILENO, hdr, strlen(hdr));
-    void *bt[32];
-    int n = backtrace(bt, 32);
-    if (n > 0) backtrace_symbols_fd(bt, n, STDERR_FILENO);
-}
-
-static void dw8_install_crash_handler(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = dw8_crash_handler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS, &sa, NULL);
-    sigaction(SIGILL, &sa, NULL);
-    sigaction(SIGFPE, &sa, NULL);
-
-    struct sigaction su;
-    memset(&su, 0, sizeof(su));
-    su.sa_handler = dw8_usr1_handler;
-    sigemptyset(&su.sa_mask);
-    sigaction(SIGUSR1, &su, NULL);
-}
-
 int main(int argc, char **argv) {
     g_host_start_ns = dw8_host_now_ns();
 
     const char *game_dir = NULL;
     const char *writable_dir = NULL;
+    const char *inject_crash_mode = NULL;
+    const char *state_scripts[16];
+    int num_state_scripts = 0;
+    int drs_sweep = 0;
     int trace = 0;
     uint32_t max_frames = 0;
     struct { uint32_t frame; const char *path; } dumps[32];
@@ -371,6 +325,16 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
             trace = 1;
+        } else if (strcmp(argv[i], "--drs-sweep") == 0) {
+            drs_sweep = 1;
+        } else if (strcmp(argv[i], "--inject-crash") == 0 && i + 1 < argc) {
+            inject_crash_mode = argv[++i];
+        } else if (strncmp(argv[i], "--inject-crash=", 15) == 0) {
+            inject_crash_mode = argv[i] + 15;
+        } else if (strcmp(argv[i], "--state-script") == 0 && i + 1 < argc) {
+            if (num_state_scripts < 16) state_scripts[num_state_scripts++] = argv[++i];
+        } else if (strncmp(argv[i], "--state-script=", 15) == 0) {
+            if (num_state_scripts < 16) state_scripts[num_state_scripts++] = argv[i] + 15;
         } else if (strcmp(argv[i], "--writable-dir") == 0 && i + 1 < argc) {
             writable_dir = argv[++i];
         } else if (strncmp(argv[i], "--writable-dir=", 15) == 0) {
@@ -421,9 +385,13 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!game_dir) {
-        fprintf(stderr, "Usage: %s [--trace] [--writable-dir DIR] [--max-frames N] [--dump-frame [N] out.ppm ...] [--input-script \"frame:key:dur,...\"] <path-to-DW8-dir>\n", argv[0]);
+    if (!game_dir && !inject_crash_mode) {
+        fprintf(stderr, "Usage: %s [--trace] [--drs-sweep] [--inject-crash=segv|abrt|hang|x28_poison] [--writable-dir DIR] [--max-frames N] [--dump-frame [N] out.ppm ...] [--input-script \"frame:key:dur,...\"] [--state-script ARG] <path-to-DW8-dir>\n", argv[0]);
         return 1;
+    }
+
+    if (drs_sweep) {
+        setenv("DW8_DRS_SWEEP", "1", 1);
     }
 
     const uint32_t default_dump_frame = max_frames ? max_frames : 30u;
@@ -482,7 +450,33 @@ int main(int argc, char **argv) {
         setenv("DW8_Y700_SIM_DUMP_FRAME", dumps[num_dumps - 1].path, 1);
     }
 
-    dw8_install_crash_handler();
+    /* Single-threaded startup: cleanup orphan .tmp/.staging_* dirs & init observability */
+    {
+        char diag_dir[4096];
+        const char *env_diag = getenv("DW8_DIAG_DIR");
+        if (env_diag && env_diag[0]) {
+            snprintf(diag_dir, sizeof(diag_dir), "%s", env_diag);
+        } else if (writable_dir && writable_dir[0]) {
+            snprintf(diag_dir, sizeof(diag_dir), "%s/diagnostics", writable_dir);
+        } else {
+            snprintf(diag_dir, sizeof(diag_dir), "/tmp/dw8_diagnostics");
+        }
+        dw8_mkdir_p(diag_dir);
+
+        if (writable_dir && writable_dir[0]) {
+            char save_dir[4096];
+            snprintf(save_dir, sizeof(save_dir), "%s/dw8_save", writable_dir);
+            (void)dw8_atomic_cleanup_dir(writable_dir);
+            (void)dw8_atomic_cleanup_dir(save_dir);
+        }
+        const char *pw_dir = getenv("DW8_PREWARM_DIR");
+        if (pw_dir && pw_dir[0]) (void)dw8_atomic_cleanup_dir(pw_dir);
+        const char *vk_cache_dir = getenv("DW8_VK_CACHE_DIR");
+        if (vk_cache_dir && vk_cache_dir[0]) (void)dw8_atomic_cleanup_dir(vk_cache_dir);
+
+        (void)dw8_ring_log_init(diag_dir);
+        (void)dw8_crash_handler_init(diag_dir, NULL);
+    }
     dw8_install_profiler_if_enabled();
     /* Registered before vk_adreno's atexit(dw8_vk_shutdown) so metrics print cleanly even on exit(0) */
     atexit(dw8_print_host_metrics);
@@ -501,6 +495,43 @@ int main(int argc, char **argv) {
         return 1;
     }
     dw8_x28_ensure_base();
+    dw8_crash_set_guest_mem_base(g_dw8_mem_base);
+
+    if (inject_crash_mode && inject_crash_mode[0]) {
+        CPU inject_cpu;
+        memset(&inject_cpu, 0, sizeof(inject_cpu));
+        inject_cpu.eip = 0x00401000u;
+        inject_cpu.esp = 0x0012FF00u;
+        inject_cpu.eax = 0x12345678u;
+        if (strcmp(inject_crash_mode, "segv") == 0) {
+            dw8_crash_set_active_cpu(&inject_cpu);
+        }
+        fprintf(stderr, "[host] Injecting crash/hang mode='%s'\n", inject_crash_mode);
+        fflush(stderr);
+        dw8_x28_reload_base();
+        int irc = dw8_crash_inject(inject_crash_mode);
+        if (irc != 0) {
+            fprintf(stderr, "[host] ERROR: unknown --inject-crash mode '%s' (rc=%d)\n",
+                    inject_crash_mode, irc);
+            return 2;
+        }
+        return 0;
+    }
+
+    if (num_state_scripts > 0) {
+        if (!dw8_input_load_state_script) {
+            fprintf(stderr, "[host] ERROR: --state-script requested but dw8_input_load_state_script is not linked\n");
+            return 2;
+        }
+        for (int i = 0; i < num_state_scripts; ++i) {
+            int src = dw8_input_load_state_script(state_scripts[i]);
+            if (src != 0) {
+                fprintf(stderr, "[host] ERROR: invalid --state-script '%s' (rc=%d)\n",
+                        state_scripts[i], src);
+                return 2;
+            }
+        }
+    }
 
 #ifdef DW8_HAVE_Y700_SCHED
     dw8_sched_init();
@@ -595,6 +626,8 @@ int main(int argc, char **argv) {
     dw8_print_host_metrics();
     dw8_win32_shutdown();
     dw8_dispatch_shutdown();
+    dw8_crash_handler_shutdown();
+    dw8_ring_log_shutdown();
     dw8_mem_shutdown();
     return exit_code;
 }

@@ -23,10 +23,12 @@ fi
 
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
 
+ARCH_BASE_FLAGS=""
 ARCH_FLAGS=""
 HOST_ARCH="$(uname -m)"
 if [[ "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ]]; then
-    ARCH_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28"
+    ARCH_BASE_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
+    ARCH_FLAGS="${ARCH_BASE_FLAGS} -ffixed-x28 -DDW8_USE_FIXED_X28=1"
 fi
 
 # Auto-detect unified y700-sim-kit for host/WSL2 builds
@@ -56,8 +58,10 @@ else
 fi
 
 HOST_OPT="${DW8_HOST_OPT:--O3}"
-CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -g -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge"
-CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -g -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
+COMMON_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
+CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
+CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
+CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 LDFLAGS_GC="-Wl,--gc-sections"
 
 C_SOURCES=(
@@ -161,18 +165,36 @@ compile_batch_parallel() {
 echo "[build_host] Compiling runtime (${#C_SOURCES[@]} C + ${#CXX_SOURCES[@]} C++) with -j${JOBS}..."
 compile_batch_parallel "${BUILD_DIR}/obj" "${CFLAGS}" "${CXXFLAGS}" "${#C_SOURCES[@]}" "${C_SOURCES[@]}" "${CXX_SOURCES[@]}"
 
+echo "[build_host] Compiling non-x28 debug observability objects..."
+DEBUG_C_SOURCES=(
+    "runtime/debug/dw8_crash_handler.c"
+    "runtime/debug/dw8_ring_log.c"
+)
+DEBUG_OBJS=()
+for src in "${DEBUG_C_SOURCES[@]}"; do
+    obj="${BUILD_DIR}/obj/$(basename "${src}").o"
+    extra_w=""
+    if [[ "${src}" == "runtime/debug/dw8_crash_handler.c" ]]; then
+        extra_w="-Wframe-larger-than=4096"
+    fi
+    ${CC} ${CFLAGS_NO_X28} ${extra_w} -c "${REPO_ROOT}/${src}" -o "${obj}"
+    DEBUG_OBJS+=("${obj}")
+done
+rm -f "${BUILD_DIR}/libdw8_debug_obs.a"
+ar rcs "${BUILD_DIR}/libdw8_debug_obs.a" "${DEBUG_OBJS[@]}"
+
 echo "[build_host] Archiving ${BUILD_DIR}/libdw8_runtime.a..."
 rm -f "${BUILD_DIR}/libdw8_runtime.a"
 ar rcs "${BUILD_DIR}/libdw8_runtime.a" "${COMPILED_OBJS[@]}"
 
 echo "[build_host] Building smoke_test..."
 ${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" \
-    "${BUILD_DIR}/libdw8_runtime.a" ${SIM_KIT_LIBS} \
+    "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
     -o "${BUILD_DIR}/smoke_test" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
 echo "[build_host] Building y700_twin_selftest..."
 ${CC} ${CFLAGS} -funsigned-char ${LDFLAGS_GC} "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" \
-    "${BUILD_DIR}/libdw8_runtime.a" ${SIM_KIT_LIBS} \
+    "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
     -o "${BUILD_DIR}/y700_twin_selftest" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
@@ -180,7 +202,7 @@ if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
     ${CC} ${CFLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
-        "${BUILD_DIR}/libdw8_runtime.a" ${SIM_KIT_LIBS} \
+        "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
         -o "${BUILD_DIR}/dw8_host" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
     echo "[build_host] Built: ${BUILD_DIR}/dw8_host"
 else
@@ -220,6 +242,7 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
             "${LIFTED_LIB}" \
             "${BUILD_DIR}/libdw8_runtime_full.a" \
+            "${BUILD_DIR}/libdw8_debug_obs.a" \
             ${SIM_KIT_LIBS} \
             "${FAUDIO_LIB}" \
             -L"${DXVK_DIR}/lib" -Wl,-rpath,"${DXVK_DIR}/lib" -ldxvk_d3d9 \
@@ -250,9 +273,12 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
     compile_batch_parallel "${BUILD_DIR}/obj_y700" "${Y700_C_FLAGS}" "${Y700_CXX_FLAGS}" "${#Y700_C_SOURCES[@]}" "${Y700_C_SOURCES[@]}" "${Y700_CXX_SOURCES[@]}"
     rm -f "${BUILD_DIR}/libdw8_runtime_y700.a"
     ar rcs "${BUILD_DIR}/libdw8_runtime_y700.a" "${COMPILED_OBJS[@]}"
-    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+    # Force-pull archive members satisfying Phase A weak hooks from vk_adreno/shims
+    PHASE_A_FORCE_SYMS="-Wl,-u,dw8_atomic_write_file -Wl,-u,dw8_android_acquire_window_for_present -Wl,-u,dw8_watchdog_heartbeat -Wl,-u,dw8_crash_register_vk_breadcrumbs -Wl,-u,dw8_hitch_record"
+    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} -rdynamic ${PHASE_A_FORCE_SYMS} "${REPO_ROOT}/host_pc/main.c" \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime_y700.a" \
+        "${BUILD_DIR}/libdw8_debug_obs.a" \
         ${SIM_KIT_LIBS} \
         "${FAUDIO_LIB}" \
         ${SDL_LIBS} -lstdc++ \
@@ -264,6 +290,25 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         ${MOD_LIBS} -lpthread -lm -ldl -lz \
         -o "${BUILD_DIR}/dw8_host_y700"
     echo "[build_host] Built: ${BUILD_DIR}/dw8_host_y700"
+
+    echo "[build_host] Verifying Phase A strong symbols in dw8_host_y700..."
+    NM_OUT="$(nm "${BUILD_DIR}/dw8_host_y700")"
+    for sym in \
+        dw8_atomic_write_file \
+        dw8_android_acquire_window_for_present \
+        dw8_watchdog_heartbeat \
+        dw8_crash_register_vk_breadcrumbs \
+        dw8_hitch_record; do
+        if ! grep -qE " [Tt] ${sym}\$" <<<"${NM_OUT}"; then
+            echo "[build_host] ERROR: Phase A symbol '${sym}' is NOT a strong defined symbol in dw8_host_y700!" >&2
+            exit 1
+        fi
+        if grep -qE " [wU] ${sym}\$" <<<"${NM_OUT}"; then
+            echo "[build_host] ERROR: Phase A symbol '${sym}' is still weak/unresolved in dw8_host_y700!" >&2
+            exit 1
+        fi
+    done
+    echo "[build_host] Strong symbol gate PASS (5/5 Phase A hooks resolved in dw8_host_y700)"
 fi
 
 echo "[build_host] Done: ${BUILD_DIR}/smoke_test"

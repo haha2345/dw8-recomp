@@ -113,14 +113,44 @@ target_compile_definitions(dw8_runtime PUBLIC
     ${DW8_MOD_COMPILE_DEFS}
 )
 
+set(DW8_DEBUG_C_SOURCES
+    runtime/debug/dw8_crash_handler.c
+    runtime/debug/dw8_ring_log.c
+)
+
+set(DW8_TARGET_ARCH_BASE_FLAGS "")
 set(DW8_TARGET_ARCH_FLAGS "")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-    set(DW8_TARGET_ARCH_FLAGS
+    set(DW8_TARGET_ARCH_BASE_FLAGS
         -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve
         -mtune=cortex-x4
+        -gdwarf-4
+        -gline-tables-only
+        -fno-omit-frame-pointer
+    )
+    set(DW8_TARGET_ARCH_FLAGS
+        ${DW8_TARGET_ARCH_BASE_FLAGS}
         -ffixed-x28
     )
+    target_compile_definitions(dw8_runtime PRIVATE DW8_USE_FIXED_X28=1)
 endif()
+
+add_library(dw8_debug_obs STATIC ${DW8_DEBUG_C_SOURCES})
+target_include_directories(dw8_debug_obs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug")
+target_compile_options(dw8_debug_obs PRIVATE
+    -O2
+    -g
+    -fno-omit-frame-pointer
+    -ffunction-sections
+    -fdata-sections
+    ${DW8_TARGET_ARCH_BASE_FLAGS}
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+set_source_files_properties(runtime/debug/dw8_crash_handler.c
+    PROPERTIES COMPILE_OPTIONS "-Wframe-larger-than=4096"
+)
 
 target_compile_options(dw8_runtime PRIVATE
     -O3
@@ -141,19 +171,19 @@ if(DW8_BUILD_HOST_PC)
     add_executable(smoke_test host_pc/smoke_test.c)
     target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(smoke_test PRIVATE "-Wl,--gc-sections")
-    target_link_libraries(smoke_test PRIVATE dw8_runtime)
+    target_link_libraries(smoke_test PRIVATE dw8_runtime dw8_debug_obs)
 
     add_executable(y700_twin_selftest tools/sim/y700_twin_selftest.c)
     target_compile_options(y700_twin_selftest PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(y700_twin_selftest PRIVATE "-Wl,--gc-sections")
-    target_link_libraries(y700_twin_selftest PRIVATE dw8_runtime)
+    target_link_libraries(y700_twin_selftest PRIVATE dw8_runtime dw8_debug_obs)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
         add_executable(dw8_host host_pc/main.c)
         target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
         target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic")
-        target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime)
+        target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime dw8_debug_obs)
 
         set(DW8_DXVK_X64_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/dxvk_native_x64")
         set(DW8_FAUDIO_X64_LIB "${CMAKE_CURRENT_SOURCE_DIR}/build/faudio_x64/libFAudio.a")
@@ -220,6 +250,7 @@ if(DW8_BUILD_HOST_PC)
             target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib")
             target_link_libraries(dw8_host_full PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
+                dw8_debug_obs
                 "${DW8_FAUDIO_X64_LIB}"
                 "${DW8_DXVK_X64_DIR}/lib/libdxvk_d3d9.so"
                 ${DW8_SIM_KIT_LIBS}
@@ -265,9 +296,15 @@ if(DW8_BUILD_HOST_PC)
                 ${DW8_MOD_INCLUDE_DIRS}
             )
             target_compile_options(dw8_host_y700 PRIVATE -O3 -g -funsigned-char -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-            target_link_options(dw8_host_y700 PRIVATE "-Wl,--gc-sections" "-rdynamic")
+            target_link_options(dw8_host_y700 PRIVATE "-Wl,--gc-sections" "-rdynamic"
+                "-Wl,-u,dw8_atomic_write_file"
+                "-Wl,-u,dw8_android_acquire_window_for_present"
+                "-Wl,-u,dw8_watchdog_heartbeat"
+                "-Wl,-u,dw8_crash_register_vk_breadcrumbs"
+                "-Wl,-u,dw8_hitch_record")
             target_link_libraries(dw8_host_y700 PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
+                dw8_debug_obs
                 "${DW8_FAUDIO_X64_LIB}"
                 ${DW8_SIM_KIT_LIBS}
                 ${_DW8_HOST_FFMPEG_LIBS}

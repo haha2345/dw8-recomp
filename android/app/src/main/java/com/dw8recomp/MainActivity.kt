@@ -2,8 +2,10 @@ package com.dw8recomp
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -12,6 +14,7 @@ import android.graphics.drawable.StateListDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -108,7 +111,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         )
 
         private val GRAPHICS_PROFILE_LABELS = arrayOf(
-            "0: Y700 原生 3K 60帧 (3040x1904 · 16:10 Hor+ · 推荐)",
+            "0: Y700 原生 3K 60帧 (3040x1904 · 16:10 视口（待 Vert+） · 推荐)",
             "1: 长续航稳帧模式 (3040x1904 · 关闭景深/降兵数)",
             "2: 高级自定义 (展开 14 项底层参数...)"
         )
@@ -200,6 +203,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private external fun nativeSetPadConnected(padIdx: Int, connected: Boolean)
     private external fun nativeOnKey(dikCode: Int, down: Boolean)
 
+    // Phase A Wave 2 native hooks (exact 1:1 match with jni_bridge.cpp)
+    private external fun nativeApplyEnvOverrides(iniPath: String, intentOverrides: String): Int
+    private external fun nativeSetAudioFocusState(event: Int)
+    private external fun nativeTriggerSaveBackup(bypassDebounce: Boolean, reason: String): Boolean
+    private external fun nativeRollbackSaveBackup(slotId: String): String
+    private external fun nativeListSaveBackupsJson(): String
+    private external fun nativeExportDiagnosticsZip(outZipPath: String): String
+    private external fun nativeMarkIssue(label: String): String
+    private external fun nativePushBatteryTelemetry(
+        tempDeciDegC: Int,
+        isCharging: Boolean,
+        isBypass: Boolean
+    )
+
     // UI references
     private lateinit var rootFrame: FrameLayout
     private lateinit var gameContainer: LinearLayout
@@ -254,6 +271,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     // Save I/O & Action buttons
     private lateinit var importSaveButton: Button
     private lateinit var exportSaveButton: Button
+    private lateinit var backupNowButton: Button
+    private lateinit var rollbackBackupButton: Button
+    private lateinit var exportDiagButton: Button
+    private lateinit var markIssueButton: Button
+    private lateinit var backupWarnBanner: TextView
+    private lateinit var recoveryBanner: TextView
+    private lateinit var noisyResumeBanner: Button
+    private var audioFocusController: AudioFocusController? = null
+    private var batteryReceiverRegistered = false
+    private var pendingExitSummaries: List<DiagnosticsExporter.ExitEventSummary> = emptyList()
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+            val tempDeci = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -10)
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING
+            val isBypass = (plugged != 0) &&
+                (status == BatteryManager.BATTERY_STATUS_NOT_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
+            nativePushBatteryTelemetry(tempDeci, isCharging, isBypass)
+        }
+    }
     private lateinit var pickArchiveButton: Button
     private lateinit var extractArchiveButton: Button
     private lateinit var launchButton: Button
@@ -423,13 +462,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticsExporter.installUncaughtExceptionHandler(this)
+        applyEarlyEnvOverrides(intent)
+
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         requestY700120HzDisplayMode()
+
+        pendingExitSummaries = DiagnosticsExporter.collectHistoricalExitReasons(this)
+        audioFocusController = AudioFocusController(
+            context = this,
+            onNativeAudioFocusEvent = { ev -> nativeSetAudioFocusState(ev) },
+            onNoisyBannerVisibilityChanged = { visible ->
+                runOnUiThread {
+                    if (::noisyResumeBanner.isInitialized) {
+                        noisyResumeBanner.visibility = if (visible) View.VISIBLE else View.GONE
+                    }
+                }
+            }
+        )
 
         touchProfile = Dw8TouchPresetFactory.load(this)
         unpackPrewarmAssets()
         buildY700Ui()
         loadPrefs()
+
+        if (pendingExitSummaries.isNotEmpty() && ::recoveryBanner.isInitialized) {
+            val latest = pendingExitSummaries.last()
+            recoveryBanner.text = "检测到上次异常退出 (${latest.reasonLabel})，点击导出诊断包"
+            recoveryBanner.visibility = View.VISIBLE
+        }
 
         val autoLaunchRequested = applyIntentOverrides(intent)
         syncGlyphLayoutToNative(glyphLayoutSpinner.selectedItemPosition)
@@ -439,6 +500,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         inputManager?.registerInputDeviceListener(this, null)
         refreshConnectedPads()
         registerBackCallbackIfSupported()
+        registerBatteryReceiver()
         updateStoragePermissionBanner()
         refreshContentSummary()
         launchButton.requestFocus()
@@ -449,6 +511,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 }
             }, 600L)
         }
+    }
+
+    private fun applyEarlyEnvOverrides(launchIntent: Intent?) {
+        val iniFile = File(filesDir, "dw8_docs/dw8_env_overrides.ini")
+        val intentEnv = launchIntent?.getStringExtra("dw8_env") ?: ""
+        try {
+            nativeApplyEnvOverrides(iniFile.absolutePath, intentEnv)
+        } catch (t: Throwable) {
+            android.util.Log.w("DW8JNI", "applyEarlyEnvOverrides failed: ${t.message}")
+        }
+    }
+
+    private fun registerBatteryReceiver() {
+        if (batteryReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(batteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(batteryReceiver, filter)
+        }
+        batteryReceiverRegistered = true
+        sticky?.let { batteryReceiver.onReceive(this, it) }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -487,27 +571,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 if (name.isNullOrBlank()) continue
                 val dst = File(prewarmDir, name)
                 if (!stampMatches || !dst.isFile || dst.length() <= 0L) {
-                    val tmp = File(prewarmDir, "$name.tmp")
-                    assets.open("prewarm/$name").use { input ->
-                        FileOutputStream(tmp).use { output ->
-                            input.copyTo(output, 64 * 1024)
-                            output.fd.sync()
-                        }
-                    }
-                    if (dst.exists()) {
-                        dst.delete()
-                    }
-                    if (!tmp.renameTo(dst)) {
-                        tmp.copyTo(dst, overwrite = true)
-                        tmp.delete()
-                    }
+                    val data = assets.open("prewarm/$name").use { it.readBytes() }
+                    AtomicFileUtil.writeAtomic(dst, data, AtomicPolicy.REGENERABLE_CACHE)
                 }
                 if (dst.isFile && dst.length() > 0L) {
                     readyCount++
                 }
             }
             if (!stampMatches && readyCount > 0) {
-                stampFile.writeText(stamp)
+                AtomicFileUtil.writeAtomicText(stampFile, stamp, AtomicPolicy.REGENERABLE_CACHE)
             }
             Os.setenv("DW8_PREWARM_DIR", prewarmDir.absolutePath, true)
             android.util.Log.i(
@@ -591,6 +663,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     override fun onResume() {
         super.onResume()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        audioFocusController?.register()
         nativeSetAppPaused(false)
         updateStoragePermissionBanner()
         refreshConnectedPads()
@@ -615,6 +688,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             backCallback = null
         }
+        if (batteryReceiverRegistered) {
+            try {
+                unregisterReceiver(batteryReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            batteryReceiverRegistered = false
+        }
+        audioFocusController?.unregister()
         inputManager?.unregisterInputDeviceListener(this)
         touchOverlay.setGameSessionActive(false)
         releaseHeldControls()
@@ -818,6 +899,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 showLauncherOverlay()
                 return true
             }
+            if (slot == 0 && isDown && st.selectHeld && keyCode == KeyEvent.KEYCODE_BUTTON_THUMBR) {
+                onMarkIssueClicked("Select+R3")
+                return true
+            }
 
             nativeOnPadButton(slot, btnIdx, isDown)
             if (keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
@@ -878,17 +963,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
 
         val slot = resolvePadSlot(event.deviceId)
         val st = padStates[slot]
+        val dev = InputDevice.getDevice(event.deviceId)
+        val dz = if (dev != null) {
+            GameSirX5LiteProfile.innerDeadzoneFor(dev.vendorId, dev.productId)
+        } else {
+            GameSirX5LiteProfile.HALL_INNER_DEADZONE
+        }
 
-        val lx = filterNoiseFloor(event.getAxisValue(MotionEvent.AXIS_X))
-        val ly = filterNoiseFloor(event.getAxisValue(MotionEvent.AXIS_Y))
+        val lx = filterNoiseFloor(event.getAxisValue(MotionEvent.AXIS_X), dz)
+        val ly = filterNoiseFloor(event.getAxisValue(MotionEvent.AXIS_Y), dz)
         val rx = filterNoiseFloor(pickDominantAxis(
             event.getAxisValue(MotionEvent.AXIS_Z),
             event.getAxisValue(MotionEvent.AXIS_RX)
-        ))
+        ), dz)
         val ry = filterNoiseFloor(pickDominantAxis(
             event.getAxisValue(MotionEvent.AXIS_RZ),
             event.getAxisValue(MotionEvent.AXIS_RY)
-        ))
+        ), dz)
 
         val lTrig = maxOf(
             event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
@@ -1046,8 +1137,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private fun pickDominantAxis(primary: Float, secondary: Float): Float =
         if (abs(primary) >= abs(secondary)) primary else secondary
 
-    private fun filterNoiseFloor(raw: Float): Float {
-        if (abs(raw) < 0.03f) return 0.0f
+    private fun filterNoiseFloor(raw: Float, deadzone: Float = GameSirX5LiteProfile.HALL_INNER_DEADZONE): Float {
+        if (abs(raw) < deadzone) return 0.0f
         return raw.coerceIn(-1.0f, 1.0f)
     }
 
@@ -1252,9 +1343,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             text = "Content: inspecting..."
             setTextColor(Color.parseColor("#A5D6A7"))
             textSize = 12f
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(4))
         }
         form.addView(contentStatusText)
+
+        recoveryBanner = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#10141B"))
+            setBackgroundColor(Color.parseColor("#FFB74D"))
+            textSize = 12f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { onExportDiagnosticsClicked() }
+        }
+        form.addView(recoveryBanner, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
 
         // --- Section 1: External DW8 Data Directory ---
         form.addView(makeSectionHeader("1. 外部游戏数据目录 (DW8 / RES / DW8_DLC_*.dpk / dw8_save)"))
@@ -1467,11 +1572,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         form.addView(seRow)
         form.addView(voiceRow)
 
-        // --- Section 6: PC Save Import / Export ---
-        form.addView(makeSectionHeader("6. 存档管理 (PC <-> Y700 save.dat)"))
+        // --- Section 6: PC Save Import / Export, Backup Time Machine & Diagnostics ---
+        form.addView(makeSectionHeader("6. 存档管理、备份与诊断 (PC <-> Y700 save.dat)"))
+        backupWarnBanner = TextView(this).apply {
+            text = SaveBackupManager.PRIVATE_FALLBACK_WARNING
+            setTextColor(Color.parseColor("#10141B"))
+            setBackgroundColor(Color.parseColor("#FFE082"))
+            textSize = 11f
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        form.addView(backupWarnBanner, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+
         val saveBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(2), 0, dp(8))
+            setPadding(0, dp(2), 0, dp(4))
         }
         importSaveButton = makeButton("Import PC Save") {
             launchImportSavePicker()
@@ -1484,6 +1601,39 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         })
         saveBtnRow.addView(exportSaveButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         form.addView(saveBtnRow)
+
+        val backupBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        backupNowButton = makeButton("Backup Now") {
+            val ok = nativeTriggerSaveBackup(true, "manual")
+            statusText.text = if (ok) "Save backup triggered" else "Save backup skipped/failed"
+        }
+        rollbackBackupButton = makeButton("Restore Backup...") {
+            showSaveBackupsDialog()
+        }
+        backupBtnRow.addView(backupNowButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        backupBtnRow.addView(rollbackBackupButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        form.addView(backupBtnRow)
+
+        val diagBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        exportDiagButton = makeButton("Export Diag ZIP") {
+            onExportDiagnosticsClicked()
+        }
+        markIssueButton = makeButton("Mark Issue (Select+R3)") {
+            onMarkIssueClicked("button")
+        }
+        diagBtnRow.addView(exportDiagButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        diagBtnRow.addView(markIssueButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        form.addView(diagBtnRow)
 
         launcherScroll.addView(form)
         gameContainer.addView(launcherScroll)
@@ -1615,6 +1765,30 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 View.GONE
             }
         }
+
+        // Explicit audio resume banner when ACTION_AUDIO_BECOMING_NOISY fires (headset unplug)
+        noisyResumeBanner = Button(this).apply {
+            text = "音频输出已切换，已暂停音频 — 点击恢复"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#10141B"))
+            setBackgroundColor(Color.parseColor("#FFD54F"))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            visibility = View.GONE
+            setOnClickListener {
+                audioFocusController?.confirmNoisyResume()
+            }
+        }
+        rootFrame.addView(
+            noisyResumeBanner,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = dp(10)
+            }
+        )
 
         setContentView(rootFrame)
     }
@@ -1927,7 +2101,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                 movieSpinner.setSelection(0)
                 langSpinner.setSelection(1)
                 advancedGraphicsContainer.visibility = View.GONE
-                graphicsProfileSummary.text = "当前参数：3040×1904 原生直出 · 120Hz 2:1 锁 60 FPS · 16:10 Hor+ · 无 DRS/缩放"
+                graphicsProfileSummary.text = "当前参数：3040×1904 原生直出 · 120Hz 2:1 锁 60 FPS · 16:10 视口（待 Vert+） · 无 DRS/缩放"
             }
             1 -> {
                 resSpinner.setSelection(10) // 3040x1904
@@ -1990,13 +2164,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     }
 
     private fun updateActionButtonsEnabled() {
-        val idle = !gameRunning && !stoppingInProgress && !extractingInProgress
+        val idle = !gameRunning && !stoppingInProgress && !extractingInProgress && !nativeIsGameRunning()
         btnInitDriver.isEnabled = idle
         btnInitDriver.alpha = if (idle) 1.0f else 0.5f
         importSaveButton.isEnabled = idle
         importSaveButton.alpha = if (idle) 1.0f else 0.5f
         exportSaveButton.isEnabled = idle
         exportSaveButton.alpha = if (idle) 1.0f else 0.5f
+        if (::backupNowButton.isInitialized) {
+            backupNowButton.isEnabled = idle
+            backupNowButton.alpha = if (idle) 1.0f else 0.5f
+        }
+        if (::rollbackBackupButton.isInitialized) {
+            rollbackBackupButton.isEnabled = idle
+            rollbackBackupButton.alpha = if (idle) 1.0f else 0.5f
+        }
         if (::pickArchiveButton.isInitialized) {
             pickArchiveButton.isEnabled = idle
             pickArchiveButton.alpha = if (idle) 1.0f else 0.5f
@@ -2039,9 +2221,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     }
 
     private fun updateStoragePermissionBanner() {
-        if (!::grantStorageButton.isInitialized) return
-        grantStorageButton.visibility =
-            if (needsAllFilesAccess(currentGameDir)) View.VISIBLE else View.GONE
+        val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+        if (::grantStorageButton.isInitialized) {
+            grantStorageButton.visibility =
+                if (needsAllFilesAccess(currentGameDir)) View.VISIBLE else View.GONE
+        }
+        if (::backupWarnBanner.isInitialized) {
+            backupWarnBanner.visibility = if (!hasAllFiles) View.VISIBLE else View.GONE
+        }
     }
 
     private fun refreshContentSummary() {
@@ -2217,39 +2408,92 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         return try {
             val dst = getInternalSaveFile()
             dst.parentFile?.mkdirs()
-            val tmp = File(dst.parentFile, "save.dat.import.tmp")
+            val bufStream = java.io.ByteArrayOutputStream()
             var total = 0L
             contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > MAX_SAVE_BYTES) {
-                            throw IllegalStateException("File exceeds 16 MiB save limit")
-                        }
-                        output.write(buf, 0, n)
+                val chunk = ByteArray(16384)
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_SAVE_BYTES) {
+                        throw IllegalStateException("File exceeds 16 MiB save limit")
                     }
-                    output.fd.sync()
+                    bufStream.write(chunk, 0, n)
                 }
             } ?: return "ERROR: Cannot open selected save file"
 
             if (total <= 0L) {
-                tmp.delete()
                 return "ERROR: Selected save.dat is empty"
             }
-            if (dst.exists() && dst.length() > 0L) {
-                val bak = File(dst.parentFile, "save.dat.bak")
-                dst.copyTo(bak, overwrite = true)
+            if (!AtomicFileUtil.writeAtomic(dst, bufStream.toByteArray(), AtomicPolicy.CRITICAL_DATA)) {
+                return "ERROR: Atomic write failed for save.dat"
             }
-            if (!tmp.renameTo(dst)) {
-                tmp.copyTo(dst, overwrite = true)
-                tmp.delete()
-            }
-            "Imported save.dat ($total bytes, previous backed up to save.dat.bak)"
+            // Immediate backup bypassing debounce on SAF import
+            nativeTriggerSaveBackup(true, "saf_import")
+            "Imported save.dat ($total bytes, atomic + backup triggered)"
         } catch (e: Exception) {
             "ERROR importing save: ${e.message}"
+        }
+    }
+
+    private fun showSaveBackupsDialog() {
+        if (gameRunning || stoppingInProgress || nativeIsGameRunning()) {
+            statusText.text = "Cannot rollback backup while game is running"
+            return
+        }
+        val json = nativeListSaveBackupsJson()
+        val slotMatches = Regex("\"slot_id\"\\s*:\\s*\"([^\"]+)\"").findAll(json)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+        if (slotMatches.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("存档备份")
+                .setMessage("暂无可恢复的备份槽位。")
+                .setPositiveButton("确定", null)
+                .show()
+            return
+        }
+        val items = slotMatches.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择要恢复的备份槽位")
+            .setItems(items) { _, which ->
+                val res = nativeRollbackSaveBackup(items[which])
+                statusText.text = "Rollback(${items[which]}): $res"
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun onExportDiagnosticsClicked() {
+        val preInfo = nativeExportDiagnosticsZip("pending").split('\t')
+        val buildId = preInfo.getOrNull(0).orEmpty().ifBlank { "unknown" }
+        DiagnosticsExporter.exportDiagnosticsZipAsync(
+            context = this,
+            buildId = buildId,
+            includeSave = false
+        ) { result ->
+            runOnUiThread {
+                result.onSuccess { file ->
+                    statusText.text = "Diag ZIP exported: ${file.absolutePath}"
+                    if (::recoveryBanner.isInitialized) {
+                        recoveryBanner.visibility = View.GONE
+                    }
+                }.onFailure { err ->
+                    statusText.text = "ERROR exporting diag ZIP: ${err.message}"
+                }
+            }
+        }
+    }
+
+    private fun onMarkIssueClicked(label: String) {
+        val stateJson = nativeMarkIssue(label)
+        val dir = DiagnosticsExporter.markIssue(this, label, stateJson = stateJson)
+        runOnUiThread {
+            if (::statusText.isInitialized) {
+                statusText.text = "Marked issue: ${dir.name}"
+            }
         }
     }
 

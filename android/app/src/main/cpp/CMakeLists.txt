@@ -50,7 +50,7 @@ option(DW8_LINK_LIFTED_ARCHIVE "Link prebuilt build/android_arm64/libdw8_lifted_
 option(DW8_LINK_RUNTIME        "Compile and link dw8-recomp runtime C/C++ shims" ON)
 option(DW8_ENABLE_THINLTO      "Enable Clang ThinLTO across runtime and lifted archive" OFF)
 
-set(DW8_ARM64_ISA_FLAGS "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4"
+set(DW8_ARM64_ISA_FLAGS "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
     CACHE STRING "ARM64 ISA/tuning flags for Snapdragon 8 Elite Gen 5 (SM8850P, Oryon)")
 separate_arguments(DW8_ARM64_ISA_FLAGS_LIST NATIVE_COMMAND "${DW8_ARM64_ISA_FLAGS}")
 
@@ -183,6 +183,9 @@ if(DW8_LINK_RUNTIME)
     target_compile_definitions(dw8_runtime PUBLIC
         ${DW8_MOD_COMPILE_DEFS}
     )
+    target_compile_definitions(dw8_runtime PRIVATE
+        DW8_USE_FIXED_X28=1
+    )
     target_compile_options(dw8_runtime PRIVATE
         -O3
         -fPIC
@@ -214,11 +217,21 @@ endif()
 
 # ---------------------------------------------------------------------------
 # 4. Main JNI shared library: libdw8recomp.so
-#    Note: jni_bridge.cpp is an external JNI/OS boundary and is compiled
-#    WITHOUT -ffixed-x28 per SPEC §4.2.2 (uses x28 trampolines at entry/exit).
+#    Note: jni_bridge.cpp, dw8_crash_handler.c, and dw8_ring_log.c are
+#    compiled WITHOUT -ffixed-x28 / DW8_USE_FIXED_X28 per SPEC §4.2.2 & §9.1.
 # ---------------------------------------------------------------------------
 add_library(dw8recomp SHARED
     jni_bridge.cpp
+    "${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
+    "${DW8_RUNTIME_DIR}/debug/dw8_ring_log.c"
+)
+
+target_include_directories(dw8recomp PRIVATE
+    "${DW8_RUNTIME_DIR}/debug"
+)
+
+set_source_files_properties("${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
+    PROPERTIES COMPILE_OPTIONS "-Wframe-larger-than=4096"
 )
 
 target_compile_options(dw8recomp PRIVATE
@@ -234,10 +247,12 @@ target_compile_options(dw8recomp PRIVATE
     -Wno-unused-parameter
 )
 
-# Force DT_NEEDED: libvulkan.so despite NDK LLD --as-needed default, and
-# export native window / Vulkan bridge accessors in .dynsym.
+# Force DT_NEEDED: libvulkan.so despite NDK LLD --as-needed default, emit SHA-1
+# GNU build-id for symbolization archival, and export native window / lease /
+# Vulkan bridge accessors in .dynsym.
 target_link_options(dw8recomp PRIVATE
     ${DW8_LTO_FLAGS}
+    "-Wl,--build-id=sha1"
     "-Wl,--gc-sections"
     "-Wl,--no-as-needed"
     "-lvulkan"
@@ -247,6 +262,10 @@ target_link_options(dw8recomp PRIVATE
     "-Wl,--export-dynamic-symbol=dw8_android_get_native_window"
     "-Wl,--export-dynamic-symbol=dw8_android_get_window_size"
     "-Wl,--export-dynamic-symbol=dw8_android_get_surface_generation"
+    "-Wl,--export-dynamic-symbol=dw8_android_acquire_window_for_present"
+    "-Wl,--export-dynamic-symbol=dw8_android_release_window_after_present"
+    "-Wl,--export-dynamic-symbol=dw8_android_is_surface_gen_stale"
+    "-Wl,--export-dynamic-symbol=dw8_android_get_active_bound_gen"
     "-Wl,--export-dynamic-symbol=dw8_android_begin_present"
     "-Wl,--export-dynamic-symbol=dw8_android_end_present"
     "-Wl,--export-dynamic-symbol=dw8_android_is_game_running"

@@ -57,8 +57,13 @@ done
 C_SOURCES+=("${MOD_C_SOURCES[@]}")
 CXX_SOURCES+=("${MOD_CXX_SOURCES[@]}")
 
-BASE_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge"
+BASE_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
 CXX_INC="${BASE_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
+
+DEBUG_C_SOURCES=(
+    "runtime/debug/dw8_crash_handler.c"
+    "runtime/debug/dw8_ring_log.c"
+)
 
 build_and_archive() {
     local mode="$1"
@@ -72,6 +77,16 @@ build_and_archive() {
     for src in "${C_SOURCES[@]}"; do
         local obj="${out_dir}/obj/$(basename "${src}").o"
         ${CC} ${cflags} -c "${REPO_ROOT}/${src}" -o "${obj}"
+        objs+=("${obj}")
+    done
+    echo "[san:${mode}] Compiling non-x28 debug observability C sources..."
+    for src in "${DEBUG_C_SOURCES[@]}"; do
+        local obj="${out_dir}/obj/$(basename "${src}").o"
+        local extra_w=""
+        if [[ "${src}" == "runtime/debug/dw8_crash_handler.c" ]]; then
+            extra_w="-Wframe-larger-than=4096"
+        fi
+        ${CC} ${cflags} ${extra_w} -c "${REPO_ROOT}/${src}" -o "${obj}"
         objs+=("${obj}")
     done
     echo "[san:${mode}] Compiling C++ sources..."

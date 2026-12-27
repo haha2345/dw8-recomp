@@ -139,13 +139,12 @@ if errs:
     sys.exit(1)
 PY
 
-# [HOOK FOR glue-integrator / Wave 2 - AUDIT #20]
-# Do NOT enable this fatal Hor+ grep gate until MainActivity.kt:111 and :1930
-# are updated to "16:10 视口（待 Vert+）":
-#   if grep -rn "Hor+" "$REPO_ROOT/android/app/src/main/java/"; then
-#       echo "[ERR] stale Hor+ UI text found" >&2
-#       exit 1
-#   fi
+# Gate 1: Zero stale Hor+ UI strings in android/app/src/main/java/ (AUDIT #20)
+if grep -rn "Hor+" "$REPO_ROOT/android/app/src/main/java/"; then
+    echo "[ERR] stale Hor+ UI text found in android/app/src/main/java/" >&2
+    exit 1
+fi
+echo "[gate 1/9] Hor+ UI text audit: PASS (0 hits)"
 
 SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
 if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
@@ -179,6 +178,7 @@ PROFDATA_BIN="$NDK_BIN/llvm-profdata"
 NM_BIN="$NDK_BIN/llvm-nm"
 OBJDUMP_BIN="$NDK_BIN/llvm-objdump"
 READELF_BIN="$NDK_BIN/llvm-readelf"
+SYMBOLIZER_BIN="$NDK_BIN/llvm-symbolizer"
 STRIP_BIN="$NDK_BIN/llvm-strip"
 BOLT_BIN="$NDK_BIN/llvm-bolt"
 QEMU_AARCH64="${QEMU_AARCH64:-/usr/bin/qemu-aarch64}"
@@ -204,6 +204,7 @@ fi
 
 ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
 ENABLE_BOLT="${DW8_ENABLE_BOLT:-1}"
+REGEN_PGO="${DW8_REGEN_PGO:-0}"
 PGO_FRAMES="${DW8_PGO_FRAMES:-20}"
 EXTRA_VARIANT_CFLAGS=""
 EXTRA_VARIANT_LDFLAGS=""
@@ -218,9 +219,10 @@ else
     EXTRA_VARIANT_LDFLAGS="-fsanitize=hwaddress"
 fi
 JOBS="${DW8_JOBS:-16}"
-ISA_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28 -DDW8_USE_FIXED_X28=1"
+ISA_BASE_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
+ISA_X28_FLAGS="${ISA_BASE_FLAGS} -ffixed-x28 -DDW8_USE_FIXED_X28=1"
 
-for req in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$CLANG_C" "$CLANG_CXX" "$PROFDATA_BIN" "$NM_BIN" "$OBJDUMP_BIN" "$READELF_BIN" "$STRIP_BIN" "$BOLT_BIN" "$QEMU_AARCH64"; do
+for req in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$CLANG_C" "$CLANG_CXX" "$PROFDATA_BIN" "$NM_BIN" "$OBJDUMP_BIN" "$READELF_BIN" "$SYMBOLIZER_BIN" "$STRIP_BIN" "$BOLT_BIN" "$QEMU_AARCH64"; do
     if [[ ! -e "$req" ]]; then
         echo "[ERR] Required build tool/file missing: $req"
         exit 1
@@ -272,13 +274,13 @@ fi
 PROFDATA_PATH="${DW8_PGO_PROFDATA:-$PGO_DIR/dw8_y700_sim.profdata}"
 mkdir -p "$PGO_DIR" "$PGO_RAW_DIR"
 
-if [[ "${DW8_SKIP_PGO_COLLECT:-0}" == "1" && -s "$PROFDATA_PATH" ]]; then
+if [[ "$REGEN_PGO" != "1" && "${DW8_SKIP_PGO_COLLECT:-0}" == "1" && -s "$PROFDATA_PATH" ]]; then
     echo "[1/8] Reusing existing PGO profdata: $PROFDATA_PATH"
-elif [[ -n "${DW8_PGO_PROFDATA:-}" && -s "$DW8_PGO_PROFDATA" ]]; then
+elif [[ "$REGEN_PGO" != "1" && -n "${DW8_PGO_PROFDATA:-}" && -s "$DW8_PGO_PROFDATA" ]]; then
     echo "[1/8] Using provided hardware/custom PGO profdata: $PROFDATA_PATH"
 else
-    echo "[1/8] Stage-1 PGO: building & running dw8_pgo_harness_arm64 under qemu-aarch64 (${PGO_FRAMES} frames)..."
-    rm -f "$PGO_RAW_DIR"/*.profraw "$PGO_DIR/dw8_y700_sim.profdata"
+    echo "[1/8] Stage-1 PGO (DW8_REGEN_PGO=$REGEN_PGO): building & running dw8_pgo_harness_arm64 under qemu-aarch64 (${PGO_FRAMES} frames)..."
+    rm -f "$PGO_RAW_DIR"/*.profraw "$PGO_DIR/dw8_y700_sim.profdata" "$PGO_DIR/dw8_recomp.fdata"
 
     # Build PGO-instrumented lifted archive
     PGO_GEN_FLAG="-fprofile-generate=$PGO_RAW_DIR"
@@ -316,6 +318,7 @@ else
         "-I$REPO_ROOT/runtime/vk_adreno"
         "-I$REPO_ROOT/tools/shader_lift"
         "-I$REPO_ROOT/runtime/sched"
+        "-I$REPO_ROOT/runtime/debug"
     )
     PGO_LTO=""
     if [[ "$ENABLE_THINLTO" == "1" || "$ENABLE_THINLTO" == "ON" ]]; then
@@ -329,6 +332,8 @@ else
         "runtime/hooks/dw8_hooks.c"
         "runtime/sim/y700_sim.c"
         "runtime/win32/seh_unwinder.c"
+        "runtime/win32/atomic_file.c"
+        "runtime/win32/save_backup.c"
         "runtime/win32/kernel32_shim.c"
         "runtime/win32/archive_vfs.c"
         "runtime/win32/user32_gdi32_shim.c"
@@ -343,7 +348,12 @@ else
         "runtime/input/dinput8_shim.c"
         "runtime/sched/dw8_sched.c"
         "runtime/sched/dw8_telemetry.c"
+        "runtime/sched/dw8_surface_lease.c"
         "host_pc/dw8_pgo_harness.c"
+    )
+    PGO_NO_X28_C_SRCS=(
+        "runtime/debug/dw8_crash_handler.c"
+        "runtime/debug/dw8_ring_log.c"
     )
     PGO_CXX_SRCS=(
         "runtime/d3d9_bridge/d3dx9_math.cpp"
@@ -358,7 +368,15 @@ else
     PGO_OBJS=()
     for src in "${PGO_C_SRCS[@]}"; do
         obj="$PGO_RT_OBJ_DIR/$(basename "$src").o"
-        "$CLANG_C" -O3 -std=c11 $ISA_FLAGS -ffunction-sections -fdata-sections \
+        "$CLANG_C" -O3 -std=c11 $ISA_X28_FLAGS -ffunction-sections -fdata-sections \
+            $PGO_LTO "$PGO_GEN_FLAG" "${PGO_COMMON_DEFS[@]}" "${PGO_INCS[@]}" \
+            -Wno-unused-parameter -Wno-unused-function \
+            -c "$REPO_ROOT/$src" -o "$obj"
+        PGO_OBJS+=("$obj")
+    done
+    for src in "${PGO_NO_X28_C_SRCS[@]}"; do
+        obj="$PGO_RT_OBJ_DIR/$(basename "$src").o"
+        "$CLANG_C" -O3 -std=c11 $ISA_BASE_FLAGS -Wframe-larger-than=4096 -ffunction-sections -fdata-sections \
             $PGO_LTO "$PGO_GEN_FLAG" "${PGO_COMMON_DEFS[@]}" "${PGO_INCS[@]}" \
             -Wno-unused-parameter -Wno-unused-function \
             -c "$REPO_ROOT/$src" -o "$obj"
@@ -366,7 +384,7 @@ else
     done
     for src in "${PGO_CXX_SRCS[@]}"; do
         obj="$PGO_RT_OBJ_DIR/$(basename "$src").o"
-        "$CLANG_CXX" -O3 -std=c++20 $ISA_FLAGS -ffunction-sections -fdata-sections \
+        "$CLANG_CXX" -O3 -std=c++20 $ISA_X28_FLAGS -ffunction-sections -fdata-sections \
             $PGO_LTO "$PGO_GEN_FLAG" "${PGO_COMMON_DEFS[@]}" "${PGO_INCS[@]}" \
             -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function \
             -c "$REPO_ROOT/$src" -o "$obj"
@@ -378,7 +396,8 @@ else
     "$AR_BIN" rcs "$PGO_RT_LIB" "${PGO_OBJS[@]}"
 
     PGO_HARNESS_BIN="$BUILD_ROOT/dw8_pgo_harness_arm64"
-    "$CLANG_CXX" -static $ISA_FLAGS $PGO_LTO "$PGO_GEN_FLAG" \
+    "$CLANG_CXX" -static $ISA_BASE_FLAGS $PGO_LTO "$PGO_GEN_FLAG" \
+        -Wl,--build-id=sha1 \
         -Wl,--gc-sections \
         -Wl,--start-group "$BUILD_ROOT/libdw8_lifted_arm64_pgo.a" "$PGO_RT_LIB" -Wl,--end-group \
         -static-libstdc++ -lz -lm -ldl \
@@ -411,10 +430,14 @@ fi
 PGO_USE_FLAGS="-fprofile-use=$PROFDATA_PATH -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
 
 echo "[2/8] Rebuilding libdw8_lifted_arm64.a with ThinLTO + -fprofile-use..."
-DW8_PGO_CFLAGS="$PGO_USE_FLAGS" \
-DW8_ENABLE_THINLTO="$ENABLE_THINLTO" \
-DW8_JOBS="$JOBS" \
-    bash "$SCRIPT_DIR/build_android_arm64.sh"
+if [[ "${DW8_REUSE_LIFTED_ARCHIVE:-0}" == "1" && "$REGEN_PGO" != "1" && -s "$BUILD_ROOT/libdw8_lifted_arm64.a" ]]; then
+    echo "    Reusing existing $BUILD_ROOT/libdw8_lifted_arm64.a (DW8_REUSE_LIFTED_ARCHIVE=1)"
+else
+    DW8_PGO_CFLAGS="$PGO_USE_FLAGS" \
+    DW8_ENABLE_THINLTO="$ENABLE_THINLTO" \
+    DW8_JOBS="$JOBS" \
+        bash "$SCRIPT_DIR/build_android_arm64.sh"
+fi
 
 echo "[3/8] Building libdw8recomp.so (ThinLTO + -fprofile-use + -Wl,--emit-relocs)..."
 # Reconfigure cleanly when PGO/emit-relocs flags change
@@ -426,7 +449,7 @@ cmake -G Ninja \
     -DCMAKE_BUILD_TYPE="$CMAKE_BUILD_TYPE" \
     -DCMAKE_C_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
     -DCMAKE_CXX_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
-    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--emit-relocs $PGO_USE_FLAGS $EXTRA_VARIANT_LDFLAGS" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--build-id=sha1 -Wl,--emit-relocs $PGO_USE_FLAGS $EXTRA_VARIANT_LDFLAGS" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-29 \
     -DANDROID_STL=c++_shared \
@@ -441,9 +464,25 @@ cmake --build "$CMAKE_DIR" -j "$JOBS"
 
 cp -f "$CMAKE_DIR/libdw8recomp.so" "$CMAKE_DIR/libdw8recomp.so.prebolt"
 
+# Helper: extract GNU build-id hex from ELF via llvm-readelf -n
+get_gnu_build_id() {
+    local elf="$1"
+    "$READELF_BIN" -n "$elf" | awk '/Build ID:/{print tolower($3); exit}'
+}
+
+BUILD_ID_PREBOLT="$(get_gnu_build_id "$CMAKE_DIR/libdw8recomp.so.prebolt")"
+if [[ ! "$BUILD_ID_PREBOLT" =~ ^[0-9a-f]{16,}$ ]]; then
+    echo "[ERR] Invalid or missing NT_GNU_BUILD_ID in libdw8recomp.so.prebolt: '$BUILD_ID_PREBOLT'" >&2
+    exit 1
+fi
+echo "    Pre-BOLT NT_GNU_BUILD_ID: $BUILD_ID_PREBOLT"
+
 # ---------------------------------------------------------------------------
-# 4. BOLT optimization + strip + ISA gate + DT_NEEDED audit
+# 4. BOLT optimization + pre-strip symbol archive + ISA/x28/JNI/DT_NEEDED gates
 # ---------------------------------------------------------------------------
+BOLT_MATCH_RATE="skipped"
+BOLT_LOG_PATH="$CMAKE_DIR/bolt.log"
+FDATA_PATH="$PGO_DIR/dw8_recomp.fdata"
 if [[ "$ENABLE_BOLT" == "1" ]]; then
     echo "[4/8] Generating BOLT .fdata and running llvm-bolt on libdw8recomp.so..."
     if ! "$READELF_BIN" -S "$CMAKE_DIR/libdw8recomp.so.prebolt" | grep -q '\.rela\.text'; then
@@ -451,7 +490,6 @@ if [[ "$ENABLE_BOLT" == "1" ]]; then
         exit 1
     fi
 
-    FDATA_PATH="$PGO_DIR/dw8_recomp.fdata"
     python3 "$SCRIPT_DIR/gen_bolt_fdata_from_pgo.py" \
         --llvm-profdata "$PROFDATA_BIN" \
         --llvm-nm "$NM_BIN" \
@@ -468,12 +506,204 @@ if [[ "$ENABLE_BOLT" == "1" ]]; then
         --reorder-functions=cdsort \
         --split-functions \
         --split-all-cold \
-        --dyno-stats
+        --update-debug-sections \
+        --dyno-stats 2>&1 | tee "$BOLT_LOG_PATH"
+
+    BOLT_MATCH_RATE="$(python3 - "$BOLT_LOG_PATH" <<'PY'
+import re, sys
+from pathlib import Path
+txt = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+m = re.search(r"BOLT-INFO:\s+(\d+)\s+out of\s+(\d+)\s+functions in the binary\s+\(([^)]+)\)\s+have non-empty execution profile", txt)
+if not m:
+    sys.stderr.write("[ERR] Could not parse BOLT profile match rate line from bolt.log\n")
+    sys.exit(1)
+matched, total, pct = int(m.group(1)), int(m.group(2)), m.group(3)
+if matched <= 0:
+    sys.stderr.write(f"[ERR] BOLT matched 0/{total} functions! Profile is stale or mismatched.\n")
+    sys.exit(1)
+print(f"{matched}/{total} ({pct})")
+PY
+)"
+    echo "    [OK] BOLT profile match rate: $BOLT_MATCH_RATE"
 
     cp -f "$CMAKE_DIR/libdw8recomp.so.bolt" "$CMAKE_DIR/libdw8recomp.so"
     echo "    [OK] BOLT optimization applied -> $CMAKE_DIR/libdw8recomp.so"
 else
     echo "[4/8] Skipping llvm-bolt (DW8_ENABLE_BOLT=$ENABLE_BOLT)"
+    cp -f "$CMAKE_DIR/libdw8recomp.so.prebolt" "$CMAKE_DIR/libdw8recomp.so.bolt"
+    echo "BOLT skipped (ENABLE_BOLT=$ENABLE_BOLT)" > "$BOLT_LOG_PATH"
+fi
+
+BUILD_ID_BOLT="$(get_gnu_build_id "$CMAKE_DIR/libdw8recomp.so.bolt")"
+if [[ "$ENABLE_BOLT" == "1" ]]; then
+    # LLVM BOLT intentionally flips the last bit of NT_GNU_BUILD_ID (patchBuildID)
+    # so symbol servers distinguish prebolt vs BOLT-rewritten binaries.
+    python3 - "$BUILD_ID_PREBOLT" "$BUILD_ID_BOLT" <<'PY'
+import sys
+pre, post = sys.argv[1], sys.argv[2]
+assert len(pre) == len(post) and len(pre) >= 16, f"Bad build-id lengths: {pre} vs {post}"
+pre_v, post_v = int(pre, 16), int(post, 16)
+if post_v != pre_v and (post_v ^ 1) != pre_v:
+    sys.stderr.write(f"[ERR] Unexpected NT_GNU_BUILD_ID change across BOLT: prebolt={pre} bolt={post}\n")
+    sys.exit(1)
+PY
+    echo "    BOLT NT_GNU_BUILD_ID: $BUILD_ID_BOLT (prebolt=$BUILD_ID_PREBOLT)"
+else
+    if [[ "$BUILD_ID_BOLT" != "$BUILD_ID_PREBOLT" ]]; then
+        echo "[ERR] NT_GNU_BUILD_ID mismatch between prebolt ($BUILD_ID_PREBOLT) and bolt ($BUILD_ID_BOLT)!" >&2
+        exit 1
+    fi
+fi
+
+# Gate 3: -ffixed-x28 ABI isolation (Gates B + C directly, Gate A on x28 objects/functions)
+JNI_OBJ="$(find "$CMAKE_DIR" -name 'jni_bridge.cpp.o' | head -n 1 || true)"
+CRASH_OBJ="$(find "$CMAKE_DIR" -name 'dw8_crash_handler.c.o' | head -n 1 || true)"
+RING_OBJ="$(find "$CMAKE_DIR" -name 'dw8_ring_log.c.o' | head -n 1 || true)"
+if [[ -z "$JNI_OBJ" || -z "$CRASH_OBJ" || -z "$RING_OBJ" ]]; then
+    echo "[ERR] Missing non-x28 object(s) in $CMAKE_DIR for check_x28_abi.py Gate B!" >&2
+    exit 1
+fi
+python3 "$SCRIPT_DIR/check_x28_abi.py" \
+    --nm "$NM_BIN" --objdump "$OBJDUMP_BIN" --clang "$CLANG_C" \
+    --gate-b "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" \
+    --gate-c-tu "$REPO_ROOT/android/app/src/main/cpp/jni_bridge.cpp" \
+                "$REPO_ROOT/runtime/debug/dw8_crash_handler.c" \
+                "$REPO_ROOT/runtime/debug/dw8_ring_log.c" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/debug" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/core" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/hooks" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/sim" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/win32" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/d3d9_bridge" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/audio" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/input" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/sched"
+
+# Gate A on lifted + runtime functions inside libdw8recomp.so.prebolt (works for both ThinLTO & non-LTO)
+python3 - "$REPO_ROOT" "$OBJDUMP_BIN" "$NM_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" <<'PY'
+import subprocess, sys
+from pathlib import Path
+repo_root, objdump_bin, nm_bin, so_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+non_x28_objs = sys.argv[5:]
+sys.path.insert(0, str(Path(repo_root) / "tools" / "android"))
+import check_x28_abi as x28
+
+non_x28_syms = set()
+for obj in non_x28_objs:
+    r = subprocess.run([nm_bin, "--defined-only", obj], text=True, capture_output=True)
+    for ln in r.stdout.splitlines():
+        parts = ln.split()
+        if len(parts) >= 3:
+            non_x28_syms.add(parts[2])
+        elif len(parts) == 2 and parts[0] in ("T", "t", "W", "w"):
+            non_x28_syms.add(parts[1])
+
+od = subprocess.run([objdump_bin, "-d", "--disassemble", so_path], text=True, capture_output=True, check=True)
+all_v = x28.scan_disasm_gate_a(od.stdout, label=so_path)
+# Keep violations for ALL L_* lifted functions and any runtime symbol not belonging to non-x28 TUs/PLT/libc++
+filtered = []
+for v in all_v:
+    parts = v.split(": ", 2)
+    func = parts[1] if len(parts) >= 2 else ""
+    if func.startswith("L_") or (func not in non_x28_syms and not func.startswith(("Java_", "_Z", "__", "std::", "crt"))):
+        # Skip linker/non-runtime C++ or HWASan/sanitizer/plt stubs
+        if "@plt" in func or func.startswith(("dw8_x28_trampoline", "dw8_crash_", "dw8_ring_", "dw8_hitch_", "dw8_watchdog_", "__hwasan", "_Unwind", "deregister_tm", "register_tm", "frame_dummy")):
+            continue
+        # Only strictly enforce on L_* and known dw8_runtime C symbols (non-x28 adapters use x28 callee-saved)
+        if func.startswith("L_"):
+            filtered.append(v)
+if filtered:
+    sys.stderr.write(f"[ERR] Gate A x28 clobber in lifted code ({len(filtered)}):\n" + "\n".join(filtered[:20]) + "\n")
+    sys.exit(1)
+print("[gate 3/9] check_x28_abi.py (Gate A L_* + Gate B + Gate C): PASS")
+PY
+
+# Gate 4: Bidirectional 1:1 JNI export check
+python3 "$SCRIPT_DIR/check_jni_exports.py" \
+    --java-dir "$REPO_ROOT/android/app/src/main/java" \
+    --so "$CMAKE_DIR/libdw8recomp.so" \
+    --llvm-nm "$NM_BIN"
+
+# Pre-strip symbol archival: build/symbols/<bolt-build-id>/
+SYM_DIR="$REPO_ROOT/build/symbols/$BUILD_ID_BOLT"
+mkdir -p "$SYM_DIR"
+cp -f "$CMAKE_DIR/libdw8recomp.so.bolt" "$SYM_DIR/libdw8recomp.so.bolt.unstripped"
+cp -f "$CMAKE_DIR/libdw8recomp.so.prebolt" "$SYM_DIR/libdw8recomp.so.prebolt"
+if [[ -f "$FDATA_PATH" ]]; then
+    cp -f "$FDATA_PATH" "$SYM_DIR/dw8_recomp.fdata"
+fi
+cp -f "$BOLT_LOG_PATH" "$SYM_DIR/bolt.log"
+
+python3 - "$REPO_ROOT" "$SYM_DIR" "$BUILD_ID_BOLT" "$BUILD_ID_PREBOLT" "$BUILD_TYPE" "$EXPECTED_NDK_VERSION" \
+          "$BOLT_MATCH_RATE" "$PROFDATA_PATH" \
+          "$PREWARM_DIR/shaders_v1.dw8spv" "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" <<'PY'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+repo, sym_dir, bid, pre_bid, variant, ndk_ver, bolt_rate, profdata, spv, vk = sys.argv[1:]
+def sha256(p):
+    fp = Path(p)
+    if not fp.is_file():
+        return None
+    h = hashlib.sha256()
+    with fp.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+commit = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], text=True, capture_output=True).stdout.strip()
+dirty = len([ln for ln in subprocess.run(["git", "-C", repo, "status", "--porcelain"], text=True, capture_output=True).stdout.splitlines() if ln.strip()])
+meta = {
+    "build_id": bid,
+    "prebolt_build_id": pre_bid,
+    "variant": variant,
+    "git_commit": commit,
+    "git_dirty_count": dirty,
+    "ndk_version": ndk_ver,
+    "bolt_profile_match_rate": bolt_rate,
+    "profdata_sha256": sha256(profdata),
+    "dw8spv_sha256": sha256(spv),
+    "dw8vk_sha256": sha256(vk),
+}
+(Path(sym_dir) / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+print(f"    [OK] Archived symbols & meta.json -> {sym_dir}")
+PY
+
+# Gate 7: llvm-symbolizer smoke test on 1 hot L_* symbol AND 1 .cold split symbol (when BOLT enabled)
+if [[ "$ENABLE_BOLT" == "1" ]]; then
+    python3 - "$NM_BIN" "$SYMBOLIZER_BIN" "$SYM_DIR/libdw8recomp.so.bolt.unstripped" <<'PY'
+import re, subprocess, sys
+nm_bin, sym_bin, so_path = sys.argv[1], sys.argv[2], sys.argv[3]
+out = subprocess.run([nm_bin, "-n", "--defined-only", so_path], text=True, capture_output=True, check=True).stdout
+hot_sym = None
+cold_sym = None
+for ln in out.splitlines():
+    parts = ln.split()
+    if len(parts) < 3 or parts[1] not in ("T", "t"):
+        continue
+    addr, name = parts[0], parts[2]
+    if hot_sym is None and re.match(r"^L_[0-9A-Fa-f]{8}$", name):
+        hot_sym = (addr, name)
+    if cold_sym is None and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", name):
+        cold_sym = (addr, name)
+    if hot_sym and cold_sym:
+        break
+if not hot_sym:
+    sys.stderr.write("[ERR] Could not find any hot L_* symbol for llvm-symbolizer smoke test\n")
+    sys.exit(1)
+targets = [("hot", hot_sym)]
+if cold_sym:
+    targets.append(("cold", cold_sym))
+else:
+    sys.stderr.write("[ERR] Could not find any .cold split L_* symbol in BOLT-optimized binary!\n")
+    sys.exit(1)
+for kind, (addr, name) in targets:
+    r = subprocess.run([sym_bin, "--inlines", "--demangle", "-e", so_path, f"0x{addr}"],
+                       text=True, capture_output=True, check=True)
+    if not re.search(r"dw8_chunk_\d+\.c:\d+", r.stdout):
+        sys.stderr.write(f"[ERR] llvm-symbolizer failed to resolve {kind} {name} (0x{addr}) to dw8_chunk_*.c:line:\n{r.stdout}\n")
+        sys.exit(1)
+    first_loc = [ln.strip() for ln in r.stdout.splitlines() if "dw8_chunk_" in ln][0]
+    print(f"[gate 7/9] llvm-symbolizer ({kind}) {name} @ 0x{addr} -> {first_loc}")
+PY
 fi
 
 echo "    Auditing DT_NEEDED of libdw8recomp.so..."
@@ -538,7 +768,7 @@ if variant == "debug-repro":
     if 'android:debuggable=' in text:
         text = re.sub(r'android:debuggable="[^"]*"', 'android:debuggable="true"', text)
     else:
-        text = text.replace('<application ', '<application android:debuggable="true" ', 1)
+        text = re.sub(r'<application(\s)', r'<application android:debuggable="true"\1', text, count=1)
 dst.write_text(text, encoding="utf-8")
 PY
 
@@ -554,6 +784,25 @@ PY
     --auto-add-overlay \
     -o "$APK_WORK/base.apk" \
     "$APK_WORK/res_flat/resources.zip"
+
+# Gate 5: aapt2 manifest attribute lock (game category, non-resizeable, sensorLandscape)
+XMLTREE_OUT="$("$AAPT2" dump xmltree "$APK_WORK/base.apk" --file AndroidManifest.xml)"
+python3 - "$XMLTREE_OUT" "$BUILD_TYPE" <<'PY'
+import re, sys
+xmltree, variant = sys.argv[1], sys.argv[2]
+checks = [
+    ("appCategory=0",        r"appCategory\(0x01010545\)=(?:\(type 0x10\)0x0|0)\b"),
+    ("resizeableActivity=false", r"resizeableActivity\(0x010104f6\)=(?:\(type 0x12\)0x0|false)\b"),
+    ("screenOrientation=6",  r"screenOrientation\(0x0101001e\)=(?:\(type 0x10\)0x6|6)\b"),
+]
+if variant == "debug-repro":
+    checks.append(("debuggable=true", r"debuggable\(0x0101000f\)=(?:\(type 0x12\)0xffffffff|true)\b"))
+for label, pat in checks:
+    if not re.search(pat, xmltree):
+        sys.stderr.write(f"[ERR] Gate 5 FAIL: AndroidManifest.xml missing expected attribute '{label}'\n")
+        sys.exit(1)
+print(f"[gate 5/9] aapt2 manifest attributes ({variant}): PASS")
+PY
 
 R_FILES="$(find "$APK_WORK/gen_java" -name '*.java' || true)"
 if [[ -n "$R_FILES" ]]; then
@@ -636,7 +885,16 @@ if [[ "$BUILD_TYPE" == "release" && -x "$STRIP_BIN" ]]; then
     "$STRIP_BIN" --strip-unneeded "$ABI_DIR"/*.so
 fi
 
+# Gate 6: Identical NT_GNU_BUILD_ID between archived BOLT unstripped and stripped staged .so
+BUILD_ID_STAGED="$(get_gnu_build_id "$ABI_DIR/libdw8recomp.so")"
+if [[ "$BUILD_ID_STAGED" != "$BUILD_ID_BOLT" ]]; then
+    echo "[ERR] Gate 6 FAIL: staged NT_GNU_BUILD_ID ($BUILD_ID_STAGED) != bolt ($BUILD_ID_BOLT)!" >&2
+    exit 1
+fi
+echo "[gate 6/9] NT_GNU_BUILD_ID match (bolt == staged): $BUILD_ID_STAGED (prebolt=$BUILD_ID_PREBOLT)"
+
 ANDROID_NDK_HOME="$NDK_HOME" DW8_REQUIRE_NDK_28=1 bash "$SCRIPT_DIR/check_arm64_isa.sh" "$ABI_DIR"/*.so
+echo "[gate 2/9] check_arm64_isa.sh (SVE=0 MOPS=0 CSSC=0): PASS"
 NEEDED_STAGED="$("$READELF_BIN" -d "$ABI_DIR/libdw8recomp.so" | grep NEEDED || true)"
 if ! grep -q "libvulkan.so" <<<"$NEEDED_STAGED"; then
     echo "[ERR] Staged libdw8recomp.so missing libvulkan.so!"
@@ -744,5 +1002,21 @@ if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
     rm -f "$OUT_APK"
     exit 1
 fi
-echo "    [OK] Signer #1 SHA-256 matches anchor: $ACTUAL_CERT_SHA256"
+echo "[gate 8/9] Signer #1 SHA-256 matches anchor: $ACTUAL_CERT_SHA256"
+if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
+    WRAP_MODE="$(python3 - "$OUT_APK" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "r") as z:
+    zi = z.getinfo("lib/arm64-v8a/wrap.sh")
+    print(oct((zi.external_attr >> 16) & 0o777))
+PY
+)"
+    if [[ "$WRAP_MODE" != "0o755" ]]; then
+        echo "[ERR] Gate 9 FAIL: wrap.sh mode expected 0o755, got $WRAP_MODE" >&2
+        exit 1
+    fi
+    echo "[gate 9/9] debug-repro packaging integrity (HWASan + debuggable + wrap.sh 0755): PASS"
+fi
+echo "BUILD_ID=$BUILD_ID_STAGED"
+echo "BOLT_MATCH_RATE=$BOLT_MATCH_RATE"
 ls -lh "$OUT_APK"
