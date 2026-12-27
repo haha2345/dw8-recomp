@@ -220,24 +220,24 @@ class TestThreeWaySourceTableGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _stage_source_table_fixture(root)
-            new_src = root / "runtime" / "d3d9_bridge" / "d3d9_fmt_table.c"
+            new_src = root / "runtime" / "d3d9_bridge" / "d3d9_mock_sync_probe.c"
             new_src.parent.mkdir(parents=True, exist_ok=True)
             new_src.write_text("/* stub */\n", encoding="utf-8")
             m2_cm = root / "cmake" / "m2_sources.cmake"
             m2_cm.write_text(
                 m2_cm.read_text(encoding="utf-8")
-                + '\nlist(APPEND DW8_MOD_RUNTIME_SOURCES "${DW8_REPO_ROOT}/runtime/d3d9_bridge/d3d9_fmt_table.c")\n',
+                + '\nlist(APPEND DW8_MOD_RUNTIME_SOURCES "${DW8_REPO_ROOT}/runtime/d3d9_bridge/d3d9_mock_sync_probe.c")\n',
                 encoding="utf-8",
             )
             res = pb.check_three_way_source_table(root)
             self.assertEqual(res["status"], "FAIL")
-            self.assertIn("d3d9_fmt_table.c", res["detail"])
+            self.assertIn("d3d9_mock_sync_probe.c", res["detail"])
 
     def test_add_synced_file_across_all_three_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _stage_source_table_fixture(root)
-            rel = "runtime/d3d9_bridge/d3d9_fmt_table.c"
+            rel = "runtime/d3d9_bridge/d3d9_mock_sync_probe.c"
             new_src = root / rel
             new_src.parent.mkdir(parents=True, exist_ok=True)
             new_src.write_text("/* stub */\n", encoding="utf-8")
@@ -1144,6 +1144,286 @@ class TestM22GatesDoubleBlind(unittest.TestCase):
             r_single = pb.check_m22_vk_strict_options_and_vvl(root, vvl_summary_path=vvl_sum, run_live_vk_probe=False)
             self.assertEqual(r_single["status"], "FAIL")
             self.assertIn("SpvCacheKey", r_single["detail"])
+
+
+class TestM26aGatesDoubleBlind(unittest.TestCase):
+    def _stage_m26a_fixture(self, root: Path) -> None:
+        _stage_source_table_fixture(root)
+        for rel in (
+            "runtime/d3d9_bridge/d3d9_fmt_table.h",
+            "runtime/d3d9_bridge/d3d9_fmt_table.c",
+            "runtime/d3d9_bridge/d3d9_shim.c",
+            "runtime/vk_adreno/vk_adreno_internal.h",
+            "runtime/vk_adreno/vk_adreno_core.cpp",
+            "runtime/vk_adreno/vk_adreno_ops.cpp",
+        ):
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def _valid_bc_report(self, **overrides: object) -> dict:
+        rep: dict = {
+            "status": "PASS",
+            "fmt_count": 57,
+            "has_texture_compression_bc": 1,
+            "psnr_db": {
+                "BC1_DXT1": 52.40,
+                "BC3_DXT5": 51.80,
+                "BC4_ATI1": 58.10,
+                "BC5_ATI2": 57.90,
+            },
+            "post_device_lost_psnr_db": {
+                "BC1_DXT1": 99.00,
+                "BC3_DXT5": 99.00,
+                "BC4_ATI1": 99.00,
+                "BC5_ATI2": 99.00,
+            },
+            "shadow_bytes_soft": 1048576,
+            "shadow_bytes_native": 196608,
+            "shadow_reduction_pct": 81.25,
+            "gpu_bytes_soft": 1048576,
+            "gpu_bytes_native": 196608,
+            "gpu_reduction_pct": 81.25,
+            "device_lost_recoveries": 1,
+            "vuid_errors": 0,
+            "sim_violations": 0,
+        }
+        rep.update(overrides)
+        return rep
+
+    def test_unified_fmt_table_and_three_way_sync_double_blind(self) -> None:
+        # Positive control on real repo
+        real_res = pb.check_m26a_unified_fmt_table_and_three_way_sync(REPO_ROOT)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+        self.assertIn("synced=33", real_res["detail"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m26a_fixture(root)
+            self.assertEqual(pb.check_m26a_unified_fmt_table_and_three_way_sync(root)["status"], "PASS")
+
+            # Fault 1: drop d3d9_fmt_table.c from host_pc/modules.d/m2.sh -> MUST FAIL
+            m2_sh = root / "host_pc" / "modules.d" / "m2.sh"
+            orig_m2_sh = m2_sh.read_text(encoding="utf-8")
+            m2_sh.write_text(orig_m2_sh.replace('"runtime/d3d9_bridge/d3d9_fmt_table.c"', ""), encoding="utf-8")
+            r1 = pb.check_m26a_unified_fmt_table_and_three_way_sync(root)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("m2.sh", r1["detail"])
+            m2_sh.write_text(orig_m2_sh, encoding="utf-8")
+
+            # Fault 2: revert G16R16F from 4B back to 2B in d3d9_fmt_table.c -> MUST FAIL
+            fmt_c = root / "runtime" / "d3d9_bridge" / "d3d9_fmt_table.c"
+            orig_fmt_c = fmt_c.read_text(encoding="utf-8")
+            fmt_c.write_text(
+                orig_fmt_c.replace(
+                    '{ DW8_D3DFMT_G16R16F,       "G16R16F",       1, 1,  4,',
+                    '{ DW8_D3DFMT_G16R16F,       "G16R16F",       1, 1,  2,',
+                ),
+                encoding="utf-8",
+            )
+            r2 = pb.check_m26a_unified_fmt_table_and_three_way_sync(root)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("DW8_D3DFMT_G16R16F", r2["detail"])
+
+            # Fault 3: revert R16F from 2B back to 4B in d3d9_fmt_table.c -> MUST FAIL
+            fmt_c.write_text(
+                orig_fmt_c.replace(
+                    '{ DW8_D3DFMT_R16F,          "R16F",          1, 1,  2,',
+                    '{ DW8_D3DFMT_R16F,          "R16F",          1, 1,  4,',
+                ),
+                encoding="utf-8",
+            )
+            r3 = pb.check_m26a_unified_fmt_table_and_three_way_sync(root)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("DW8_D3DFMT_R16F", r3["detail"])
+            fmt_c.write_text(orig_fmt_c, encoding="utf-8")
+
+            # Fault 4: strip dw8_d3d9_fmt_lookup from vk_adreno_ops.cpp -> MUST FAIL
+            ops_p = root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+            ops_p.write_text(ops_p.read_text(encoding="utf-8").replace("dw8_d3d9_fmt_lookup", "legacy_fmt_guess"), encoding="utf-8")
+            r4 = pb.check_m26a_unified_fmt_table_and_three_way_sync(root)
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("dw8_d3d9_fmt_lookup", r4["detail"])
+
+    def test_subres_parent_lock_offsets_and_com_header_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m26a_fixture(root)
+
+            mock_smoke_py = root / "mock_smoke.py"
+            mock_smoke_py.write_text(
+                "import sys\n"
+                "print('=== WP-A1: test_d3d9_com_header_no_glyph_collision ===')\n"
+                "print('=== ALL SMOKE TESTS PASSED ===')\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            if sys.platform == "win32":
+                smoke_wrap = root / "mock_smoke.cmd"
+                smoke_wrap.write_text(f'@"{sys.executable}" "{mock_smoke_py}" %*\r\n', encoding="utf-8")
+            else:
+                smoke_wrap = root / "mock_smoke.sh"
+                smoke_wrap.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_smoke_py}" "$@"\n', encoding="utf-8")
+                smoke_wrap.chmod(0o755)
+
+            # Positive control
+            ok_res = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            shim_p = root / "runtime" / "d3d9_bridge" / "d3d9_shim.c"
+            orig_shim = shim_p.read_text(encoding="utf-8")
+
+            # Fault 1: expand frozen 32B COM header to 36B -> MUST FAIL
+            shim_p.write_text(orig_shim.replace("dw8_com_alloc(32u)", "dw8_com_alloc(36u)", 1), encoding="utf-8")
+            r1 = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("32u", r1["detail"])
+
+            # Fault 2: drop d3d9_subres_parent_get from vol_GetContainer -> MUST FAIL
+            shim_p.write_text(
+                orig_shim.replace(
+                    "if (is_valid_guest_com_va_c(self) && d3d9_subres_parent_get(self, &sp) &&",
+                    "if (0 &&",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r2 = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("vol_GetContainer", r2["detail"])
+
+            # Fault 3: drop pBox byte offset from stub_lock_box_fallback -> MUST FAIL
+            shim_p.write_text(
+                orig_shim.replace(
+                    "uint32_t pbits = d3d9_apply_box_offset(buf, sz, fmt, mw, mh, md, row_pitch, slice_pitch, box);",
+                    "uint32_t pbits = buf;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r3 = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("LockBox", r3["detail"])
+            shim_p.write_text(orig_shim, encoding="utf-8")
+
+            # Fault 4: re-introduce level != 0 rejection in dw8_vk_upload_volume_box -> MUST FAIL
+            ops_p = root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+            orig_ops = ops_p.read_text(encoding="utf-8")
+            ops_p.write_text(
+                orig_ops.replace(
+                    "uint32_t w, uint32_t h, uint32_t depth, uint32_t d3d_fmt) {\n    using namespace dw8::vk;",
+                    "uint32_t w, uint32_t h, uint32_t depth, uint32_t d3d_fmt) {\n    using namespace dw8::vk;\n    if (level != 0u) return 0;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r4 = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("level != 0", r4["detail"])
+            ops_p.write_text(orig_ops, encoding="utf-8")
+
+            # Fault 5: smoke_test COM header collision failure -> MUST FAIL
+            mock_smoke_py.write_text("import sys\nprint('FAIL glyph collision')\nsys.exit(1)\n", encoding="utf-8")
+            r5 = pb.check_m26a_subres_parent_lock_offsets_and_com_header(root, smoke_bin=smoke_wrap, run_smoke=True)
+            self.assertEqual(r5["status"], "FAIL")
+            self.assertIn("smoke_test failed", r5["detail"])
+
+    def test_native_bc_swizzle_psnr_and_vvl_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m26a_fixture(root)
+            rep_p = root / "bc_report.json"
+            vvl_p = root / "vvl_summary.json"
+            rep_p.write_text(json.dumps(self._valid_bc_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "pass": True, "vuid_errors": 0, "sim_violations": 0}]}),
+                encoding="utf-8",
+            )
+
+            # Positive control
+            ok_res = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            core_p = root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+            orig_core = core_p.read_text(encoding="utf-8")
+
+            # Fault 1: drop textureCompressionBC probe -> MUST FAIL
+            core_p.write_text(orig_core.replace("textureCompressionBC", "shaderInt16"), encoding="utf-8")
+            r1 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("textureCompressionBC", r1["detail"])
+
+            # Fault 2: swap ATI2 swizzle from {G, R, ONE, ONE} to {R, G, ONE, ONE} -> MUST FAIL
+            core_p.write_text(
+                orig_core.replace(
+                    "ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,\n"
+                    "                           VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE};",
+                    "ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,\n"
+                    "                           VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE};",
+                ),
+                encoding="utf-8",
+            )
+            r2 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("ATI2", r2["detail"])
+
+            # Fault 3: re-introduce w*h*4 shadow size in dw8_vk_handle_device_lost -> MUST FAIL
+            core_p.write_text(
+                orig_core.replace(
+                    "const uint64_t need64 = vk_fmt_level_bytes(tex.vk_fmt, lw, lh, ld);",
+                    "const uint64_t need64 = static_cast<uint64_t>(tex.width * tex.height * 4u);",
+                ),
+                encoding="utf-8",
+            )
+            r3 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("dw8_vk_handle_device_lost", r3["detail"])
+            core_p.write_text(orig_core, encoding="utf-8")
+
+            # Fault 4: BC5_ATI2 PSNR < 40 dB -> MUST FAIL
+            bad_psnr = self._valid_bc_report()
+            bad_psnr["psnr_db"]["BC5_ATI2"] = 35.2
+            rep_p.write_text(json.dumps(bad_psnr), encoding="utf-8")
+            r4 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("BC5_ATI2", r4["detail"])
+
+            # Fault 5: BC memory savings < 50% -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_bc_report(shadow_reduction_pct=42.0)), encoding="utf-8")
+            r5 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r5["status"], "FAIL")
+            self.assertIn("shadow_reduction_pct", r5["detail"])
+
+            # Fault 6: non-zero VUID errors -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_bc_report(vuid_errors=2)), encoding="utf-8")
+            r6 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r6["status"], "FAIL")
+            self.assertIn("vuid_errors", r6["detail"])
+
+            # Fault 7: unchecked vkWaitForFences on dump_buf (VUID-00922 regression) -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_bc_report()), encoding="utf-8")
+            ops_p = root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+            ops_p.write_text(
+                ops_p.read_text(encoding="utf-8").replace("fs.deferred_buffers.push_back(dump_buf);", ""),
+                encoding="utf-8",
+            )
+            r7 = pb.check_m26a_native_bc_swizzle_psnr_and_vvl(
+                root, report_json_path=rep_p, vvl_summary_path=vvl_p, run_live_bc_test=False
+            )
+            self.assertEqual(r7["status"], "FAIL")
+            self.assertIn("VUID-00922", r7["detail"])
 
 
 class TestVerdictSchemaAndHooks(unittest.TestCase):

@@ -353,6 +353,7 @@ else
         "runtime/win32/steam_api_shim.c"
         "runtime/vcomp/vcomp_shim.c"
         "runtime/d3d9_bridge/d3d9_ctab.c"
+        "runtime/d3d9_bridge/d3d9_fmt_table.c"
         "runtime/d3d9_bridge/d3d9_shim.c"
         "runtime/d3d9_bridge/y700_glyphs.c"
         "runtime/audio/xaudio2_shim.c"

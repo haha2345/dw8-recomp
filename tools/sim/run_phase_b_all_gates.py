@@ -2067,8 +2067,523 @@ int main(int argc, char **argv) {
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2 active; M2.3..M2.11 plug in here)
+# M2.6a Checks: Unified D3D9 Format Table, g_subres_parent & Native BC1-5
 # ---------------------------------------------------------------------------
+
+M26A_EXPECTED_FMT_GEOM: Dict[str, Tuple[int, int, int]] = {
+    "DW8_D3DFMT_R8G8B8": (1, 1, 3),
+    "DW8_D3DFMT_R3G3B2": (1, 1, 1),
+    "DW8_D3DFMT_A8": (1, 1, 1),
+    "DW8_D3DFMT_A8R3G3B2": (1, 1, 2),
+    "DW8_D3DFMT_X4R4G4B4": (1, 1, 2),
+    "DW8_D3DFMT_A8P8": (1, 1, 2),
+    "DW8_D3DFMT_A8L8": (1, 1, 2),
+    "DW8_D3DFMT_A4L4": (1, 1, 1),
+    "DW8_D3DFMT_Q16W16V16U16": (1, 1, 8),
+    "DW8_D3DFMT_R16F": (1, 1, 2),
+    "DW8_D3DFMT_G16R16F": (1, 1, 4),
+    "DW8_D3DFMT_G32R32F": (1, 1, 8),
+    "DW8_D3DFMT_CxV8U8": (1, 1, 2),
+    "DW8_D3DFMT_DXT1": (4, 4, 8),
+    "DW8_D3DFMT_DXT2": (4, 4, 16),
+    "DW8_D3DFMT_DXT3": (4, 4, 16),
+    "DW8_D3DFMT_DXT4": (4, 4, 16),
+    "DW8_D3DFMT_DXT5": (4, 4, 16),
+    "DW8_D3DFMT_ATI1": (4, 4, 8),
+    "DW8_D3DFMT_ATI2": (4, 4, 16),
+}
+
+M26A_BC_CASES = ("BC1_DXT1", "BC3_DXT5", "BC4_ATI1", "BC5_ATI2")
+M26A_MIN_PSNR_DB = 40.0
+M26A_MIN_MEM_REDUCTION_PCT = 50.0
+
+
+def _strip_c_comments_m26a(txt: str) -> str:
+    return re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", txt)
+
+
+def _extract_c_func_body_m26a(clean_txt: str, fn_name: str) -> Optional[str]:
+    m = re.search(rf"\b{re.escape(fn_name)}\s*\([^;{{}}]*\)\s*\{{", clean_txt)
+    if not m:
+        return None
+    depth = 1
+    i = m.end()
+    n = len(clean_txt)
+    while i < n and depth > 0:
+        ch = clean_txt[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return clean_txt[m.end():i - 1] if depth == 0 else None
+
+
+def check_m26a_unified_fmt_table_and_three_way_sync(repo_root: Path) -> dict:
+    errs: List[str] = []
+    fmt_h = repo_root / "runtime" / "d3d9_bridge" / "d3d9_fmt_table.h"
+    fmt_c = repo_root / "runtime" / "d3d9_bridge" / "d3d9_fmt_table.c"
+    shim_c = repo_root / "runtime" / "d3d9_bridge" / "d3d9_shim.c"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+    m2_cm = repo_root / "cmake" / "m2_sources.cmake"
+    m2_sh = repo_root / "host_pc" / "modules.d" / "m2.sh"
+    apk_sh = repo_root / "tools" / "android" / "build_apk.sh"
+
+    for p in (fmt_h, fmt_c, shim_c, vk_ops, m2_cm, m2_sh, apk_sh):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.6a", "unified_d3d9_fmt_table_and_three_way_sync", False, detail="; ".join(errs), scope_tier="core")
+
+    rel_target = "runtime/d3d9_bridge/d3d9_fmt_table.c"
+    cm_srcs, _ = _extract_cmake_sources(m2_cm.read_text(encoding="utf-8", errors="replace"), {"DW8_MOD_RUNTIME_SOURCES"})
+    sh_srcs, _ = _extract_bash_array_sources(m2_sh.read_text(encoding="utf-8", errors="replace"), {"MOD_C_SOURCES"})
+    pgo_srcs, _ = _extract_bash_array_sources(apk_sh.read_text(encoding="utf-8", errors="replace"), {"PGO_C_SRCS"})
+
+    if rel_target not in cm_srcs:
+        errs.append(f"{rel_target} missing from cmake/m2_sources.cmake DW8_MOD_RUNTIME_SOURCES")
+    if rel_target not in sh_srcs:
+        errs.append(f"{rel_target} missing from host_pc/modules.d/m2.sh MOD_C_SOURCES")
+    if rel_target not in pgo_srcs:
+        errs.append(f"{rel_target} missing from tools/android/build_apk.sh PGO_C_SRCS")
+
+    sync_note = "m2_3way=ok"
+    if (repo_root / "CMakeLists.txt").is_file() and (repo_root / "host_pc" / "build_host.sh").is_file():
+        tw = check_three_way_source_table(repo_root)
+        if tw["status"] != "PASS":
+            errs.append(f"three_way_source_table_guard failed: {tw.get('detail')}")
+        else:
+            sm = re.search(r"synced=(\d+)", tw.get("detail", ""))
+            synced_n = int(sm.group(1)) if sm else 0
+            if synced_n < 33:
+                errs.append(f"three_way_source_table_guard synced={synced_n} < 33")
+            sync_note = f"synced={synced_n}"
+
+    fc_clean = _strip_c_comments_m26a(fmt_c.read_text(encoding="utf-8", errors="replace"))
+    row_re = re.compile(
+        r"\{\s*(DW8_D3DFMT_[A-Za-z0-9_]+)\s*,\s*\"[^\"]+\"\s*,\s*(\d+)u?\s*,\s*(\d+)u?\s*,\s*(\d+)u?\s*,"
+    )
+    parsed_geom: Dict[str, Tuple[int, int, int]] = {}
+    for m in row_re.finditer(fc_clean):
+        parsed_geom[m.group(1)] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+
+    if len(parsed_geom) < 57:
+        errs.append(f"d3d9_fmt_table.c k_fmt_table has only {len(parsed_geom)} entries (< 57)")
+    for sym, exp_geom in M26A_EXPECTED_FMT_GEOM.items():
+        got = parsed_geom.get(sym)
+        if got != exp_geom:
+            errs.append(f"d3d9_fmt_table.c {sym} geometry={got} != expected {exp_geom}")
+
+    shim_clean = _strip_c_comments_m26a(shim_c.read_text(encoding="utf-8", errors="replace"))
+    if '#include "d3d9_fmt_table.h"' not in shim_clean:
+        errs.append("d3d9_shim.c missing #include \"d3d9_fmt_table.h\"")
+    for fn in ("dw8_d3d9_fmt_lookup", "dw8_d3d9_fmt_row_pitch", "dw8_d3d9_fmt_slice_pitch"):
+        if fn not in shim_clean:
+            errs.append(f"d3d9_shim.c not wired to {fn}")
+    if re.search(r"fmt\s*==\s*112u?\b[^;{}]*bpp\s*=\s*2u?", shim_clean):
+        errs.append("d3d9_shim.c still contains legacy G16R16F (112) 2-byte bug")
+
+    ops_clean = _strip_c_comments_m26a(vk_ops.read_text(encoding="utf-8", errors="replace"))
+    for tok in (
+        "dw8_d3d9_fmt_lookup",
+        "vk_fmt_level_bytes",
+        "stage_d3d9_slice_to_vk",
+        "DW8_D3DFMT_R8G8B8",
+        "DW8_D3DFMT_R3G3B2",
+        "DW8_D3DFMT_A8R3G3B2",
+        "DW8_D3DFMT_A8P8",
+        "DW8_D3DFMT_L6V5U5",
+    ):
+        if tok not in ops_clean:
+            errs.append(f"vk_adreno_ops.cpp missing {tok}")
+
+    ok = len(errs) == 0
+    detail = (
+        f"{sync_note} fmts={len(parsed_geom)} G16R16F=4B R16F=2B G32R32F=8B BC1-5=4x4"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.6a", "unified_d3d9_fmt_table_and_three_way_sync", ok, detail=detail, scope_tier="core")
+
+
+def check_m26a_subres_parent_lock_offsets_and_com_header(
+    repo_root: Path,
+    smoke_bin: Optional[Path] = None,
+    run_smoke: bool = True,
+) -> dict:
+    errs: List[str] = []
+    shim_c = repo_root / "runtime" / "d3d9_bridge" / "d3d9_shim.c"
+    vk_core = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+
+    for p in (shim_c, vk_core, vk_ops):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.6a", "subres_parent_lock_offsets_and_frozen_32b_com", False, detail="; ".join(errs), scope_tier="core")
+
+    shim_clean = _strip_c_comments_m26a(shim_c.read_text(encoding="utf-8", errors="replace"))
+    core_clean = _strip_c_comments_m26a(vk_core.read_text(encoding="utf-8", errors="replace"))
+    ops_clean = _strip_c_comments_m26a(vk_ops.read_text(encoding="utf-8", errors="replace"))
+
+    # 1. Frozen 32B COM header invariant
+    alloc_body = _extract_c_func_body_m26a(shim_clean, "alloc_d3d_res")
+    if not alloc_body:
+        errs.append("d3d9_shim.c missing alloc_d3d_res")
+    else:
+        hm = re.search(r"dw8_com_alloc\s*\(\s*(\d+)u?\s*\)", alloc_body)
+        if not hm or int(hm.group(1)) != 32:
+            errs.append(f"alloc_d3d_res COM header size mutated (must stay frozen at 32u): {hm.group(0) if hm else 'missing'}")
+        for off_m in re.finditer(r"wr32\s*\(\s*obj\s*\+\s*(0x[0-9A-Fa-f]+|\d+)u?\s*,", alloc_body):
+            off_val = int(off_m.group(1), 0)
+            if off_val >= 32:
+                errs.append(f"alloc_d3d_res writes beyond frozen 32B COM header at offset {off_val}")
+
+    # 2. Host-side g_subres_parent side-table & lifecycle scrub
+    for tok in (
+        "g_subres_parent",
+        "d3d9_subres_parent_set",
+        "d3d9_subres_parent_get",
+        "d3d9_subres_parent_scrub",
+        "d3d9_subres_parent_clear_all",
+    ):
+        if tok not in shim_clean:
+            errs.append(f"d3d9_shim.c missing {tok}")
+
+    recycle_body = _extract_c_func_body_m26a(shim_clean, "dw8_d3d9_recycle_guest_obj")
+    if not recycle_body or "d3d9_subres_parent_scrub" not in recycle_body:
+        errs.append("dw8_d3d9_recycle_guest_obj does not scrub g_subres_parent")
+    shutdown_body = _extract_c_func_body_m26a(shim_clean, "dw8_d3d9_shutdown")
+    if not shutdown_body or "d3d9_subres_parent_clear_all" not in shutdown_body:
+        errs.append("dw8_d3d9_shutdown does not clear g_subres_parent")
+
+    # 3. vol_GetContainer & surf_GetContainer wired to g_subres_parent
+    for fn_name in ("vol_GetContainer", "surf_GetContainer"):
+        fb = _extract_c_func_body_m26a(shim_clean, fn_name)
+        if not fb or "d3d9_subres_parent_get" not in fb:
+            errs.append(f"{fn_name} not wired to d3d9_subres_parent_get")
+
+    # 4. LockRect / LockBox pRect / pBox byte offsets via dw8_d3d9_fmt_byte_offset
+    if "dw8_d3d9_fmt_byte_offset" not in shim_clean:
+        errs.append("d3d9_shim.c missing dw8_d3d9_fmt_byte_offset usage")
+    box_fb_body = _extract_c_func_body_m26a(shim_clean, "stub_lock_box_fallback") or ""
+    for lock_fn, helper_tok in (
+        ("surf_LockRect", "d3d9_apply_rect_offset"),
+        ("tex_LockRect", "d3d9_apply_rect_offset"),
+        ("cube_LockRect", "d3d9_apply_rect_offset"),
+    ):
+        fb = _extract_c_func_body_m26a(shim_clean, lock_fn)
+        if not fb or (helper_tok not in fb and "dw8_d3d9_fmt_byte_offset" not in fb):
+            errs.append(f"{lock_fn} does not apply pRect byte offset")
+    for box_fn in ("vol_LockBox", "voltex_LockBox"):
+        fb = _extract_c_func_body_m26a(shim_clean, box_fn)
+        uses_box_off = bool(fb) and (
+            "d3d9_apply_box_offset" in fb
+            or "dw8_d3d9_fmt_byte_offset" in fb
+            or ("stub_lock_box_fallback" in fb and "d3d9_apply_box_offset" in box_fb_body)
+        )
+        if not uses_box_off:
+            errs.append(f"{box_fn} does not apply pBox byte offset")
+
+    # 5. Volume level > 0 unlock & Vulkan upload propagation
+    for unlock_fn in ("vol_UnlockBox", "voltex_UnlockBox"):
+        fb = _extract_c_func_body_m26a(shim_clean, unlock_fn)
+        if not fb or "dw8_vk_upload_volume_box" not in fb:
+            errs.append(f"{unlock_fn} does not propagate upload via dw8_vk_upload_volume_box")
+    vol_vk_body = _extract_c_func_body_m26a(ops_clean, "dw8_vk_upload_volume_box")
+    if not vol_vk_body:
+        errs.append("vk_adreno_ops.cpp missing dw8_vk_upload_volume_box")
+    elif re.search(r"if\s*\(\s*level\s*!=\s*0u?\s*\)", vol_vk_body):
+        errs.append("dw8_vk_upload_volume_box still rejects level != 0")
+    alloc_img_body = _extract_c_func_body_m26a(core_clean, "allocate_image_with_tile_fallback") or ""
+    if "(w > 1u || h > 1u) && !tex.is_3d" in alloc_img_body:
+        errs.append("vk_adreno_core.cpp still clamps 3D VolumeTexture max_mips to 1")
+
+    # 6. Live smoke_test (WP-A1 test_d3d9_com_header_no_glyph_collision)
+    smoke_note = "static_only"
+    eff_smoke = smoke_bin if smoke_bin is not None else (repo_root / "build" / "host_pc" / "smoke_test")
+    if run_smoke and (smoke_bin is not None or sys.platform.startswith("linux")):
+        if not eff_smoke.is_file():
+            errs.append(f"missing smoke_test binary: {eff_smoke}")
+        else:
+            sr = subprocess.run([str(eff_smoke)], capture_output=True, text=True, timeout=120, check=False)
+            combined = (sr.stdout or "") + "\n" + (sr.stderr or "")
+            if sr.returncode != 0:
+                errs.append(f"smoke_test failed (rc={sr.returncode}): {combined.strip()[-240:]}")
+            elif "test_d3d9_com_header_no_glyph_collision" not in combined or "ALL SMOKE TESTS PASSED" not in combined:
+                errs.append("smoke_test output missing test_d3d9_com_header_no_glyph_collision PASS marker")
+            else:
+                smoke_note = "smoke_com_header=PASS"
+
+    ok = len(errs) == 0
+    detail = (
+        f"com_hdr=32B_frozen g_subres_parent=ok lock_offsets=5_of_5 vol_mip_gt0=ok {smoke_note}"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.6a", "subres_parent_lock_offsets_and_frozen_32b_com", ok, detail=detail, scope_tier="core")
+
+
+def check_m26a_native_bc_swizzle_psnr_and_vvl(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    bc_test_bin: Optional[Path] = None,
+    report_json_path: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+    run_live_bc_test: bool = True,
+) -> dict:
+    errs: List[str] = []
+    vk_h = repo_root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+    vk_core = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+
+    for p in (vk_h, vk_core, vk_ops):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.6a", "native_bc1_5_ati2_swizzle_psnr_and_vvl", False, detail="; ".join(errs), scope_tier="core")
+
+    h_clean = _strip_c_comments_m26a(vk_h.read_text(encoding="utf-8", errors="replace"))
+    c_clean = _strip_c_comments_m26a(vk_core.read_text(encoding="utf-8", errors="replace"))
+    o_clean = _strip_c_comments_m26a(vk_ops.read_text(encoding="utf-8", errors="replace"))
+
+    # 1. Conditional textureCompressionBC probe via vkGetPhysicalDeviceFeatures2 & DW8_VK_NATIVE_BC fuse
+    if "has_texture_compression_bc" not in h_clean or "is_native_bc" not in h_clean:
+        errs.append("vk_adreno_internal.h missing has_texture_compression_bc / is_native_bc")
+    dev_body = _extract_c_func_body_m26a(c_clean, "create_vulkan_device")
+    if not dev_body or "vkGetPhysicalDeviceFeatures2" not in dev_body or "textureCompressionBC" not in dev_body:
+        errs.append("create_vulkan_device does not probe/enable textureCompressionBC via vkGetPhysicalDeviceFeatures2")
+    if '"DW8_VK_NATIVE_BC"' not in c_clean or "native_bc_enabled" not in c_clean:
+        errs.append("vk_adreno_core.cpp missing DW8_VK_NATIVE_BC toggle")
+
+    # 2. Native BC1-5 formats & ATI2 {G, R, ONE, ONE} swizzle
+    for vk_bc in (
+        "VK_FORMAT_BC1_RGBA_UNORM_BLOCK",
+        "VK_FORMAT_BC2_UNORM_BLOCK",
+        "VK_FORMAT_BC3_UNORM_BLOCK",
+        "VK_FORMAT_BC4_UNORM_BLOCK",
+        "VK_FORMAT_BC5_UNORM_BLOCK",
+    ):
+        if vk_bc not in c_clean and vk_bc not in o_clean:
+            errs.append(f"vk_adreno missing native {vk_bc}")
+
+    ati2_swz_re = re.compile(
+        r"(?:needs_ati2_rg_swizzle|DW8_D3DFMT_ATI2)[\s\S]{0,240}?\{\s*VK_COMPONENT_SWIZZLE_G\s*,\s*VK_COMPONENT_SWIZZLE_R\s*,\s*VK_COMPONENT_SWIZZLE_ONE\s*,\s*VK_COMPONENT_SWIZZLE_ONE\s*\}"
+    )
+    if not ati2_swz_re.search(c_clean):
+        errs.append("vk_adreno_core.cpp missing ATI2 VkComponentMapping{G, R, ONE, ONE}")
+
+    # 3. CPU 2x2 box mip disabled for native BC & 4x4 block math in upload + DEVICE_LOST shadow
+    lvl_body = _extract_c_func_body_m26a(c_clean, "vk_fmt_level_bytes")
+    if not lvl_body or "(w + 3u) / 4u" not in lvl_body or "(h + 3u) / 4u" not in lvl_body:
+        errs.append("vk_fmt_level_bytes missing 4x4 block byte math")
+    lost_body = _extract_c_func_body_m26a(c_clean, "dw8_vk_handle_device_lost")
+    if not lost_body:
+        errs.append("vk_adreno_core.cpp missing dw8_vk_handle_device_lost")
+    else:
+        if "vk_fmt_level_bytes" not in lost_body or ("!is_bc" not in lost_body and "!tex.is_native_bc" not in lost_body):
+            errs.append("dw8_vk_handle_device_lost not updated for 4x4 BC shadow & disabled CPU 2x2 box mip")
+        if re.search(r"tex\.width\s*\*\s*tex\.height\s*\*\s*4u?", lost_body):
+            errs.append("dw8_vk_handle_device_lost still uses legacy w*h*4 shadow byte size")
+    if "!is_bc" not in o_clean:
+        errs.append("vk_adreno_ops.cpp does not disable CPU 2x2 box mipmap generation for BC textures")
+    if "fs.deferred_buffers.push_back(dump_buf)" not in o_clean or "dump_wr == VK_SUCCESS" not in o_clean:
+        errs.append("vk_adreno_ops.cpp dump_buf missing checked vkWaitForFences / deferred_buffers guard (VUID-00922)")
+
+    # 4. Calibrated VVL summary audit (if present)
+    vvl_note = "no_vvl_summary"
+    cand_summaries: List[Path] = []
+    if vvl_summary_path is not None:
+        cand_summaries.append(vvl_summary_path)
+    else:
+        cand_summaries.extend([
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ])
+    for sp in cand_summaries:
+        if not sp.is_file():
+            continue
+        try:
+            sdata = json.loads(sp.read_text(encoding="utf-8"))
+            if "results" in sdata and isinstance(sdata["results"], list):
+                vvl_rows = [r for r in sdata["results"] if isinstance(r, dict) and "LavapipeVVL" in str(r.get("id", ""))]
+                if vvl_rows:
+                    r0 = vvl_rows[0]
+                    vuids = int(
+                        r0["vuid"] if "vuid" in r0 and r0["vuid"] is not None
+                        else (r0["vuid_errors"] if "vuid_errors" in r0 and r0["vuid_errors"] is not None else r0.get("max_vuid", 0))
+                    )
+                    viol = int(
+                        r0["sim_viol"] if "sim_viol" in r0 and r0["sim_viol"] is not None
+                        else (r0.get("sim_violations", 0) or 0)
+                    )
+                    rc_ok = (r0.get("rc", 0) == 0)
+                    pass_ok = (r0.get("pass", True) is not False) and (r0.get("status", "PASS") == "PASS")
+                    if not rc_ok or not pass_ok or sdata.get("overall_pass", True) is False or vuids != 0 or viol != 0:
+                        errs.append(f"VVL summary {sp} failed: status={r0.get('status')} vuids={vuids} sim_viol={viol}")
+                    else:
+                        vvl_note = f"vvl_sim=PASS(vuid={vuids},viol={viol})"
+                        break
+            elif "fast_track" in sdata:
+                fast = {r["id"]: r for r in sdata.get("fast_track", []) if isinstance(r, dict) and "id" in r}
+                ent = fast.get(EXPECTED_VVL_MATRIX_SCENARIO_ID)
+                if ent:
+                    mv = int((ent.get("parsed") or {}).get("max_vuid", 1))
+                    if ent.get("status") != "PASS" or mv != 0:
+                        errs.append(f"{EXPECTED_VVL_MATRIX_SCENARIO_ID} status={ent.get('status')} max_vuid={mv}")
+                    else:
+                        vvl_note = "matrix_vvl=PASS(vuid=0)"
+                        break
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {sp}: {exc}")
+
+    # 5. Live Lavapipe + Khronos VVL host_d3d9_bc_test execution & quantitative report audit
+    eff_report = report_json_path if report_json_path is not None else (
+        repo_root / "build" / "host_pc" / "y700_matrix_out" / "m26a_d3d9_bc_report.json"
+    )
+    eff_sk = sim_kit if sim_kit is not None else DEFAULT_SIM_KIT
+
+    if run_live_bc_test:
+        if bc_test_bin is not None:
+            if not bc_test_bin.is_file():
+                errs.append(f"missing bc_test_bin: {bc_test_bin}")
+            else:
+                eff_report.parent.mkdir(parents=True, exist_ok=True)
+                rr = subprocess.run([str(bc_test_bin), "--json-out", str(eff_report)], capture_output=True, text=True, timeout=90, check=False)
+                if rr.returncode != 0:
+                    errs.append(f"host_d3d9_bc_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
+        elif sys.platform.startswith("linux"):
+            rt_a = repo_root / "build" / "host_pc" / "libdw8_runtime.a"
+            dbg_a = repo_root / "build" / "host_pc" / "libdw8_debug_obs.a"
+            test_cpp = repo_root / "tests" / "host_d3d9_bc_test.cpp"
+            bin_out = repo_root / "build" / "host_pc" / "host_d3d9_bc_test"
+            sk_a = eff_sk / "build" / "liby700_sim.a" if eff_sk is not None else None
+            lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+            if not lvp_icd.is_file():
+                lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+            if not (rt_a.is_file() and dbg_a.is_file() and test_cpp.is_file() and lvp_icd.is_file()):
+                errs.append("missing Linux host build or Lavapipe ICD for live host_d3d9_bc_test")
+            else:
+                need_build = (
+                    not bin_out.is_file()
+                    or test_cpp.stat().st_mtime > bin_out.stat().st_mtime
+                    or rt_a.stat().st_mtime > bin_out.stat().st_mtime
+                )
+                if need_build:
+                    cxx = shutil.which("clang++") or "/usr/bin/clang++"
+                    cmd = [
+                        cxx, "-std=c++20", "-O2",
+                        f"-I{repo_root / 'runtime' / 'd3d9_bridge'}",
+                        f"-I{repo_root / 'runtime' / 'd3d9_bridge' / 'sal_compat'}",
+                        f"-I{repo_root / 'runtime' / 'vk_adreno'}",
+                        f"-I{repo_root / 'runtime' / 'ktgl_hook'}",
+                        f"-I{repo_root / 'runtime' / 'core'}",
+                        f"-I{repo_root / 'runtime' / 'hooks'}",
+                        f"-I{repo_root / 'runtime' / 'sim'}",
+                        f"-I{repo_root / 'runtime' / 'win32'}",
+                        f"-I{repo_root / 'runtime' / 'debug'}",
+                        f"-I{repo_root / 'tools' / 'shader_lift'}",
+                        f"-I{repo_root / 'third_party' / 'DirectXMath' / 'Inc'}",
+                    ]
+                    if sk_a is not None and sk_a.is_file():
+                        cmd.extend(["-DDW8_USE_Y700_SIM_KIT=1", f"-I{eff_sk / 'include'}"])
+                    cmd.extend([
+                        "-Wl,--gc-sections",
+                        "-Wl,-u,dw8_atomic_write_file",
+                        str(test_cpp),
+                        str(rt_a),
+                        str(dbg_a),
+                    ])
+                    if sk_a is not None and sk_a.is_file():
+                        cmd.append(str(sk_a))
+                    cmd.extend(["-lstdc++", "-lpthread", "-lm", "-ldl", "-lz", "-o", str(bin_out)])
+                    cr = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                    if cr.returncode != 0:
+                        errs.append(f"failed to compile host_d3d9_bc_test: {cr.stderr.strip()[-240:]}")
+                if not errs and bin_out.is_file():
+                    eff_report.parent.mkdir(parents=True, exist_ok=True)
+                    penv = os.environ.copy()
+                    penv.pop("DISPLAY", None)
+                    penv["VK_ICD_FILENAMES"] = str(lvp_icd)
+                    penv["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+                    penv["DW8_VK_VALIDATION"] = "1"
+                    penv["DW8_Y700_SIM"] = "1"
+                    penv["Y700_SIM"] = "1"
+                    if eff_sk is not None and (eff_sk / "device_profile" / "y700_vk_allowlist.txt").is_file():
+                        al = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
+                        penv["DW8_Y700_ALLOWLIST"] = al
+                        penv["Y700_SIM_ALLOWLIST"] = al
+                    rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=90, check=False)
+                    if rr.returncode != 0:
+                        errs.append(f"live host_d3d9_bc_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
+
+    bc_note = "no_bc_report"
+    must_have_report = (report_json_path is not None) or (bc_test_bin is not None) or (run_live_bc_test and sys.platform.startswith("linux"))
+    if must_have_report and not eff_report.is_file():
+        errs.append(f"missing M2.6a BC quantitative report JSON: {eff_report}")
+    elif eff_report.is_file():
+        try:
+            rep = json.loads(eff_report.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errs.append(f"invalid M2.6a BC report JSON {eff_report}: {exc}")
+            rep = None
+        if isinstance(rep, dict):
+            if rep.get("status") != "PASS":
+                errs.append(f"BC report status={rep.get('status')!r} != 'PASS'")
+            if int(rep.get("has_texture_compression_bc", 0)) != 1:
+                errs.append(f"has_texture_compression_bc={rep.get('has_texture_compression_bc')} != 1")
+            psnr_map = rep.get("psnr_db") if isinstance(rep.get("psnr_db"), dict) else {}
+            lost_map = rep.get("post_device_lost_psnr_db") if isinstance(rep.get("post_device_lost_psnr_db"), dict) else {}
+            psnr_parts: List[str] = []
+            for k in M26A_BC_CASES:
+                pv = psnr_map.get(k)
+                lv = lost_map.get(k)
+                if not _is_finite_number(pv) or float(pv) < M26A_MIN_PSNR_DB:
+                    errs.append(f"{k} psnr_db={pv!r} < {M26A_MIN_PSNR_DB}")
+                else:
+                    psnr_parts.append(f"{k}={float(pv):.1f}dB")
+                if not _is_finite_number(lv) or float(lv) < M26A_MIN_PSNR_DB:
+                    errs.append(f"{k} post_device_lost_psnr_db={lv!r} < {M26A_MIN_PSNR_DB}")
+            sh_red = rep.get("shadow_reduction_pct")
+            gpu_red = rep.get("gpu_reduction_pct")
+            if not _is_finite_number(sh_red) or float(sh_red) < M26A_MIN_MEM_REDUCTION_PCT:
+                errs.append(f"shadow_reduction_pct={sh_red!r} < {M26A_MIN_MEM_REDUCTION_PCT}%")
+            if not _is_finite_number(gpu_red) or float(gpu_red) < M26A_MIN_MEM_REDUCTION_PCT:
+                errs.append(f"gpu_reduction_pct={gpu_red!r} < {M26A_MIN_MEM_REDUCTION_PCT}%")
+            if int(rep.get("device_lost_recoveries", 0)) < 1:
+                errs.append(f"device_lost_recoveries={rep.get('device_lost_recoveries')} < 1")
+            if int(rep.get("vuid_errors", 1)) != 0:
+                errs.append(f"BC report vuid_errors={rep.get('vuid_errors')} != 0")
+            if int(rep.get("sim_violations", 1)) != 0:
+                errs.append(f"BC report sim_violations={rep.get('sim_violations')} != 0")
+            if not errs:
+                bc_note = (
+                    f"{','.join(psnr_parts)} shadow=-{float(sh_red):.1f}% "
+                    f"gpu=-{float(gpu_red):.1f}% lost_rec={rep.get('device_lost_recoveries')} vuid=0"
+                )
+
+    ok = len(errs) == 0
+    detail = f"{bc_note} | {vvl_note}" if ok else "; ".join(errs)
+    return make_check("M2.6a", "native_bc1_5_ati2_swizzle_psnr_and_vvl", ok, detail=detail, scope_tier="core")
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.6a active)
+# ---------------------------------------------------------------------------
+
+def _run_m2_6a_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m26a_unified_fmt_table_and_three_way_sync(repo_root),
+        check_m26a_subres_parent_lock_offsets_and_com_header(repo_root),
+        check_m26a_native_bc_swizzle_psnr_and_vvl(
+            repo_root,
+            sim_kit=ctx.get("sim_kit"),
+            vvl_summary_path=ctx.get("vvl_summary"),
+        ),
+    ]
+
 
 def _run_m2_0_checks(ctx: dict) -> List[dict]:
     repo_root: Path = ctx["repo_root"]
@@ -2115,6 +2630,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
     "M2.2": _run_m2_2_checks,
+    "M2.6a": _run_m2_6a_checks,
 }
 
 

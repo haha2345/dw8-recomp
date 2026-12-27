@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.2` ✅，`3/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.2`/`M2.6a` ✅，`4/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -64,9 +64,9 @@
   - **改动**：新 `tests/fixtures/phase_b_cam_probe.json`；改 `dw8_lift.py:173`、`verify_chunk_equivalence.py`、`ktgl_hook.{h,cpp}`、`smoke_test.c:1712`；重跑 `dw8_lift.py`。
   - **DoD**：探针固化 `L_00515A60`/`L_00515AF0` 参数；`DIRECT_CALL_WRAPPERS` 挂 `dw8_ktgl_cam_persp_wrapper` 保水平 FOV 重写 `Vert+` `(fovY', aspect')`（零着色器/64B PC 改动，清 `hor_plus`）。重跑 `dw8_lift.py` 过 `verify_chunk_equivalence.py --allow-wrapper 0x00515A60`（除 `decls.h`、`L_005158A0` 调点与 `L_00515A60` EFLAGS 外 `25,899` 函数全等）；`smoke_test` `<1e-5`、`dzn` 中心 `3040×1710` **`SSIM>=0.95`**、`MENU_2D |ΔY|<2/255`、`VUID==0`。
 
-- [ ] **`M2.6a`：D3D9 格式表、子资源偏移与原生 BC1–5 完备（`WP-B5a` | `P1-09`, `NEW-B05/15`）**
-  - **改动**：新 `d3d9_fmt_table.{h,c}`；改 `d3d9_shim.c`、`vk_adreno_core.cpp:1330-1340,2876`、`vk_adreno_ops.cpp:3141`；同步 `m2` 三方注册表。
-  - **DoD**：统一格式表（`G16R16F=4B`、`R16F=2B`、`RG32F=8B`）；`g_subres_parent` 补 `vol_GetContainer`、`LockRect`/`LockBox` 偏移与 Volume `level>0` 上传（COM 头无碰撞）；`core.cpp:1330-1340` 经 `vkGetPhysicalDeviceFeatures2` 条件开 `textureCompressionBC=VK_TRUE`，原生 BC 禁 CPU `2×2` box mip 并按 `4×4` 块算上传与 `DEVICE_LOST` shadow（含 `ATI2` `r=G,g=R` swizzle；Lavapipe vs 软解 **`PSNR>=40 dB`**、BC 内存 **`-50%+`**、`VUID==0`）。
+- [x] **`M2.6a`：D3D9 格式表、子资源偏移与原生 BC1–5 完备（`WP-B5a` | `P1-09`, `NEW-B05/15`）**
+  - **改动**：新 `d3d9_fmt_table.{h,c}`、`tests/host_d3d9_bc_test.cpp`；改 `d3d9_shim.c`、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m2` 三方注册表（`synced=33`）。
+  - **实测 PASS**：57 格式统一（`G16R16F=4B`/`R16F=2B`/`RG32F=8B`），32B COM 头冻结（`smoke_test` PASS）+`g_subres_parent` 偏移/Volume `level>0`；原生 BC1–5（`ATI2 {G,R,1,1}`）vs 软解 `52.52–61.95 dB`（`DEVICE_LOST` `99.00 dB`）、显存/阴影 **`-81.25%`**；顺修 `VUID-00922`；`--mode vvl` `VUID=0`/`sim_viol=0`，`--phase-a` `32/32`、`M2.0..2.6a` `18/18`、`test_phase_b_gates` `29/29` PASS。
 
 - [ ] **`M2.6b`：StateBlock/Gamma/Reset、2P Clear、`"D8V2"` 双面模板与收口（`WP-B5b` | `P1-10/11`, `P2-04`, `NEW-B06/07`）**
   - **改动**：新 `tests/host_d3d9_state_test.cpp`；改 `d3d9_shim.c`、`d3d9_ctab.c:920`、`vk_adreno_{internal.h,core.cpp,ops.cpp}`（含 `ENC_OP_CLEAR`/`ENC_OP_DRAW` dispatch）、`ktgl_hook.cpp`。

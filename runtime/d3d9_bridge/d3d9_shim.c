@@ -11,6 +11,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "d3d9_ctab.h"
+#include "d3d9_fmt_table.h"
 #include "dxvk_backend.h"
 #include "ui_glyphs.h"
 #include "../core/dispatch.h"
@@ -796,6 +797,143 @@ uint32_t dw8_d3d9_alloc_guest_obj(dw8_d3d9_obj_kind_t kind, uint32_t w, uint32_t
 }
 
 /* ============================================================================
+ * Host-side subresource -> parent lookup side-table (M2.6a / NEW-B05)
+ * Strictly outside the frozen 32-byte guest COM header (+0x1C remains free of
+ * Volume depth / Pack-7 glyph collisions; test_d3d9_com_header_no_glyph_collision green).
+ * ============================================================================ */
+#define DW8_SUBRES_PARENT_CAP       16384u
+#define DW8_SUBRES_PARENT_EMPTY     0u
+#define DW8_SUBRES_PARENT_TOMBSTONE 0xFFFFFFFFu
+
+_Static_assert((DW8_SUBRES_PARENT_CAP & (DW8_SUBRES_PARENT_CAP - 1u)) == 0u,
+               "DW8_SUBRES_PARENT_CAP must be a power of two");
+
+typedef struct {
+    uint32_t subres_va; /* 0 = EMPTY, 0xFFFFFFFFu = TOMBSTONE */
+    uint32_t parent_va;
+    uint16_t level;
+    uint8_t  face;
+    uint8_t  rtype;     /* parent D3DRESOURCETYPE: 3=TEXTURE, 4=VOLUMETEXTURE, 5=CUBETEXTURE */
+} dw8_subres_parent_entry_t;
+
+static pthread_mutex_t           g_subres_parent_mtx  = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t                  g_subres_parent_live = 0u;
+static dw8_subres_parent_entry_t g_subres_parent[DW8_SUBRES_PARENT_CAP];
+
+static inline uint32_t d3d9_subres_parent_slot(uint32_t va) {
+    return (((va >> 4) * 2654435761u) >> 18) & (DW8_SUBRES_PARENT_CAP - 1u);
+}
+
+static void d3d9_subres_parent_set(uint32_t subres_va, uint32_t parent_va,
+                                   uint8_t face, uint16_t level, uint8_t rtype) {
+    if (!subres_va || subres_va == DW8_SUBRES_PARENT_TOMBSTONE || !parent_va) return;
+    uint32_t start      = d3d9_subres_parent_slot(subres_va);
+    uint32_t first_tomb = DW8_SUBRES_PARENT_CAP;
+    pthread_mutex_lock(&g_subres_parent_mtx);
+    for (uint32_t i = 0u; i < DW8_SUBRES_PARENT_CAP; ++i) {
+        uint32_t idx = (start + i) & (DW8_SUBRES_PARENT_CAP - 1u);
+        uint32_t cur = g_subres_parent[idx].subres_va;
+        if (cur == subres_va) {
+            g_subres_parent[idx].parent_va = parent_va;
+            g_subres_parent[idx].level     = level;
+            g_subres_parent[idx].face      = face;
+            g_subres_parent[idx].rtype     = rtype;
+            pthread_mutex_unlock(&g_subres_parent_mtx);
+            return;
+        }
+        if (cur == DW8_SUBRES_PARENT_TOMBSTONE) {
+            if (first_tomb == DW8_SUBRES_PARENT_CAP) first_tomb = idx;
+            continue;
+        }
+        if (cur == DW8_SUBRES_PARENT_EMPTY) {
+            uint32_t ins = (first_tomb != DW8_SUBRES_PARENT_CAP) ? first_tomb : idx;
+            g_subres_parent[ins].subres_va = subres_va;
+            g_subres_parent[ins].parent_va = parent_va;
+            g_subres_parent[ins].level     = level;
+            g_subres_parent[ins].face      = face;
+            g_subres_parent[ins].rtype     = rtype;
+            __atomic_fetch_add(&g_subres_parent_live, 1u, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_subres_parent_mtx);
+            return;
+        }
+    }
+    if (first_tomb != DW8_SUBRES_PARENT_CAP) {
+        g_subres_parent[first_tomb].subres_va = subres_va;
+        g_subres_parent[first_tomb].parent_va = parent_va;
+        g_subres_parent[first_tomb].level     = level;
+        g_subres_parent[first_tomb].face      = face;
+        g_subres_parent[first_tomb].rtype     = rtype;
+        __atomic_fetch_add(&g_subres_parent_live, 1u, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_subres_parent_mtx);
+}
+
+static int d3d9_subres_parent_get(uint32_t subres_va, dw8_subres_parent_entry_t *out) {
+    if (__builtin_expect(!subres_va || subres_va == DW8_SUBRES_PARENT_TOMBSTONE, 0)) return 0;
+    if (__builtin_expect(__atomic_load_n(&g_subres_parent_live, __ATOMIC_ACQUIRE) == 0u, 1)) return 0;
+    int found = 0;
+    uint32_t start = d3d9_subres_parent_slot(subres_va);
+    pthread_mutex_lock(&g_subres_parent_mtx);
+    for (uint32_t i = 0u; i < DW8_SUBRES_PARENT_CAP; ++i) {
+        uint32_t idx = (start + i) & (DW8_SUBRES_PARENT_CAP - 1u);
+        uint32_t cur = g_subres_parent[idx].subres_va;
+        if (cur == DW8_SUBRES_PARENT_EMPTY) break;
+        if (cur == DW8_SUBRES_PARENT_TOMBSTONE) continue;
+        if (cur == subres_va) {
+            if (out) *out = g_subres_parent[idx];
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_subres_parent_mtx);
+    return found;
+}
+
+static void d3d9_subres_parent_scrub(uint32_t dead_va, int is_container_tex) {
+    if (!dead_va || dead_va == DW8_SUBRES_PARENT_TOMBSTONE) return;
+    if (__builtin_expect(__atomic_load_n(&g_subres_parent_live, __ATOMIC_ACQUIRE) == 0u, 1)) return;
+    uint32_t start = d3d9_subres_parent_slot(dead_va);
+    pthread_mutex_lock(&g_subres_parent_mtx);
+    for (uint32_t i = 0u; i < DW8_SUBRES_PARENT_CAP; ++i) {
+        uint32_t idx = (start + i) & (DW8_SUBRES_PARENT_CAP - 1u);
+        uint32_t cur = g_subres_parent[idx].subres_va;
+        if (cur == DW8_SUBRES_PARENT_EMPTY) break;
+        if (cur == dead_va) {
+            g_subres_parent[idx].subres_va = DW8_SUBRES_PARENT_TOMBSTONE;
+            g_subres_parent[idx].parent_va = 0u;
+            g_subres_parent[idx].level     = 0u;
+            g_subres_parent[idx].face      = 0u;
+            g_subres_parent[idx].rtype     = 0u;
+            __atomic_fetch_sub(&g_subres_parent_live, 1u, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+    if (is_container_tex && __atomic_load_n(&g_subres_parent_live, __ATOMIC_RELAXED) > 0u) {
+        for (uint32_t idx = 0u; idx < DW8_SUBRES_PARENT_CAP; ++idx) {
+            uint32_t cur = g_subres_parent[idx].subres_va;
+            if (cur != DW8_SUBRES_PARENT_EMPTY &&
+                cur != DW8_SUBRES_PARENT_TOMBSTONE &&
+                g_subres_parent[idx].parent_va == dead_va) {
+                g_subres_parent[idx].subres_va = DW8_SUBRES_PARENT_TOMBSTONE;
+                g_subres_parent[idx].parent_va = 0u;
+                g_subres_parent[idx].level     = 0u;
+                g_subres_parent[idx].face      = 0u;
+                g_subres_parent[idx].rtype     = 0u;
+                __atomic_fetch_sub(&g_subres_parent_live, 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_subres_parent_mtx);
+}
+
+static void d3d9_subres_parent_clear_all(void) {
+    pthread_mutex_lock(&g_subres_parent_mtx);
+    memset(g_subres_parent, 0, sizeof(g_subres_parent));
+    __atomic_store_n(&g_subres_parent_live, 0u, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_subres_parent_mtx);
+}
+
+/* ============================================================================
  * Persistent vk_adreno backbuffer / depth-stencil / level-0 surface cache
  * ============================================================================ */
 #define DW8_VK_SURF0_CAP 2048u
@@ -876,6 +1014,10 @@ static __attribute__((unused)) uint32_t vk_resolve_surface_id(uint32_t surf_va, 
     if (is_valid_guest_com_va_c(surf_va) &&
         g_vtbl_surface != 0u &&
         rd32(surf_va + 0x00u) == g_vtbl_surface) {
+        dw8_subres_parent_entry_t sp;
+        if (d3d9_subres_parent_get(surf_va, &sp) && is_valid_guest_com_va_c(sp.parent_va)) {
+            return sp.parent_va;
+        }
         uint32_t parent = rd32(surf_va + 0x1Cu);
         if (is_valid_guest_com_va_c(parent)) return parent;
     }
@@ -883,9 +1025,23 @@ static __attribute__((unused)) uint32_t vk_resolve_surface_id(uint32_t surf_va, 
 }
 
 static void vk_reset_surface_singletons(uint32_t w, uint32_t h, uint32_t fmt, uint32_t dsfmt) {
+    uint32_t stale_surfs[DW8_VK_SURF0_CAP];
+    uint32_t stale_cnt = 0u;
     pthread_mutex_lock(&g_vk_surf_mtx);
+    for (uint32_t i = 0u; i < DW8_VK_SURF0_CAP; ++i) {
+        if (g_vk_surf0[i].surf_va != 0u) {
+            stale_surfs[stale_cnt++] = g_vk_surf0[i].surf_va;
+        }
+    }
     memset(g_vk_surf0, 0, sizeof(g_vk_surf0));
     pthread_mutex_unlock(&g_vk_surf_mtx);
+#if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
+    for (uint32_t i = 0u; i < stale_cnt; ++i) {
+        d3d_com_release_va(stale_surfs[i]);
+    }
+#else
+    (void)stale_surfs; (void)stale_cnt;
+#endif
     g_vk_backbuf_surf_va = alloc_d3d_res(get_surface_vtbl(), 0, w ? w : 1920u, h ? h : 1200u, fmt ? fmt : 21u);
     wr32(g_vk_backbuf_surf_va + 0x18u, 1024u); /* immortal singleton */
     g_vk_def_ds_surf_va  = alloc_d3d_res(get_surface_vtbl(), 0, w ? w : 1920u, h ? h : 1200u, dsfmt ? dsfmt : 75u);
@@ -907,6 +1063,10 @@ void dw8_d3d9_recycle_guest_obj(uint32_t guest_va) {
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
     if (guest_va == g_active_d3d9_va || guest_va == g_active_dev_va) return;
 #endif
+    uint32_t vtbl = is_valid_guest_com_va_c(guest_va) ? rd32(guest_va + 0x00u) : 0u;
+    int is_container_tex = (vtbl != 0u &&
+                            (vtbl == g_vtbl_texture || vtbl == g_vtbl_cubetex || vtbl == g_vtbl_voltex));
+    d3d9_subres_parent_scrub(guest_va, is_container_tex);
     vk_surf0_on_recycle(guest_va);
     d3d9_mip_lock_scrub_obj(guest_va);
     d3d9_tex_levels_scrub(guest_va);
@@ -1096,38 +1256,6 @@ static void surf_GetDesc(CPU *c) {
     DW8_RET_STDCALL(c, 2, DW8_S_OK);
 }
 
-static uint32_t d3d9_calc_pitch(uint32_t fmt, uint32_t w, uint32_t h, uint32_t *out_bytes) {
-    uint32_t uw = w ? w : 64u;
-    uint32_t uh = h ? h : 64u;
-    uint32_t pitch = uw * 4u;
-    uint64_t bytes = (uint64_t)pitch * uh;
-    if (fmt == 0x31545844u /* DXT1 */ || fmt == 0x31495441u /* ATI1 */) {
-        pitch = ((uw + 3u) / 4u) * 8u;
-        bytes = (uint64_t)pitch * ((uh + 3u) / 4u);
-    } else if (fmt == 0x32545844u || fmt == 0x33545844u || fmt == 0x34545844u ||
-               fmt == 0x35545844u || fmt == 0x32495441u /* ATI2 */) {
-        pitch = ((uw + 3u) / 4u) * 16u;
-        bytes = (uint64_t)pitch * ((uh + 3u) / 4u);
-    } else if (fmt == 28u || fmt == 50u || fmt == 41u /* A8, L8, P8 */) {
-        pitch = uw;
-        bytes = (uint64_t)pitch * uh;
-    } else if (fmt == 23u || fmt == 24u || fmt == 25u || fmt == 26u || fmt == 51u ||
-               fmt == 60u || fmt == 70u || fmt == 80u || fmt == 81u || fmt == 111u || fmt == 112u) {
-        pitch = uw * 2u;
-        bytes = (uint64_t)pitch * uh;
-    } else if (fmt == 113u || fmt == 115u || fmt == 36u) {
-        pitch = uw * 8u;
-        bytes = (uint64_t)pitch * uh;
-    } else if (fmt == 116u) {
-        pitch = uw * 16u;
-        bytes = (uint64_t)pitch * uh;
-    }
-    if (bytes < 64ull) bytes = 64ull;
-    if (bytes > 64ull * 1024ull * 1024ull) bytes = 64ull * 1024ull * 1024ull;
-    if (out_bytes) *out_bytes = (uint32_t)bytes;
-    return pitch;
-}
-
 static inline uint32_t d3d9_mip_dim(uint32_t base, uint32_t level) {
     uint32_t v = base ? base : 1u;
     if (level >= 31u) return 1u;
@@ -1138,18 +1266,45 @@ static inline uint32_t d3d9_mip_dim(uint32_t base, uint32_t level) {
 static uint32_t d3d9_calc_exact_slice_bytes(uint32_t fmt, uint32_t uw, uint32_t uh, uint32_t *out_pitch) {
     uint32_t w = uw ? uw : 1u;
     uint32_t h = uh ? uh : 1u;
-    uint32_t pitch = d3d9_calc_pitch(fmt, w, h, NULL);
+    uint32_t pitch = dw8_d3d9_fmt_row_pitch(fmt, w);
     if (out_pitch) *out_pitch = pitch;
-    uint64_t bytes = 0ull;
-    if (fmt == 0x31545844u || fmt == 0x32545844u || fmt == 0x33545844u ||
-        fmt == 0x34545844u || fmt == 0x35545844u ||
-        fmt == 0x31495441u || fmt == 0x32495441u) {
-        bytes = (uint64_t)pitch * (uint64_t)((h + 3u) / 4u);
-    } else {
-        bytes = (uint64_t)pitch * (uint64_t)h;
-    }
+    uint64_t bytes = dw8_d3d9_fmt_slice_pitch(fmt, w, h);
     if (bytes > 64ull * 1024ull * 1024ull) bytes = 64ull * 1024ull * 1024ull;
     return (uint32_t)bytes;
+}
+
+static uint32_t d3d9_apply_rect_offset(uint32_t buf, uint32_t alloc_sz, uint32_t fmt,
+                                       uint32_t mw, uint32_t mh, uint32_t row_pitch,
+                                       uint32_t rect_va) {
+    if (!buf || !rect_va) return buf;
+    int32_t left_i = (int32_t)rd32(rect_va + 0u);
+    int32_t top_i  = (int32_t)rd32(rect_va + 4u);
+    uint32_t left  = (left_i > 0) ? (uint32_t)left_i : 0u;
+    uint32_t top   = (top_i  > 0) ? (uint32_t)top_i  : 0u;
+    if (mw > 0u && left >= mw) left = mw - 1u;
+    if (mh > 0u && top  >= mh) top  = mh - 1u;
+    uint64_t off = dw8_d3d9_fmt_byte_offset(fmt, left, top, 0u, row_pitch, 0u);
+    if (off >= (uint64_t)alloc_sz) return buf;
+    return buf + (uint32_t)off;
+}
+
+static uint32_t d3d9_apply_box_offset(uint32_t buf, uint32_t alloc_sz, uint32_t fmt,
+                                      uint32_t mw, uint32_t mh, uint32_t md,
+                                      uint32_t row_pitch, uint32_t slice_pitch,
+                                      uint32_t box_va) {
+    if (!buf || !box_va) return buf;
+    int32_t left_i  = (int32_t)rd32(box_va + 0u);
+    int32_t top_i   = (int32_t)rd32(box_va + 4u);
+    int32_t front_i = (int32_t)rd32(box_va + 16u);
+    uint32_t left   = (left_i  > 0) ? (uint32_t)left_i  : 0u;
+    uint32_t top    = (top_i   > 0) ? (uint32_t)top_i   : 0u;
+    uint32_t slice  = (front_i > 0) ? (uint32_t)front_i : 0u;
+    if (mw > 0u && left  >= mw) left  = mw - 1u;
+    if (mh > 0u && top   >= mh) top   = mh - 1u;
+    if (md > 0u && slice >= md) slice = md - 1u;
+    uint64_t off = dw8_d3d9_fmt_byte_offset(fmt, left, top, slice, row_pitch, slice_pitch);
+    if (off >= (uint64_t)alloc_sz) return buf;
+    return buf + (uint32_t)off;
 }
 
 static uint32_t d3d9_calc_safe_lock_bytes(uint32_t fmt, uint32_t uw, uint32_t uh, uint32_t *out_pitch) {
@@ -1464,6 +1619,20 @@ void dw8_d3d9_test_glyph_tag_clear_all(void) {
 void dw8_d3d9_test_set_glyph_id_cb(int (*cb)(uint32_t, uint32_t, uint32_t, const void *)) {
     g_d3d9_test_glyph_id_cb = cb;
 }
+uint32_t dw8_d3d9_test_get_subres_parent_count(void) {
+    return __atomic_load_n(&g_subres_parent_live, __ATOMIC_ACQUIRE);
+}
+int dw8_d3d9_test_lookup_subres_parent(uint32_t subres_va, uint32_t *out_parent_va,
+                                       uint32_t *out_face, uint32_t *out_level,
+                                       uint32_t *out_rtype) {
+    dw8_subres_parent_entry_t e;
+    if (!d3d9_subres_parent_get(subres_va, &e)) return 0;
+    if (out_parent_va) *out_parent_va = e.parent_va;
+    if (out_face)      *out_face      = e.face;
+    if (out_level)     *out_level     = e.level;
+    if (out_rtype)     *out_rtype     = e.rtype;
+    return 1;
+}
 
 #define DW8_D3D9_MIP_LOCK_CAP 128u
 typedef struct {
@@ -1580,21 +1749,24 @@ static void surf_LockRect(CPU *c) {
         return;
     }
 #endif
-    (void)rect; (void)flags;
+    (void)flags;
     uint32_t w   = rd32(self + 0x0C);
     uint32_t h   = rd32(self + 0x10);
     uint32_t fmt = rd32(self + 0x14);
-    uint32_t sz  = 0;
-    uint32_t pitch = d3d9_calc_pitch(fmt, w, h, &sz);
+    uint32_t pitch = 0u;
+    uint32_t sz = d3d9_calc_safe_lock_bytes(fmt ? fmt : 21u, w ? w : 64u, h ? h : 64u, &pitch);
     uint32_t buf = rd32(self + 0x04);
-    if (!buf) {
+    uint32_t old_sz = rd32(self + 0x08);
+    if (!buf || old_sz < sz) {
+        if (buf) dw8_heap_free(buf);
         buf = dw8_heap_alloc(sz, 1);
         wr32(self + 0x04, buf);
         wr32(self + 0x08, sz);
     }
+    uint32_t pbits = d3d9_apply_rect_offset(buf, sz, fmt ? fmt : 21u, w ? w : 64u, h ? h : 64u, pitch, rect);
     if (lr) {
         wr32(lr + 0, pitch); /* Pitch */
-        wr32(lr + 4, buf);   /* pBits */
+        wr32(lr + 4, pbits); /* pBits */
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
@@ -1608,15 +1780,28 @@ static void surf_UnlockRect(CPU *c) {
     }
 #elif defined(DW8_ENABLE_VK_ADRENO)
     if (dw8_vk_active_fast() && is_valid_guest_com_va_c(self)) {
-        uint32_t parent = rd32(self + 0x1Cu);
-        uint32_t buf    = rd32(self + 0x04u);
-        uint32_t w      = rd32(self + 0x0Cu);
-        uint32_t h      = rd32(self + 0x10u);
-        uint32_t fmt    = rd32(self + 0x14u);
-        if (buf != 0u && w > 0u && h > 0u && is_valid_guest_com_va_c(parent) &&
-            w == rd32(parent + 0x0Cu) && h == rd32(parent + 0x10u)) {
-            uint32_t pitch = d3d9_calc_pitch(fmt, w, h, NULL);
-            dw8_vk_upload_texture_level(parent, 0u, DW8_PTR(buf), pitch, w, h, fmt);
+        uint32_t buf = rd32(self + 0x04u);
+        uint32_t bsz = rd32(self + 0x08u);
+        uint32_t w   = rd32(self + 0x0Cu);
+        uint32_t h   = rd32(self + 0x10u);
+        uint32_t fmt = rd32(self + 0x14u);
+        uint32_t eff_fmt = fmt ? fmt : 21u;
+        uint32_t pitch = 0u;
+        uint32_t need  = d3d9_calc_exact_slice_bytes(eff_fmt, w, h, &pitch);
+        dw8_subres_parent_entry_t sp;
+        if (buf != 0u && w > 0u && h > 0u && need <= bsz && d3d9_subres_parent_get(self, &sp) &&
+            is_valid_guest_com_va_c(sp.parent_va)) {
+            if (sp.rtype == 5u /* D3DRTYPE_CUBETEXTURE */) {
+                dw8_vk_upload_cube_face(sp.parent_va, sp.face, sp.level, DW8_PTR(buf), pitch, w, h, eff_fmt);
+            } else {
+                dw8_vk_upload_texture_level(sp.parent_va, sp.level, DW8_PTR(buf), pitch, w, h, eff_fmt);
+            }
+        } else {
+            uint32_t parent = rd32(self + 0x1Cu);
+            if (buf != 0u && w > 0u && h > 0u && need <= bsz && is_valid_guest_com_va_c(parent) &&
+                w == rd32(parent + 0x0Cu) && h == rd32(parent + 0x10u)) {
+                dw8_vk_upload_texture_level(parent, 0u, DW8_PTR(buf), pitch, w, h, eff_fmt);
+            }
         }
     }
 #endif
@@ -1628,9 +1813,16 @@ static void surf_GetContainer(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
     uint32_t out  = DW8_ARG(c, 2);
     if (out) {
-        uint32_t parent = is_valid_guest_com_va_c(self) ? rd32(self + 0x1Cu) : 0u;
+        uint32_t parent = 0u;
+        dw8_subres_parent_entry_t sp;
+        if (is_valid_guest_com_va_c(self) && d3d9_subres_parent_get(self, &sp)) {
+            parent = sp.parent_va;
+        }
+        if (!is_valid_guest_com_va_c(parent) && is_valid_guest_com_va_c(self)) {
+            parent = rd32(self + 0x1Cu);
+        }
         if (is_valid_guest_com_va_c(parent)) {
-#if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
+#if !defined(DW8_ENABLE_DXVK_NATIVE)
             d3d_com_addref_va(parent);
 #endif
             wr32(out, parent);
@@ -1752,7 +1944,10 @@ static void tex_GetSurfaceLevel(CPU *c) {
                                    d3d9_mip_dim(rd32(self + 0x0C), level),
                                    d3d9_mip_dim(rd32(self + 0x10), level),
                                    rd32(self + 0x14));
-        wr32(s + 0x1Cu, self);
+        if (s) {
+            wr32(s + 0x1Cu, self);
+            d3d9_subres_parent_set(s, self, 0u, (uint16_t)(level & 0xFFFFu), 3u /* D3DRTYPE_TEXTURE */);
+        }
         if (level == 0u) {
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
             wr32(s + 0x18u, 2u); /* 1 ref for g_vk_surf0 cache + 1 ref for caller */
@@ -1776,12 +1971,13 @@ static void tex_LockRect(CPU *c) {
         return;
     }
 #endif
-    (void)rect; (void)flags;
+    (void)flags;
     uint32_t mw    = d3d9_mip_dim(rd32(self + 0x0C), level);
     uint32_t mh    = d3d9_mip_dim(rd32(self + 0x10), level);
     uint32_t fmt   = rd32(self + 0x14);
+    uint32_t eff_fmt = fmt ? fmt : 21u;
     uint32_t pitch = 0u;
-    uint32_t sz    = d3d9_calc_safe_lock_bytes(fmt, mw, mh, &pitch);
+    uint32_t sz    = d3d9_calc_safe_lock_bytes(eff_fmt, mw, mh, &pitch);
     uint32_t buf   = 0u;
     if (level == 0u) {
         buf = rd32(self + 0x04);
@@ -1795,9 +1991,10 @@ static void tex_LockRect(CPU *c) {
     } else {
         buf = d3d9_mip_lock_acquire(self, level, sz);
     }
+    uint32_t pbits = d3d9_apply_rect_offset(buf, sz, eff_fmt, mw, mh, pitch, rect);
     if (lr) {
         wr32(lr + 0, pitch);
-        wr32(lr + 4, buf);
+        wr32(lr + 4, pbits);
     }
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
@@ -1839,9 +2036,8 @@ static void tex_UnlockRect(CPU *c) {
         uint32_t h   = rd32(self + 0x10u);
         uint32_t buf = rd32(self + 0x04u);
         uint32_t bsz = rd32(self + 0x08u);
-        uint32_t need_sz = 0;
-        uint32_t pitch = d3d9_calc_pitch(fmt, w, h, &need_sz);
-        (void)pitch;
+        uint32_t pitch = 0u;
+        uint32_t need_sz = d3d9_calc_exact_slice_bytes(fmt ? fmt : 21u, w, h, &pitch);
         if (g_vtbl_texture != 0u && rd32(self + 0x00u) == g_vtbl_texture &&
             fmt == 21u && buf != 0u && w > 0u && w <= 128u && h > 0u && h <= 64u &&
             (uint64_t)w * (uint64_t)h * 4ull <= (uint64_t)bsz) {
@@ -1936,11 +2132,16 @@ static void cube_GetCubeMapSurface(CPU *c) {
         return;
     }
 #endif
-    (void)face;
     if (out) {
         uint32_t edge = rd32(self + 0x0C);
         uint32_t medge = d3d9_mip_dim(edge ? edge : 64u, level);
-        wr32(out, alloc_d3d_res(get_surface_vtbl(), 0, medge, medge, rd32(self + 0x14)));
+        uint32_t s = alloc_d3d_res(get_surface_vtbl(), 0, medge, medge, rd32(self + 0x14));
+        if (s) {
+            wr32(s + 0x1Cu, self);
+            d3d9_subres_parent_set(s, self, (uint8_t)(face & 0xFFu), (uint16_t)(level & 0xFFFFu),
+                                   5u /* D3DRTYPE_CUBETEXTURE */);
+        }
+        wr32(out, s);
     }
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
@@ -1950,29 +2151,33 @@ static void cube_LockRect(CPU *c) {
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) { DW8_RET_STDCALL(c, 6, dw8_dxvk_cube_lock_rect(self, face, level, lr, rect, flags)); return; }
 #endif
-    (void)rect; (void)flags;
+    (void)flags;
     uint32_t edge = rd32(self + 0x0C);
     if (!edge) edge = 64u;
     uint32_t fmt = rd32(self + 0x14);
     if (!fmt) fmt = 21u;
+    uint32_t eff_face = (face < 6u) ? face : 0u;
     uint32_t medge = d3d9_mip_dim(edge, level);
     uint32_t pitch = 0u;
     uint32_t sz = d3d9_calc_safe_lock_bytes(fmt, medge, medge, &pitch);
     uint32_t buf = 0u;
     if (level == 0u) {
-        buf = rd32(self + 0x04);
+        uint32_t total_lv0 = sz * 6u;
+        uint32_t base_buf = rd32(self + 0x04);
         uint32_t old_sz = rd32(self + 0x08);
-        if (!buf || old_sz < sz) {
-            if (buf) dw8_heap_free(buf);
-            buf = dw8_heap_alloc(sz, 1);
-            wr32(self + 0x04, buf);
-            wr32(self + 0x08, sz);
+        if (!base_buf || old_sz < total_lv0) {
+            if (base_buf) dw8_heap_free(base_buf);
+            base_buf = dw8_heap_alloc(total_lv0, 1);
+            wr32(self + 0x04, base_buf);
+            wr32(self + 0x08, total_lv0);
         }
+        buf = base_buf ? (base_buf + eff_face * sz) : 0u;
     } else {
-        uint32_t subres = ((face & 0xFFu) << 16) | (level & 0xFFFFu);
+        uint32_t subres = ((eff_face & 0xFFu) << 16) | (level & 0xFFFFu);
         buf = d3d9_mip_lock_acquire(self, subres, sz);
     }
-    if (lr) { wr32(lr + 0, pitch); wr32(lr + 4, buf); }
+    uint32_t pbits = d3d9_apply_rect_offset(buf, sz, fmt, medge, medge, pitch, rect);
+    if (lr) { wr32(lr + 0, pitch); wr32(lr + 4, pbits); }
     DW8_RET_STDCALL(c, 6, DW8_S_OK);
 }
 static void cube_UnlockRect(CPU *c) {
@@ -2005,11 +2210,18 @@ static void cube_UnlockRect(CPU *c) {
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
     if (dw8_vk_active_fast() && face < 6u && is_valid_guest_com_va_c(self)) {
         uint32_t edge = rd32(self + 0x0Cu), fmt = rd32(self + 0x14u);
-        uint32_t buf = rd32(self + 0x04u), bsz = rd32(self + 0x08u);
-        uint32_t need = 0u;
-        uint32_t pitch = d3d9_calc_pitch(fmt ? fmt : 21u, edge ? edge : 64u, edge ? edge : 64u, &need);
-        if (buf != 0u && edge > 0u && need <= bsz) {
-            dw8_vk_upload_cube_face(self, face, 0u, DW8_PTR(buf), pitch, edge, edge, fmt ? fmt : 21u);
+        uint32_t eff_edge = edge ? edge : 64u;
+        uint32_t eff_fmt = fmt ? fmt : 21u;
+        uint32_t base_buf = rd32(self + 0x04u), bsz = rd32(self + 0x08u);
+        uint32_t pitch = 0u;
+        uint32_t face_stride = d3d9_calc_safe_lock_bytes(eff_fmt, eff_edge, eff_edge, &pitch);
+        uint32_t need = d3d9_calc_exact_slice_bytes(eff_fmt, eff_edge, eff_edge, NULL);
+        uint64_t face_off = (base_buf != 0u && (uint64_t)face_stride * 6ull <= (uint64_t)bsz)
+                            ? ((uint64_t)face * (uint64_t)face_stride)
+                            : 0ull;
+        if (base_buf != 0u && edge > 0u && face_off + (uint64_t)need <= (uint64_t)bsz) {
+            dw8_vk_upload_cube_face(self, face, 0u, DW8_PTR(base_buf + (uint32_t)face_off),
+                                    pitch, eff_edge, eff_edge, eff_fmt);
         }
     }
 #endif
@@ -2093,9 +2305,23 @@ static void vol_GetContainer(CPU *c) {
         return;
     }
 #endif
-    (void)self; (void)iid;
-    if (out) wr32(out, 0u);
-    DW8_RET_STDCALL(c, 3, DW8_S_OK);
+    (void)iid;
+    if (!out) {
+        DW8_RET_STDCALL(c, 3, 0x8876086Cu /* D3DERR_INVALIDCALL */);
+        return;
+    }
+    dw8_subres_parent_entry_t sp;
+    if (is_valid_guest_com_va_c(self) && d3d9_subres_parent_get(self, &sp) &&
+        is_valid_guest_com_va_c(sp.parent_va)) {
+#if !defined(DW8_ENABLE_DXVK_NATIVE)
+        d3d_com_addref_va(sp.parent_va);
+#endif
+        wr32(out, sp.parent_va);
+        DW8_RET_STDCALL(c, 3, DW8_S_OK);
+        return;
+    }
+    wr32(out, 0u);
+    DW8_RET_STDCALL(c, 3, 0x80004002u /* E_NOINTERFACE */);
 }
 
 static void stub_write_vol_desc(uint32_t self, uint32_t desc, uint32_t level) {
@@ -2110,7 +2336,7 @@ static void stub_write_vol_desc(uint32_t self, uint32_t desc, uint32_t level) {
     wr32(desc + 24u, d3d9_mip_dim(d0, level));
 }
 
-static void stub_lock_box_fallback(uint32_t self, uint32_t level, uint32_t lb) {
+static void stub_lock_box_fallback(uint32_t self, uint32_t level, uint32_t lb, uint32_t box) {
     uint32_t w0 = rd32(self + 0x0Cu);
     uint32_t h0 = rd32(self + 0x10u);
     uint32_t d0 = rd32(self + 0x1Cu);
@@ -2139,10 +2365,11 @@ static void stub_lock_box_fallback(uint32_t self, uint32_t level, uint32_t lb) {
     } else {
         buf = d3d9_mip_lock_acquire(self, 0x80000000u | level, sz);
     }
+    uint32_t pbits = d3d9_apply_box_offset(buf, sz, fmt, mw, mh, md, row_pitch, slice_pitch, box);
     if (lb) {
         wr32(lb + 0u, row_pitch);
         wr32(lb + 4u, slice_pitch);
-        wr32(lb + 8u, buf);
+        wr32(lb + 8u, pbits);
     }
 }
 
@@ -2166,8 +2393,8 @@ static void vol_LockBox(CPU *c) {
         return;
     }
 #endif
-    (void)box; (void)flags;
-    stub_lock_box_fallback(self, 0u, lb);
+    (void)flags;
+    stub_lock_box_fallback(self, 0u, lb, box);
     DW8_RET_STDCALL(c, 4, DW8_S_OK);
 }
 
@@ -2177,6 +2404,26 @@ static void vol_UnlockBox(CPU *c) {
     if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_vol_unlock_box(self));
         return;
+    }
+#elif defined(DW8_ENABLE_VK_ADRENO)
+    if (dw8_vk_active_fast() && is_valid_guest_com_va_c(self)) {
+        dw8_subres_parent_entry_t sp;
+        if (d3d9_subres_parent_get(self, &sp) && sp.rtype == 4u &&
+            is_valid_guest_com_va_c(sp.parent_va)) {
+            uint32_t w   = rd32(self + 0x0Cu);
+            uint32_t h   = rd32(self + 0x10u);
+            uint32_t fmt = rd32(self + 0x14u);
+            uint32_t d   = rd32(self + 0x1Cu);
+            if (d == 0u || d == 0xFFFFFFFFu) d = 1u;
+            if (!fmt) fmt = 21u;
+            uint32_t buf = rd32(self + 0x04u), bsz = rd32(self + 0x08u);
+            uint32_t row_pitch = 0u;
+            uint32_t slice_pitch = d3d9_calc_exact_slice_bytes(fmt, w, h, &row_pitch);
+            if (buf != 0u && w > 0u && h > 0u && (uint64_t)slice_pitch * (uint64_t)d <= (uint64_t)bsz) {
+                dw8_vk_upload_volume_box(sp.parent_va, sp.level, DW8_PTR(buf),
+                                         row_pitch, slice_pitch, w, h, d, fmt);
+            }
+        }
     }
 #endif
     (void)self;
@@ -2232,7 +2479,11 @@ static void voltex_GetVolumeLevel(CPU *c) {
                                    d3d9_mip_dim(rd32(self + 0x0Cu), level),
                                    d3d9_mip_dim(rd32(self + 0x10u), level),
                                    rd32(self + 0x14u));
-        if (v) wr32(v + 0x1Cu, d3d9_mip_dim(d0, level));
+        if (v) {
+            wr32(v + 0x1Cu, d3d9_mip_dim(d0, level));
+            d3d9_subres_parent_set(v, self, 0u, (uint16_t)(level & 0xFFFFu),
+                                   4u /* D3DRTYPE_VOLUMETEXTURE */);
+        }
         wr32(out, v);
     }
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
@@ -2247,8 +2498,8 @@ static void voltex_LockBox(CPU *c) {
         return;
     }
 #endif
-    (void)box; (void)flags;
-    stub_lock_box_fallback(self, level, lb);
+    (void)flags;
+    stub_lock_box_fallback(self, level, lb, box);
     DW8_RET_STDCALL(c, 5, DW8_S_OK);
 }
 
@@ -2261,6 +2512,30 @@ static void voltex_UnlockBox(CPU *c) {
     }
 #endif
     if (level > 0u) {
+#if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
+        if (dw8_vk_active_fast() && is_valid_guest_com_va_c(self)) {
+            uint32_t bsz = 0u;
+            uint32_t buf = d3d9_mip_lock_peek(self, 0x80000000u | level, &bsz);
+            if (buf != 0u) {
+                uint32_t w0  = rd32(self + 0x0Cu);
+                uint32_t h0  = rd32(self + 0x10u);
+                uint32_t fmt = rd32(self + 0x14u);
+                uint32_t d0  = rd32(self + 0x1Cu);
+                if (d0 == 0u || d0 == 0xFFFFFFFFu) d0 = 1u;
+                if (!fmt) fmt = 21u;
+                uint32_t mw = d3d9_mip_dim(w0 ? w0 : 1u, level);
+                uint32_t mh = d3d9_mip_dim(h0 ? h0 : 1u, level);
+                uint32_t md = d3d9_mip_dim(d0, level);
+                uint32_t row_pitch = 0u;
+                uint32_t slice_pitch = d3d9_calc_exact_slice_bytes(fmt, mw, mh, &row_pitch);
+                if (mw > 0u && mh > 0u && md > 0u &&
+                    (uint64_t)slice_pitch * (uint64_t)md <= (uint64_t)bsz) {
+                    dw8_vk_upload_volume_box(self, level, DW8_PTR(buf),
+                                             row_pitch, slice_pitch, mw, mh, md, fmt);
+                }
+            }
+        }
+#endif
         d3d9_mip_lock_release(self, 0x80000000u | level);
         DW8_RET_STDCALL(c, 2, DW8_S_OK);
         return;
@@ -2850,11 +3125,18 @@ static void dev_CreateVolumeTexture(CPU *c) {
     }
 #endif
     (void)self;
-    uint32_t tex_va = alloc_d3d_res(get_voltex_vtbl(), 0, w ? w : 1u, h ? h : 1u, fmt ? fmt : 21u);
-    if (tex_va) wr32(tex_va + 0x1Cu, depth ? depth : 1u);
+    uint32_t ew = w ? w : 1u, eh = h ? h : 1u, ed = depth ? depth : 1u;
+    uint32_t tex_va = alloc_d3d_res(get_voltex_vtbl(), 0, ew, eh, fmt ? fmt : 21u);
+    if (tex_va) {
+        wr32(tex_va + 0x1Cu, ed);
+        uint32_t max_wh = (ew > eh) ? ew : eh;
+        uint32_t full_m = d3d9_calc_full_mips(max_wh, ed);
+        uint32_t eff_m  = ((usage & 3u) == 0u) ? ((levels == 0u) ? full_m : (levels < full_m ? levels : full_m)) : 1u;
+        d3d9_tex_levels_set(tex_va, eff_m);
+    }
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
     if (dw8_vk_active_fast() && tex_va) {
-        dw8_vk_create_volume_texture(tex_va, w ? w : 1u, h ? h : 1u, depth ? depth : 1u,
+        dw8_vk_create_volume_texture(tex_va, ew, eh, ed,
                                      levels, usage, fmt ? fmt : 21u, pool);
     }
 #else
@@ -3039,8 +3321,8 @@ static void dev_UpdateTexture(CPU *c) {
             dst_vtbl == g_vtbl_texture) {
             uint32_t sbuf = rd32(src + 0x04u), sbsz = rd32(src + 0x08u);
             uint32_t w = rd32(src + 0x0Cu), h = rd32(src + 0x10u), fmt = rd32(src + 0x14u);
-            uint32_t need_sz = 0;
-            uint32_t pitch = d3d9_calc_pitch(fmt, w, h, &need_sz);
+            uint32_t pitch = 0u;
+            uint32_t need_sz = d3d9_calc_exact_slice_bytes(fmt ? fmt : 21u, w, h, &pitch);
             if (sbuf != 0u && w > 0u && h > 0u && need_sz <= sbsz) {
                 dw8_vk_upload_texture_level(dst, 0u, DW8_PTR(sbuf), pitch, w, h, fmt);
             }
@@ -4749,28 +5031,16 @@ static void d3d9_CheckDeviceFormat(CPU *c) {
         return;
     }
 #endif
-    int is_depth = (check_fmt == 70u || check_fmt == 71u || check_fmt == 73u ||
-                    check_fmt == 75u || check_fmt == 77u || check_fmt == 80u ||
-                    check_fmt == 82u || check_fmt == 0x5A544E49u /* INTZ */ ||
-                    check_fmt == 0x34324644u /* DF24 */ || check_fmt == 0x36314644u /* DF16 */ ||
-                    check_fmt == 0x5A574152u /* RAWZ */);
-    int is_float = (check_fmt >= 111u && check_fmt <= 116u);
-    int is_dxt = (check_fmt == 0x31545844u || check_fmt == 0x32545844u ||
-                  check_fmt == 0x33545844u || check_fmt == 0x34545844u ||
-                  check_fmt == 0x35545844u || check_fmt == 0x31495441u ||
-                  check_fmt == 0x32495441u);
-    int is_null = (check_fmt == 0x4C4C554Eu /* NULL */);
-    int is_std_color = ((check_fmt >= 20u && check_fmt <= 36u) ||
-                        check_fmt == 40u || check_fmt == 41u ||
-                        (check_fmt >= 50u && check_fmt <= 52u) ||
-                        (check_fmt >= 60u && check_fmt <= 64u) ||
-                        check_fmt == 81u || check_fmt == 83u ||
-                        check_fmt == 101u || check_fmt == 102u ||
-                        is_float);
-    if (!is_depth && !is_dxt && !is_null && !is_std_color) {
+    const dw8_d3d9_fmt_info_t *finfo = dw8_d3d9_fmt_lookup(check_fmt);
+    int is_ib_fmt = (check_fmt == 101u || check_fmt == 102u);
+    if (!finfo && !is_ib_fmt) {
         DW8_RET_STDCALL(c, 7, 0x8876086Au /* D3DERR_NOTAVAILABLE */);
         return;
     }
+    int is_depth = finfo ? (int)finfo->is_depth : 0;
+    int is_float = (check_fmt >= 111u && check_fmt <= 116u);
+    int is_dxt   = finfo ? (int)finfo->is_bc : 0;
+    int is_null  = (check_fmt == DW8_D3DFMT_NULL);
     if ((usage & 0x00050000u /* D3DUSAGE_QUERY_SRGBREAD | D3DUSAGE_QUERY_SRGBWRITE */) &&
         (is_float || is_depth || is_null)) {
         DW8_RET_STDCALL(c, 7, 0x8876086Au /* D3DERR_NOTAVAILABLE */);
@@ -5045,6 +5315,7 @@ void dw8_d3d9_shutdown(void) {
 #endif
     dw8_d3d9_ctab_shutdown();
     d3d9_glyph_tag_clear_all();
+    d3d9_subres_parent_clear_all();
 
     g_vtbl_surface    = 0;
     g_vtbl_texture    = 0;

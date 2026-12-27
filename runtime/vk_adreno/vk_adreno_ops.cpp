@@ -965,42 +965,50 @@ void flush_dirty_constants_to_ubo(AdrenoBackend &b,
 
 } /* namespace */
 
-VkFormat d3d_to_vk_format(uint32_t d3d_fmt, int *out_is_depth) {
+VkFormat d3d_to_vk_format_dim(uint32_t d3d_fmt, int *out_is_depth, bool is_3d) {
     if (out_is_depth) *out_is_depth = 0;
-    switch (d3d_fmt) {
-    case 21: return VK_FORMAT_B8G8R8A8_UNORM;     /* D3DFMT_A8R8G8B8 */
-    case 22: return VK_FORMAT_B8G8R8A8_UNORM;     /* D3DFMT_X8R8G8B8 */
-    case 23: return VK_FORMAT_R5G6B5_UNORM_PACK16;/* D3DFMT_R5G6B5 */
-    case 25: return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
-    case 26: return VK_FORMAT_B4G4R4A4_UNORM_PACK16;
-    case 28: return VK_FORMAT_R8_UNORM;           /* D3DFMT_A8 */
-    case 31: return VK_FORMAT_A2B10G10R10_UNORM_PACK32; /* D3DFMT_A2B10G10R10 */
-    case 32: return VK_FORMAT_R8G8B8A8_UNORM;     /* D3DFMT_A8B8G8R8 */
-    case 34: return VK_FORMAT_R16G16_UNORM;       /* D3DFMT_G16R16 */
-    case 35: return VK_FORMAT_A2R10G10B10_UNORM_PACK32; /* D3DFMT_A2R10G10B10 */
-    case 50: return VK_FORMAT_R8_UNORM;           /* D3DFMT_L8 */
-    case 51: return VK_FORMAT_R8G8_UNORM;         /* D3DFMT_A8L8 */
-    case 111: return VK_FORMAT_R16_SFLOAT;        /* D3DFMT_R16F */
-    case 112: return VK_FORMAT_R16G16_SFLOAT;     /* D3DFMT_G16R16F */
-    case 113: return VK_FORMAT_R16G16B16A16_SFLOAT; /* D3DFMT_A16B16G16R16F */
-    case 114: return VK_FORMAT_R32_SFLOAT;        /* D3DFMT_R32F */
-    case 115: return VK_FORMAT_R32G32_SFLOAT;     /* D3DFMT_G32R32F */
-    case 116: return VK_FORMAT_R32G32B32A32_SFLOAT;
-    case 0x4C4C554Eu: /* FourCC NULL */
-        return VK_FORMAT_B8G8R8A8_UNORM;
-    case 71: /* D3DFMT_D16_LOCKABLE */
-    case 75: /* D3DFMT_D24S8 */
-    case 77: /* D3DFMT_D24X8 */
-    case 80: /* D3DFMT_D16 */
-    case 82: /* D3DFMT_D32F_LOCKABLE */
-    case 0x5A544E49u: /* FourCC INTZ */
-    case 0x34324644u: /* FourCC DF24 */
-    case 0x36314644u: /* FourCC DF16 */
-    case 0x5A574152u: /* FourCC RAWZ */
+    AdrenoBackend &b = backend();
+    const dw8_d3d9_fmt_info_t *info = dw8_d3d9_fmt_lookup(d3d_fmt);
+    if (!info) return VK_FORMAT_B8G8R8A8_UNORM;
+    if (info->is_depth) {
         if (out_is_depth) *out_is_depth = 1;
-        return backend().depth_vk_fmt;
-    default: return VK_FORMAT_B8G8R8A8_UNORM;
+        return b.depth_vk_fmt;
     }
+    if (info->d3d_fmt == DW8_D3DFMT_NULL) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
+    constexpr VkFormatFeatureFlags kReqSampled =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if (info->is_bc) {
+        if (is_3d || !native_bc_enabled(b)) {
+            return VK_FORMAT_B8G8R8A8_UNORM;
+        }
+        VkFormat bc_fmt = static_cast<VkFormat>(info->vk_fmt);
+        if (b.phys != VK_NULL_HANDLE && b.vk.pfn_vkGetPhysicalDeviceFormatProperties) {
+            VkFormatProperties fp{};
+            b.vk.pfn_vkGetPhysicalDeviceFormatProperties(b.phys, bc_fmt, &fp);
+            if ((fp.optimalTilingFeatures & kReqSampled) != kReqSampled) {
+                return VK_FORMAT_B8G8R8A8_UNORM;
+            }
+        }
+        return bc_fmt;
+    }
+    VkFormat cand = static_cast<VkFormat>(info->vk_fmt);
+    if (cand == VK_FORMAT_UNDEFINED) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
+    if (b.phys != VK_NULL_HANDLE && b.vk.pfn_vkGetPhysicalDeviceFormatProperties) {
+        VkFormatProperties fp{};
+        b.vk.pfn_vkGetPhysicalDeviceFormatProperties(b.phys, cand, &fp);
+        if ((fp.optimalTilingFeatures & kReqSampled) != kReqSampled) {
+            return VK_FORMAT_B8G8R8A8_UNORM;
+        }
+    }
+    return cand;
+}
+
+VkFormat d3d_to_vk_format(uint32_t d3d_fmt, int *out_is_depth) {
+    return d3d_to_vk_format_dim(d3d_fmt, out_is_depth, false);
 }
 
 static VkPipeline build_pipeline_from_attrs(AdrenoBackend &b, const PsoKey &key,
@@ -1053,7 +1061,15 @@ VkCommandBuffer ensure_frame_cmd_begun(AdrenoBackend &b) {
     FrameSync &fs = b.frames[b.cur_frame];
     if (!b.recording_frame) {
         flush_enc_worker(b);
-        VkResult wr = b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
+        const uint32_t max_frame_waits =
+            (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? 8u : 1u;
+        VkResult wr = VK_TIMEOUT;
+        for (uint32_t wi = 0; wi < max_frame_waits && wr == VK_TIMEOUT; ++wi) {
+            wr = b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
+            if (wr == VK_TIMEOUT && max_frame_waits > 1u && dw8_watchdog_heartbeat) {
+                dw8_watchdog_heartbeat(1);
+            }
+        }
         if (wr == VK_ERROR_DEVICE_LOST || wr == VK_TIMEOUT) {
             dw8_vk_handle_device_lost();
         }
@@ -1872,11 +1888,11 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
     ShaderObj *ps = nullptr;
     if (b.bound_vs != 0) {
         auto it = b.shaders.find(b.bound_vs);
-        if (it != b.shaders.end()) vs = &it->second;
+        if (it != b.shaders.end() && it->second.module != VK_NULL_HANDLE) vs = &it->second;
     }
     if (b.bound_ps != 0) {
         auto it = b.shaders.find(b.bound_ps);
-        if (it != b.shaders.end()) ps = &it->second;
+        if (it != b.shaders.end() && it->second.module != VK_NULL_HANDLE) ps = &it->second;
     }
 
     std::vector<RawVertexElem> raw_elems;
@@ -2125,12 +2141,33 @@ void prewarm_builtin_psos(AdrenoBackend &b) {
     /* Pre-compile default fullscreen, HexDOF, CAS, SPATIAL_CR_CAS, and manifest PSOs before frame 0 so pso_misses stays 0.
      * Legacy SGSR2 (0xBEEF0002ULL, rt_count=0) is SEALED in Phase A and removed from prewarm. */
     uint64_t saved_misses = b.telemetry.pso_misses;
+    const uint32_t saved_vs = b.bound_vs;
+    const uint32_t saved_ps = b.bound_ps;
+    const uint32_t saved_vd = b.bound_vdecl;
+    const uint32_t saved_fvf = b.bound_fvf;
+    uint32_t saved_rt[kMaxRenderTargets]{};
+    std::memcpy(saved_rt, b.bound_rt, sizeof(saved_rt));
+    const uint32_t saved_ds = b.bound_ds;
+    b.bound_vs = 0u;
+    b.bound_ps = 0u;
+    b.bound_vdecl = 0u;
+    b.bound_fvf = 0u;
+    std::memset(b.bound_rt, 0, sizeof(b.bound_rt));
+    b.bound_ds = 0u;
+
     init_default_d3d9_states(b);
     get_or_build_pso_ex(b, 4u, 0, 0, 0, nullptr);
     get_or_build_pso_ex(b, 5u, 0, 0, 0, nullptr);
     get_or_build_pso_ex(b, 4u, 1, 0, 0, nullptr);
     get_or_build_cas_pso(b);
     get_or_build_spatial_cr_cas_pso(b);
+
+    b.bound_vs = saved_vs;
+    b.bound_ps = saved_ps;
+    b.bound_vdecl = saved_vd;
+    b.bound_fvf = saved_fvf;
+    std::memcpy(b.bound_rt, saved_rt, sizeof(saved_rt));
+    b.bound_ds = saved_ds;
 
     const bool strict_spv_opts = spv_strict_options_enabled();
     const bool sim_q16_prewarm = (ops_env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
@@ -2518,41 +2555,66 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     }
 
     if (dump_buf != VK_NULL_HANDLE) {
-        b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
-        uint8_t *ptr = nullptr;
-        const size_t px_cnt = static_cast<size_t>(src_img->width) * src_img->height;
-        if (b.vk.pfn_vkMapMemory(b.device, dump_mem, 0, px_cnt * 4u, 0, reinterpret_cast<void **>(&ptr)) == VK_SUCCESS && ptr) {
-            /* Bulk memcpy into cached RAM before BGRA->RGBA swizzle to avoid 15-27s WC scalar stalls */
-            std::vector<uint8_t> bgra(px_cnt * 4u);
-            std::memcpy(bgra.data(), ptr, px_cnt * 4u);
-            b.vk.pfn_vkUnmapMemory(b.device, dump_mem);
-            std::vector<uint8_t> rgba(px_cnt * 4u);
-            for (size_t i = 0; i < px_cnt; ++i) {
-                rgba[i * 4 + 0] = bgra[i * 4 + 2];
-                rgba[i * 4 + 1] = bgra[i * 4 + 1];
-                rgba[i * 4 + 2] = bgra[i * 4 + 0];
-                rgba[i * 4 + 3] = bgra[i * 4 + 3];
+        const uint32_t max_dump_waits =
+            (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || b.sim_mode) ? 15u : 2u;
+        VkResult dump_wr = VK_TIMEOUT;
+        for (uint32_t wi = 0; wi < max_dump_waits && dump_wr == VK_TIMEOUT; ++wi) {
+            dump_wr = b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
+            if (dump_wr == VK_TIMEOUT && dw8_watchdog_heartbeat) {
+                dw8_watchdog_heartbeat(1);
             }
-            for (const auto &dp : dump_paths) {
-                dw8_y700_sim_dump_ppm(dp.c_str(), src_img->width, src_img->height, rgba.data(), src_img->width * 4u);
-            }
-            std::fprintf(stderr,
-                         "[vk_adreno] Frame #%u telemetry: rt=%ux%u rt3d=%ux%u drs=%d pso_hits=%llu pso_misses=%llu prewarm_pso=%llu rs194=%u depth_dc=%llu dram_saved_mb=%.2f fdm=%d cpu_only=%d vuid=%llu sim_viol=%llu\n",
-                         frame_num, src_img->width, src_img->height,
-                         b.scene_width, b.scene_height, b.drs_level,
-                         static_cast<unsigned long long>(b.telemetry.pso_hits),
-                         static_cast<unsigned long long>(b.telemetry.pso_misses),
-                         static_cast<unsigned long long>(b.telemetry.prewarm_pso_loaded),
-                         b.render_states[194],
-                         static_cast<unsigned long long>(b.telemetry.transient_depth_dont_care_passes),
-                         static_cast<double>(b.telemetry.dram_bw_saved_bytes) / (1024.0 * 1024.0),
-                         b.telemetry.fdm_active,
-                         b.bench_cpu_only,
-                         static_cast<unsigned long long>(b.vuid_errors.load(std::memory_order_relaxed)),
-                         static_cast<unsigned long long>(b.telemetry.sim_violations));
         }
-        b.vk.pfn_vkDestroyBuffer(b.device, dump_buf, nullptr);
-        b.vk.pfn_vkFreeMemory(b.device, dump_mem, nullptr);
+        if (dump_wr == VK_SUCCESS) {
+            uint8_t *ptr = nullptr;
+            const size_t px_cnt = static_cast<size_t>(src_img->width) * src_img->height;
+            if (b.vk.pfn_vkMapMemory(b.device, dump_mem, 0, px_cnt * 4u, 0, reinterpret_cast<void **>(&ptr)) == VK_SUCCESS && ptr) {
+                /* Bulk memcpy into cached RAM before BGRA->RGBA swizzle to avoid 15-27s WC scalar stalls */
+                std::vector<uint8_t> bgra(px_cnt * 4u);
+                std::memcpy(bgra.data(), ptr, px_cnt * 4u);
+                b.vk.pfn_vkUnmapMemory(b.device, dump_mem);
+                std::vector<uint8_t> rgba(px_cnt * 4u);
+                for (size_t i = 0; i < px_cnt; ++i) {
+                    rgba[i * 4 + 0] = bgra[i * 4 + 2];
+                    rgba[i * 4 + 1] = bgra[i * 4 + 1];
+                    rgba[i * 4 + 2] = bgra[i * 4 + 0];
+                    rgba[i * 4 + 3] = bgra[i * 4 + 3];
+                }
+                for (const auto &dp : dump_paths) {
+                    dw8_y700_sim_dump_ppm(dp.c_str(), src_img->width, src_img->height, rgba.data(), src_img->width * 4u);
+                }
+                std::fprintf(stderr,
+                             "[vk_adreno] Frame #%u telemetry: rt=%ux%u rt3d=%ux%u drs=%d pso_hits=%llu pso_misses=%llu prewarm_pso=%llu rs194=%u depth_dc=%llu dram_saved_mb=%.2f fdm=%d cpu_only=%d vuid=%llu sim_viol=%llu\n",
+                             frame_num, src_img->width, src_img->height,
+                             b.scene_width, b.scene_height, b.drs_level,
+                             static_cast<unsigned long long>(b.telemetry.pso_hits),
+                             static_cast<unsigned long long>(b.telemetry.pso_misses),
+                             static_cast<unsigned long long>(b.telemetry.prewarm_pso_loaded),
+                             b.render_states[194],
+                             static_cast<unsigned long long>(b.telemetry.transient_depth_dont_care_passes),
+                             static_cast<double>(b.telemetry.dram_bw_saved_bytes) / (1024.0 * 1024.0),
+                             b.telemetry.fdm_active,
+                             b.bench_cpu_only,
+                             static_cast<unsigned long long>(b.vuid_errors.load(std::memory_order_relaxed)),
+                             static_cast<unsigned long long>(b.telemetry.sim_violations));
+            }
+            b.vk.pfn_vkDestroyBuffer(b.device, dump_buf, nullptr);
+            if (dump_mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, dump_mem, nullptr);
+        } else {
+            /* Never destroy an in-flight buffer on VK_TIMEOUT / error (prevents VUID-vkDestroyBuffer-buffer-00922). */
+            fs.deferred_buffers.push_back(dump_buf);
+            if (dump_mem != VK_NULL_HANDLE) fs.deferred_mems.push_back(dump_mem);
+            if (dump_wr == VK_ERROR_DEVICE_LOST) {
+#ifdef __ANDROID__
+                if (dw8_android_end_present) {
+                    DW8_X28_ENTER_HOST();
+                    dw8_android_end_present();
+                    DW8_X28_EXIT_HOST();
+                }
+#endif
+                dw8_vk_handle_device_lost();
+                return 0;
+            }
+        }
     }
 
     if (has_swap) {
@@ -2902,17 +2964,27 @@ static uint32_t calc_full_mip_count(uint32_t w, uint32_t h) {
     return m;
 }
 
+static uint32_t calc_full_mip_count_3d(uint32_t w, uint32_t h, uint32_t d) {
+    uint32_t dim = std::max(std::max(w, h), d);
+    uint32_t m = 1u;
+    while (dim > 1u) {
+        dim >>= 1;
+        m++;
+    }
+    return m;
+}
+
 static void decode_bc4_block(const uint8_t *blk, uint8_t out_vals[16]) {
     uint8_t pal[8]{};
     pal[0] = blk[0];
     pal[1] = blk[1];
     if (pal[0] > pal[1]) {
         for (int k = 1; k <= 6; ++k) {
-            pal[k + 1] = static_cast<uint8_t>(((7 - k) * pal[0] + k * pal[1]) / 7);
+            pal[k + 1] = static_cast<uint8_t>(((7 - k) * pal[0] + k * pal[1] + 3) / 7);
         }
     } else {
         for (int k = 1; k <= 4; ++k) {
-            pal[k + 1] = static_cast<uint8_t>(((5 - k) * pal[0] + k * pal[1]) / 5);
+            pal[k + 1] = static_cast<uint8_t>(((5 - k) * pal[0] + k * pal[1] + 2) / 5);
         }
         pal[6] = 0u;
         pal[7] = 255u;
@@ -2924,6 +2996,263 @@ static void decode_bc4_block(const uint8_t *blk, uint8_t out_vals[16]) {
     for (uint32_t pi = 0; pi < 16u; ++pi) {
         out_vals[pi] = pal[(idx >> (pi * 3u)) & 7u];
     }
+}
+
+static void stage_d3d9_slice_to_vk(uint8_t *dst, uint32_t dst_row_bytes, uint32_t dst_rows,
+                                   VkFormat dst_vk_fmt, const uint8_t *src, uint32_t src_pitch,
+                                   uint32_t w, uint32_t h, uint32_t eff_fmt) {
+    using namespace dw8::vk;
+    const dw8_d3d9_fmt_info_t *sinfo = dw8_d3d9_fmt_lookup(eff_fmt);
+
+    /* 1. Native Vulkan BC1-5 raw 4x4 block upload (DW8_VK_NATIVE_BC=1) */
+    if (is_bc_vk_format(dst_vk_fmt)) {
+        const uint32_t eff_sp = src_pitch ? src_pitch : dst_row_bytes;
+        const uint32_t cbytes = std::min(dst_row_bytes, eff_sp);
+        for (uint32_t by = 0; by < dst_rows; ++by) {
+            uint8_t *drow = dst + static_cast<size_t>(by) * dst_row_bytes;
+            std::memcpy(drow, src + static_cast<size_t>(by) * eff_sp, cbytes);
+            if (cbytes < dst_row_bytes) {
+                std::memset(drow + cbytes, 0, dst_row_bytes - cbytes);
+            }
+        }
+        return;
+    }
+
+    /* 2. CPU soft-decode BC1-5 -> BGRA8 fallback (DW8_VK_NATIVE_BC=0 or 3D BC fallback) */
+    const bool is_dxt1 = (eff_fmt == DW8_D3DFMT_DXT1);
+    const bool is_dxt3 = (eff_fmt == DW8_D3DFMT_DXT2 || eff_fmt == DW8_D3DFMT_DXT3);
+    const bool is_dxt5 = (eff_fmt == DW8_D3DFMT_DXT4 || eff_fmt == DW8_D3DFMT_DXT5);
+    const bool is_ati1 = (eff_fmt == DW8_D3DFMT_ATI1);
+    const bool is_ati2 = (eff_fmt == DW8_D3DFMT_ATI2);
+
+    if (is_dxt1 || is_dxt3 || is_dxt5) {
+        const uint32_t bx_cnt = (w + 3u) / 4u;
+        const uint32_t by_cnt = (h + 3u) / 4u;
+        const uint32_t blk_sz = is_dxt1 ? 8u : 16u;
+        const uint32_t blk_pitch = src_pitch ? src_pitch : (bx_cnt * blk_sz);
+        auto rgb565_to_888 = [](uint16_t c, uint8_t &r, uint8_t &g, uint8_t &bl) {
+            r  = static_cast<uint8_t>(((c >> 11) & 31u) * 255u / 31u);
+            g  = static_cast<uint8_t>(((c >> 5)  & 63u) * 255u / 63u);
+            bl = static_cast<uint8_t>((c         & 31u) * 255u / 31u);
+        };
+        for (uint32_t by = 0; by < by_cnt; ++by) {
+            for (uint32_t bx = 0; bx < bx_cnt; ++bx) {
+                const uint8_t *blk = src + static_cast<size_t>(by) * blk_pitch + static_cast<size_t>(bx) * blk_sz;
+                const uint8_t *cblk = is_dxt1 ? blk : (blk + 8);
+                uint16_t c0 = static_cast<uint16_t>(cblk[0] | (cblk[1] << 8));
+                uint16_t c1 = static_cast<uint16_t>(cblk[2] | (cblk[3] << 8));
+                uint32_t cidx = static_cast<uint32_t>(cblk[4]) |
+                                (static_cast<uint32_t>(cblk[5]) << 8) |
+                                (static_cast<uint32_t>(cblk[6]) << 16) |
+                                (static_cast<uint32_t>(cblk[7]) << 24);
+                uint8_t pal[4][4]{};
+                rgb565_to_888(c0, pal[0][2], pal[0][1], pal[0][0]); pal[0][3] = 255u;
+                rgb565_to_888(c1, pal[1][2], pal[1][1], pal[1][0]); pal[1][3] = 255u;
+                if (!is_dxt1 || c0 > c1) {
+                    for (int ch = 0; ch < 3; ++ch) {
+                        pal[2][ch] = static_cast<uint8_t>((2 * pal[0][ch] + pal[1][ch] + 1) / 3);
+                        pal[3][ch] = static_cast<uint8_t>((pal[0][ch] + 2 * pal[1][ch] + 1) / 3);
+                    }
+                    pal[2][3] = 255u; pal[3][3] = 255u;
+                } else {
+                    for (int ch = 0; ch < 3; ++ch) {
+                        pal[2][ch] = static_cast<uint8_t>((pal[0][ch] + pal[1][ch]) / 2);
+                        pal[3][ch] = 0u;
+                    }
+                    pal[2][3] = 255u; pal[3][3] = 0u;
+                }
+                uint8_t dxt5_a[16]{};
+                if (is_dxt5) {
+                    decode_bc4_block(blk, dxt5_a);
+                }
+                for (uint32_t py = 0; py < 4u; ++py) {
+                    uint32_t yy = by * 4u + py;
+                    if (yy >= h) break;
+                    for (uint32_t px = 0; px < 4u; ++px) {
+                        uint32_t xx = bx * 4u + px;
+                        if (xx >= w) break;
+                        uint32_t pi = py * 4u + px;
+                        uint32_t ci = (cidx >> (pi * 2u)) & 3u;
+                        uint8_t *outp = dst + (static_cast<size_t>(yy) * w + xx) * 4u;
+                        outp[0] = pal[ci][0];
+                        outp[1] = pal[ci][1];
+                        outp[2] = pal[ci][2];
+                        if (is_dxt1) {
+                            outp[3] = pal[ci][3];
+                        } else if (is_dxt3) {
+                            uint8_t a4 = (blk[pi >> 1] >> ((pi & 1u) * 4u)) & 0xFu;
+                            outp[3] = static_cast<uint8_t>(a4 * 17u);
+                        } else {
+                            outp[3] = dxt5_a[pi];
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if (is_ati1 || is_ati2) {
+        const uint32_t bx_cnt = (w + 3u) / 4u;
+        const uint32_t by_cnt = (h + 3u) / 4u;
+        const uint32_t blk_sz = is_ati1 ? 8u : 16u;
+        const uint32_t blk_pitch = src_pitch ? src_pitch : (bx_cnt * blk_sz);
+        for (uint32_t by = 0; by < by_cnt; ++by) {
+            for (uint32_t bx = 0; bx < bx_cnt; ++bx) {
+                const uint8_t *blk = src + static_cast<size_t>(by) * blk_pitch + static_cast<size_t>(bx) * blk_sz;
+                uint8_t ch0[16]{};
+                uint8_t ch1[16]{};
+                decode_bc4_block(blk, ch0);
+                if (is_ati2) decode_bc4_block(blk + 8, ch1);
+                for (uint32_t py = 0; py < 4u; ++py) {
+                    uint32_t yy = by * 4u + py;
+                    if (yy >= h) break;
+                    for (uint32_t px = 0; px < 4u; ++px) {
+                        uint32_t xx = bx * 4u + px;
+                        if (xx >= w) break;
+                        uint32_t pi = py * 4u + px;
+                        uint8_t *outp = dst + (static_cast<size_t>(yy) * w + xx) * 4u;
+                        if (is_ati1) {
+                            /* D3D9 ATI1 / BC4 -> (R=ch0, G=0, B=0, A=255) in BGRA8 */
+                            outp[0] = 0u;
+                            outp[1] = 0u;
+                            outp[2] = ch0[pi];
+                            outp[3] = 255u;
+                        } else {
+                            /* D3D9 ATI2 / 3Dc: block0 = Green (Y), block1 = Red (X), B=255, A=255 */
+                            outp[0] = 255u;
+                            outp[1] = ch0[pi];
+                            outp[2] = ch1[pi];
+                            outp[3] = 255u;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    /* 3. Unpack 1/2/3-byte D3D9 formats whose Vulkan format fell back to B8G8R8A8_UNORM */
+    if (dst_vk_fmt == VK_FORMAT_B8G8R8A8_UNORM && sinfo && !sinfo->is_bc && sinfo->block_bytes != 4u) {
+        const uint32_t sbpp = sinfo->block_bytes ? sinfo->block_bytes : 4u;
+        const uint32_t eff_sp = src_pitch ? src_pitch : (w * sbpp);
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t *srow = src + static_cast<size_t>(y) * eff_sp;
+            uint8_t *drow = dst + static_cast<size_t>(y) * dst_row_bytes;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t *p = srow + static_cast<size_t>(x) * sbpp;
+                uint8_t *op = drow + static_cast<size_t>(x) * 4u;
+                switch (eff_fmt) {
+                case DW8_D3DFMT_R8G8B8: /* 20: 24-bit BGR -> BGRA8 */
+                    op[0] = p[0]; op[1] = p[1]; op[2] = p[2]; op[3] = 255u;
+                    break;
+                case DW8_D3DFMT_R3G3B2: { /* 27: 1B R3G3B2 */
+                    uint8_t v = p[0];
+                    op[0] = static_cast<uint8_t>((v & 3u) * 85u);
+                    op[1] = static_cast<uint8_t>(((v >> 2) & 7u) * 255u / 7u);
+                    op[2] = static_cast<uint8_t>(((v >> 5) & 7u) * 255u / 7u);
+                    op[3] = 255u;
+                    break;
+                }
+                case DW8_D3DFMT_A8R3G3B2: { /* 29: 2B [R3G3B2, A8] */
+                    uint8_t v = p[0];
+                    op[0] = static_cast<uint8_t>((v & 3u) * 85u);
+                    op[1] = static_cast<uint8_t>(((v >> 2) & 7u) * 255u / 7u);
+                    op[2] = static_cast<uint8_t>(((v >> 5) & 7u) * 255u / 7u);
+                    op[3] = p[1];
+                    break;
+                }
+                case DW8_D3DFMT_A4R4G4B4:
+                case DW8_D3DFMT_X4R4G4B4: { /* 26/30: 2B 0xARGB / 0xXRGB */
+                    uint16_t u = static_cast<uint16_t>(p[0] | (p[1] << 8));
+                    op[0] = static_cast<uint8_t>((u & 0xFu) * 17u);
+                    op[1] = static_cast<uint8_t>(((u >> 4) & 0xFu) * 17u);
+                    op[2] = static_cast<uint8_t>(((u >> 8) & 0xFu) * 17u);
+                    op[3] = (eff_fmt == DW8_D3DFMT_X4R4G4B4) ? 255u : static_cast<uint8_t>(((u >> 12) & 0xFu) * 17u);
+                    break;
+                }
+                case DW8_D3DFMT_A8P8: /* 40: 2B [P8, A8] */
+                    op[0] = p[0]; op[1] = p[0]; op[2] = p[0]; op[3] = p[1];
+                    break;
+                case DW8_D3DFMT_A4L4: { /* 52: 1B 0xAL */
+                    uint8_t l = static_cast<uint8_t>((p[0] & 0xFu) * 17u);
+                    uint8_t a = static_cast<uint8_t>(((p[0] >> 4) & 0xFu) * 17u);
+                    op[0] = l; op[1] = l; op[2] = l; op[3] = a;
+                    break;
+                }
+                case DW8_D3DFMT_L6V5U5: { /* 61: 2B */
+                    uint16_t u = static_cast<uint16_t>(p[0] | (p[1] << 8));
+                    op[0] = static_cast<uint8_t>(((u >> 10) & 0x3Fu) * 255u / 63u);
+                    op[1] = static_cast<uint8_t>(((u >> 5) & 0x1Fu) * 255u / 31u);
+                    op[2] = static_cast<uint8_t>((u & 0x1Fu) * 255u / 31u);
+                    op[3] = 255u;
+                    break;
+                }
+                case DW8_D3DFMT_A8:
+                    op[0] = 0u; op[1] = 0u; op[2] = 0u; op[3] = p[0];
+                    break;
+                case DW8_D3DFMT_P8:
+                case DW8_D3DFMT_L8:
+                    op[0] = p[0]; op[1] = p[0]; op[2] = p[0]; op[3] = 255u;
+                    break;
+                default:
+                    std::memset(op, 0, 4u);
+                    std::memcpy(op, p, std::min<uint32_t>(4u, sbpp));
+                    if (sbpp < 4u) op[3] = 255u;
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    /* 4. Direct 1:1 uncompressed format row copy (incl. R16F=2B, G16R16F=4B, G32R32F=8B, Q16W16V16U16=8B, CxV8U8=2B) */
+    const uint32_t eff_sp = src_pitch ? src_pitch : dst_row_bytes;
+    const uint32_t copy_bytes = std::min(dst_row_bytes, eff_sp);
+    for (uint32_t y = 0; y < dst_rows; ++y) {
+        uint8_t *drow = dst + static_cast<size_t>(y) * dst_row_bytes;
+        std::memcpy(drow, src + static_cast<size_t>(y) * eff_sp, copy_bytes);
+        if (copy_bytes < dst_row_bytes) {
+            std::memset(drow + copy_bytes, 0, dst_row_bytes - copy_bytes);
+        }
+    }
+}
+
+static void record_texture_mip_shadow(dw8::vk::TextureObj &tex, uint32_t level, uint32_t layer,
+                                      uint32_t w, uint32_t h, uint32_t d,
+                                      const uint8_t *data, uint32_t total_bytes) {
+    if (tex.is_rt || tex.is_depth || !data || total_bytes == 0u) return;
+    if (level == 0u) {
+        const uint32_t min_layers = std::max<uint32_t>(tex.array_layers ? tex.array_layers : 1u, layer + 1u);
+        if (tex.shadow_layers.size() < min_layers) {
+            tex.shadow_layers.resize(min_layers);
+        }
+        tex.shadow_w = w;
+        tex.shadow_h = h;
+        tex.shadow_d = d ? d : 1u;
+        tex.shadow_bpp = tex.is_native_bc
+                             ? 0u
+                             : static_cast<uint32_t>(dw8::vk::vk_fmt_level_bytes(tex.vk_fmt, 1u, 1u, 1u));
+        tex.shadow_layers[layer].assign(data, data + total_bytes);
+        return;
+    }
+    for (auto &sm : tex.shadow_extra_mips) {
+        if (sm.level == level && sm.layer == layer) {
+            sm.w = w;
+            sm.h = h;
+            sm.d = d ? d : 1u;
+            sm.bytes.assign(data, data + total_bytes);
+            return;
+        }
+    }
+    dw8::vk::ShadowMipSlice ns{};
+    ns.level = level;
+    ns.layer = layer;
+    ns.w = w;
+    ns.h = h;
+    ns.d = d ? d : 1u;
+    ns.bytes.assign(data, data + total_bytes);
+    tex.shadow_extra_mips.push_back(std::move(ns));
 }
 
 int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t levels,
@@ -2948,10 +3277,11 @@ int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t leve
     tex.orig_h = req_h;
 
     int is_depth = 0;
-    VkFormat vk_fmt = d3d_to_vk_format(d3d_fmt, &is_depth);
+    VkFormat vk_fmt = d3d_to_vk_format_dim(d3d_fmt, &is_depth, false);
     tex.is_depth = is_depth;
     tex.is_depth_sampled = (is_depth && is_depth_texture_format(d3d_fmt)) ? 1u : 0u;
     tex.is_rt = (usage & 1u) ? 1 : 0;
+    tex.is_native_bc = (!is_depth && !tex.is_rt && is_bc_vk_format(vk_fmt)) ? 1u : 0u;
 
     uint32_t alloc_w = req_w;
     uint32_t alloc_h = req_h;
@@ -2960,8 +3290,7 @@ int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t leve
     tex.is_promoted_rt = prom_rt ? 1u : 0u;
     tex.is_promoted_shadow = prom_sh ? 1u : 0u;
 
-    const bool is_4bpp_color = (vk_fmt == VK_FORMAT_B8G8R8A8_UNORM || vk_fmt == VK_FORMAT_R8G8B8A8_UNORM);
-    if (!is_depth && !tex.is_rt && is_4bpp_color) {
+    if (!is_depth && !tex.is_rt) {
         const uint32_t full_mips = calc_full_mip_count(alloc_w, alloc_h);
         tex.levels = (levels == 0u) ? full_mips : std::min(levels, full_mips);
     } else {
@@ -2972,7 +3301,8 @@ int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t leve
     if (is_depth) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-    VkImageCreateFlags cflags = (!is_depth && vk_fmt == VK_FORMAT_B8G8R8A8_UNORM) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
+    VkImageCreateFlags cflags = (!is_depth && !tex.is_rt && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED)
+                                    ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
     VkImageAspectFlags asp = is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_COLOR_BIT;
     allocate_image_with_tile_fallback(tex, cflags, u, alloc_w, alloc_h, vk_fmt, asp);
     return (tex.image != VK_NULL_HANDLE) ? 1 : 0;
@@ -2997,154 +3327,27 @@ int dw8_vk_upload_texture_level(uint32_t tex_id, uint32_t level, const void *pix
     if (w == 0 || h == 0) return 0;
 
     const uint32_t eff_fmt = d3d_fmt ? d3d_fmt : tex.d3d_fmt;
-    const bool is_dxt1 = (eff_fmt == 0x31545844u);
-    const bool is_dxt3 = (eff_fmt == 0x32545844u || eff_fmt == 0x33545844u);
-    const bool is_dxt5 = (eff_fmt == 0x34545844u || eff_fmt == 0x35545844u);
-    const bool is_ati1 = (eff_fmt == 0x31495441u); /* BC4 */
-    const bool is_ati2 = (eff_fmt == 0x32495441u); /* BC5 / 3Dc */
-
-    uint32_t bpp = 4u;
-    switch (tex.vk_fmt) {
-    case VK_FORMAT_R8_UNORM: bpp = 1u; break;
-    case VK_FORMAT_R8G8_UNORM:
-    case VK_FORMAT_R5G6B5_UNORM_PACK16:
-    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
-    case VK_FORMAT_B4G4R4A4_UNORM_PACK16: bpp = 2u; break;
-    case VK_FORMAT_R16G16B16A16_SFLOAT: bpp = 8u; break;
-    case VK_FORMAT_R32G32B32A32_SFLOAT: bpp = 16u; break;
-    default: bpp = 4u; break;
+    const bool is_bc = (tex.is_native_bc != 0u) || is_bc_vk_format(tex.vk_fmt);
+    if (is_bc) {
+        if (w < mip_w && (w & 3u) != 0u) w = std::min(mip_w, (w + 3u) & ~3u);
+        if (h < mip_h && (h & 3u) != 0u) h = std::min(mip_h, (h + 3u) & ~3u);
     }
 
-    const uint32_t row_bytes = w * bpp;
-    const uint64_t total_bytes64 = static_cast<uint64_t>(row_bytes) * h;
-    if (total_bytes64 == 0 || total_bytes64 > DW8_VK_DMA_RING_BYTES) return 0;
+    uint32_t dst_row_bytes = 0u;
+    uint32_t dst_rows = 0u;
+    /* Strict 4x4 block math ((w+3)/4)*((h+3)/4)*block_bytes for native BC1-5, exact Bpp for R16F=2B, G16R16F=4B, RG32F=8B */
+    const uint64_t total_bytes64 = vk_fmt_level_bytes(tex.vk_fmt, w, h, 1u, &dst_row_bytes, &dst_rows);
+    if (total_bytes64 == 0ULL || total_bytes64 > DW8_VK_DMA_RING_BYTES) return 0;
     const uint32_t total_bytes = static_cast<uint32_t>(total_bytes64);
 
     if (b.dma_ring_cursor + total_bytes > DW8_VK_DMA_RING_BYTES) b.dma_ring_cursor = 0;
     const uint32_t off = b.dma_ring_cursor;
 
-    if (is_dxt1 || is_dxt3 || is_dxt5) {
-        const uint8_t *src = static_cast<const uint8_t *>(pixels);
-        uint8_t *dst = b.dma_ring_ptr + off;
-        const uint32_t bx_cnt = (w + 3u) / 4u;
-        const uint32_t by_cnt = (h + 3u) / 4u;
-        const uint32_t blk_sz = is_dxt1 ? 8u : 16u;
-        const uint32_t blk_pitch = src_pitch ? src_pitch : (bx_cnt * blk_sz);
-        auto rgb565_to_888 = [](uint16_t c, uint8_t &r, uint8_t &g, uint8_t &bl) {
-            r = static_cast<uint8_t>(((c >> 11) & 31u) * 255u / 31u);
-            g = static_cast<uint8_t>(((c >> 5) & 63u) * 255u / 63u);
-            bl = static_cast<uint8_t>((c & 31u) * 255u / 31u);
-        };
-        for (uint32_t by = 0; by < by_cnt; ++by) {
-            for (uint32_t bx = 0; bx < bx_cnt; ++bx) {
-                const uint8_t *blk = src + by * blk_pitch + bx * blk_sz;
-                const uint8_t *cblk = is_dxt1 ? blk : (blk + 8);
-                uint16_t c0 = static_cast<uint16_t>(cblk[0] | (cblk[1] << 8));
-                uint16_t c1 = static_cast<uint16_t>(cblk[2] | (cblk[3] << 8));
-                uint32_t cidx = cblk[4] | (cblk[5] << 8) | (cblk[6] << 16) | (cblk[7] << 24);
-                uint8_t pal[4][4]{};
-                rgb565_to_888(c0, pal[0][2], pal[0][1], pal[0][0]); pal[0][3] = 255u;
-                rgb565_to_888(c1, pal[1][2], pal[1][1], pal[1][0]); pal[1][3] = 255u;
-                if (!is_dxt1 || c0 > c1) {
-                    for (int ch = 0; ch < 3; ++ch) {
-                        pal[2][ch] = static_cast<uint8_t>((2 * pal[0][ch] + pal[1][ch]) / 3);
-                        pal[3][ch] = static_cast<uint8_t>((pal[0][ch] + 2 * pal[1][ch]) / 3);
-                    }
-                    pal[2][3] = 255u; pal[3][3] = 255u;
-                } else {
-                    for (int ch = 0; ch < 3; ++ch) {
-                        pal[2][ch] = static_cast<uint8_t>((pal[0][ch] + pal[1][ch]) / 2);
-                        pal[3][ch] = 0u;
-                    }
-                    pal[2][3] = 255u; pal[3][3] = 0u;
-                }
-                uint8_t apal[8]{};
-                uint64_t aidx = 0;
-                if (is_dxt5) {
-                    apal[0] = blk[0]; apal[1] = blk[1];
-                    if (apal[0] > apal[1]) {
-                        for (int k = 1; k <= 6; ++k) apal[k + 1] = static_cast<uint8_t>(((7 - k) * apal[0] + k * apal[1]) / 7);
-                    } else {
-                        for (int k = 1; k <= 4; ++k) apal[k + 1] = static_cast<uint8_t>(((5 - k) * apal[0] + k * apal[1]) / 5);
-                        apal[6] = 0u; apal[7] = 255u;
-                    }
-                    for (int k = 0; k < 6; ++k) aidx |= (static_cast<uint64_t>(blk[2 + k]) << (k * 8));
-                }
-                for (uint32_t py = 0; py < 4u; ++py) {
-                    uint32_t yy = by * 4u + py;
-                    if (yy >= h) break;
-                    for (uint32_t px = 0; px < 4u; ++px) {
-                        uint32_t xx = bx * 4u + px;
-                        if (xx >= w) break;
-                        uint32_t pi = py * 4u + px;
-                        uint32_t ci = (cidx >> (pi * 2u)) & 3u;
-                        uint8_t *outp = dst + (yy * w + xx) * 4u;
-                        outp[0] = pal[ci][0]; outp[1] = pal[ci][1]; outp[2] = pal[ci][2];
-                        if (is_dxt1) {
-                            outp[3] = pal[ci][3];
-                        } else if (is_dxt3) {
-                            uint8_t a4 = (blk[pi >> 1] >> ((pi & 1u) * 4u)) & 0xFu;
-                            outp[3] = static_cast<uint8_t>(a4 * 17u);
-                        } else {
-                            outp[3] = apal[(aidx >> (pi * 3u)) & 7u];
-                        }
-                    }
-                }
-            }
-        }
-    } else if (is_ati1 || is_ati2) {
-        const uint8_t *src = static_cast<const uint8_t *>(pixels);
-        uint8_t *dst = b.dma_ring_ptr + off;
-        const uint32_t bx_cnt = (w + 3u) / 4u;
-        const uint32_t by_cnt = (h + 3u) / 4u;
-        const uint32_t blk_sz = is_ati1 ? 8u : 16u;
-        const uint32_t blk_pitch = src_pitch ? src_pitch : (bx_cnt * blk_sz);
-        for (uint32_t by = 0; by < by_cnt; ++by) {
-            for (uint32_t bx = 0; bx < bx_cnt; ++bx) {
-                const uint8_t *blk = src + by * blk_pitch + bx * blk_sz;
-                uint8_t ch0[16]{};
-                uint8_t ch1[16]{};
-                decode_bc4_block(blk, ch0);
-                if (is_ati2) decode_bc4_block(blk + 8, ch1);
-                for (uint32_t py = 0; py < 4u; ++py) {
-                    uint32_t yy = by * 4u + py;
-                    if (yy >= h) break;
-                    for (uint32_t px = 0; px < 4u; ++px) {
-                        uint32_t xx = bx * 4u + px;
-                        if (xx >= w) break;
-                        uint32_t pi = py * 4u + px;
-                        uint8_t *outp = dst + (yy * w + xx) * 4u;
-                        if (is_ati1) {
-                            /* BC4 -> grayscale BGRA */
-                            outp[0] = ch0[pi]; outp[1] = ch0[pi]; outp[2] = ch0[pi]; outp[3] = 255u;
-                        } else {
-                            /* D3D9 ATI2 / 3Dc: block0 = Green (Y), block1 = Red (X), B=255, A=255 */
-                            outp[0] = 255u;
-                            outp[1] = ch0[pi];
-                            outp[2] = ch1[pi];
-                            outp[3] = 255u;
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        const uint32_t copy_bytes = std::min(row_bytes, src_pitch);
-        for (uint32_t y = 0; y < h; ++y) {
-            std::memcpy(b.dma_ring_ptr + off + y * row_bytes,
-                        static_cast<const uint8_t *>(pixels) + static_cast<size_t>(y) * src_pitch,
-                        copy_bytes);
-        }
-    }
-    /* Save decoded mip-0 pixel shadow for DEVICE_LOST recreation */
-    if (level == 0u && !tex.is_rt && !tex.is_depth) {
-        tex.shadow_w = w;
-        tex.shadow_h = h;
-        tex.shadow_d = 1u;
-        tex.shadow_bpp = bpp;
-        tex.shadow_layers.resize(1);
-        tex.shadow_layers[0].assign(b.dma_ring_ptr + off, b.dma_ring_ptr + off + total_bytes);
-    }
+    stage_d3d9_slice_to_vk(b.dma_ring_ptr + off, dst_row_bytes, dst_rows, tex.vk_fmt,
+                           static_cast<const uint8_t *>(pixels), src_pitch, w, h, eff_fmt);
+
+    /* Save mip shadow for DEVICE_LOST recreation (4x4 block-sized for native BC1-5!) */
+    record_texture_mip_shadow(tex, level, 0u, w, h, 1u, b.dma_ring_ptr + off, total_bytes);
 
     b.dma_ring_cursor = (off + total_bytes + 255u) & ~255u;
 
@@ -3156,10 +3359,10 @@ int dw8_vk_upload_texture_level(uint32_t tex_id, uint32_t level, const void *pix
     bic0.imageExtent = {w, h, 1};
     copies.push_back(bic0);
 
-    /* When mip 0 arrives before any explicit sub-mips, seed levels 1..N-1 with 2x2 box-filtered
-     * fallback mips so textures that only lock level 0 still have crisp trilinear/AF filtering.
-     * Any subsequent explicit level > 0 upload overwrites that mip level with artist data. */
-    if (level == 0u && tex.levels > 1u && (tex.uploaded_mip_mask & ~1u) == 0u && bpp == 4u) {
+    /* Seed levels 1..N-1 with 2x2 box-filtered fallback mips ONLY for uncompressed 4-Bpp textures
+     * (strictly disabled for native BC textures per RT-08). */
+    const uint32_t uncomp_bpp = is_bc ? 0u : static_cast<uint32_t>(vk_fmt_level_bytes(tex.vk_fmt, 1u, 1u, 1u));
+    if (!is_bc && level == 0u && tex.levels > 1u && (tex.uploaded_mip_mask & ~1u) == 0u && uncomp_bpp == 4u) {
         uint32_t prev_off = off;
         uint32_t prev_w = w;
         uint32_t prev_h = h;
@@ -3331,11 +3534,11 @@ int dw8_vk_create_cube_texture(uint32_t tex_id, uint32_t edge, uint32_t levels,
     tex.guest_h = e;
 
     int is_depth = 0;
-    VkFormat vk_fmt = d3d_to_vk_format(d3d_fmt, &is_depth);
+    VkFormat vk_fmt = d3d_to_vk_format_dim(d3d_fmt, &is_depth, false);
     tex.is_depth = is_depth;
     tex.is_rt = (usage & 1u) ? 1 : 0;
-    const bool is_4bpp_color = (vk_fmt == VK_FORMAT_B8G8R8A8_UNORM || vk_fmt == VK_FORMAT_R8G8B8A8_UNORM);
-    if (!is_depth && !tex.is_rt && is_4bpp_color) {
+    tex.is_native_bc = (!is_depth && !tex.is_rt && is_bc_vk_format(vk_fmt)) ? 1u : 0u;
+    if (!is_depth && !tex.is_rt) {
         const uint32_t full_mips = calc_full_mip_count(e, e);
         tex.levels = (levels == 0u) ? full_mips : std::min(levels, full_mips);
     } else {
@@ -3347,7 +3550,9 @@ int dw8_vk_create_cube_texture(uint32_t tex_id, uint32_t edge, uint32_t levels,
     else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
     VkImageCreateFlags cflags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    if (!is_depth && vk_fmt == VK_FORMAT_B8G8R8A8_UNORM) cflags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    if (!is_depth && !tex.is_rt && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED) {
+        cflags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    }
     VkImageAspectFlags asp = is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_COLOR_BIT;
     allocate_image_with_tile_fallback(tex, cflags, u, e, e, vk_fmt, asp, 1u, 6u,
                                       VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_CUBE);
@@ -3355,7 +3560,7 @@ int dw8_vk_create_cube_texture(uint32_t tex_id, uint32_t edge, uint32_t levels,
 }
 
 int dw8_vk_upload_cube_face(uint32_t tex_id, uint32_t face, uint32_t level, const void *pixels,
-                            uint32_t src_pitch, uint32_t w, uint32_t h, uint32_t /*d3d_fmt*/) {
+                            uint32_t src_pitch, uint32_t w, uint32_t h, uint32_t d3d_fmt) {
     using namespace dw8::vk;
     if (face >= 6u) return 1;
     AdrenoBackend &b = backend();
@@ -3372,24 +3577,25 @@ int dw8_vk_upload_cube_face(uint32_t tex_id, uint32_t face, uint32_t level, cons
     h = std::min(h ? h : mip_h, mip_h);
     if (w == 0 || h == 0) return 0;
 
-    const uint32_t bpp = (tex.vk_fmt == VK_FORMAT_R8_UNORM) ? 1u :
-                         ((tex.vk_fmt == VK_FORMAT_R16G16B16A16_SFLOAT) ? 8u : 4u);
-    const uint32_t row_bytes = w * bpp;
-    const uint32_t total_bytes = row_bytes * h;
-    if (total_bytes == 0 || total_bytes > DW8_VK_DMA_RING_BYTES) return 0;
+    const uint32_t eff_fmt = d3d_fmt ? d3d_fmt : tex.d3d_fmt;
+    const bool is_bc = (tex.is_native_bc != 0u) || is_bc_vk_format(tex.vk_fmt);
+    if (is_bc) {
+        if (w < mip_w && (w & 3u) != 0u) w = std::min(mip_w, (w + 3u) & ~3u);
+        if (h < mip_h && (h & 3u) != 0u) h = std::min(mip_h, (h + 3u) & ~3u);
+    }
+
+    uint32_t dst_row_bytes = 0u;
+    uint32_t dst_rows = 0u;
+    const uint64_t total_bytes64 = vk_fmt_level_bytes(tex.vk_fmt, w, h, 1u, &dst_row_bytes, &dst_rows);
+    if (total_bytes64 == 0ULL || total_bytes64 > DW8_VK_DMA_RING_BYTES) return 0;
+    const uint32_t total_bytes = static_cast<uint32_t>(total_bytes64);
     if (b.dma_ring_cursor + total_bytes > DW8_VK_DMA_RING_BYTES) b.dma_ring_cursor = 0;
     const uint32_t off = b.dma_ring_cursor;
-    const uint32_t copy_bytes = std::min(row_bytes, src_pitch ? src_pitch : row_bytes);
-    for (uint32_t y = 0; y < h; ++y) {
-        std::memcpy(b.dma_ring_ptr + off + y * row_bytes,
-                    static_cast<const uint8_t *>(pixels) + static_cast<size_t>(y) * (src_pitch ? src_pitch : row_bytes),
-                    copy_bytes);
-    }
-    if (level == 0u) {
-        if (tex.shadow_layers.size() < 6u) tex.shadow_layers.resize(6u);
-        tex.shadow_w = w; tex.shadow_h = h; tex.shadow_d = 1u; tex.shadow_bpp = bpp;
-        tex.shadow_layers[face].assign(b.dma_ring_ptr + off, b.dma_ring_ptr + off + total_bytes);
-    }
+
+    stage_d3d9_slice_to_vk(b.dma_ring_ptr + off, dst_row_bytes, dst_rows, tex.vk_fmt,
+                           static_cast<const uint8_t *>(pixels), src_pitch, w, h, eff_fmt);
+    record_texture_mip_shadow(tex, level, face, w, h, 1u, b.dma_ring_ptr + off, total_bytes);
+    if (level < 32u) tex.uploaded_mip_mask |= (1u << level);
     b.dma_ring_cursor = (off + total_bytes + 255u) & ~255u;
 
     if (b.rendering_active) {
@@ -3491,28 +3697,40 @@ int dw8_vk_create_volume_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32
     }
     TextureObj &tex = b.textures[tex_id];
     tex.id = tex_id;
-    tex.levels = levels ? levels : 1u;
+    const uint32_t req_w = w ? w : 1u;
+    const uint32_t req_h = h ? h : 1u;
+    const uint32_t req_d = depth ? depth : 1u;
+    tex.guest_w = req_w;
+    tex.guest_h = req_h;
+    tex.orig_w = req_w;
+    tex.orig_h = req_h;
     tex.d3d_fmt = d3d_fmt;
     tex.is_3d = 1;
-    tex.depth = depth ? depth : 1u;
+    tex.depth = req_d;
 
     int is_depth = 0;
-    VkFormat vk_fmt = d3d_to_vk_format(d3d_fmt, &is_depth);
+    VkFormat vk_fmt = d3d_to_vk_format_dim(d3d_fmt, &is_depth, true);
     tex.is_depth = is_depth;
     tex.is_rt = (usage & 1u) ? 1 : 0;
+    tex.is_native_bc = 0u;
+    if (!is_depth && !tex.is_rt) {
+        const uint32_t full_mips = calc_full_mip_count_3d(req_w, req_h, req_d);
+        tex.levels = (levels == 0u) ? full_mips : std::min(levels, full_mips);
+    } else {
+        tex.levels = 1u;
+    }
 
     VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     VkImageAspectFlags asp = VK_IMAGE_ASPECT_COLOR_BIT;
-    allocate_image_with_tile_fallback(tex, 0u, u, w ? w : 1u, h ? h : 1u, vk_fmt, asp,
-                                      tex.depth, 1u, VK_IMAGE_TYPE_3D, VK_IMAGE_VIEW_TYPE_3D);
+    allocate_image_with_tile_fallback(tex, 0u, u, req_w, req_h, vk_fmt, asp,
+                                      req_d, 1u, VK_IMAGE_TYPE_3D, VK_IMAGE_VIEW_TYPE_3D);
     return (tex.image != VK_NULL_HANDLE) ? 1 : 0;
 }
 
 int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels,
                              uint32_t row_pitch, uint32_t slice_pitch,
-                             uint32_t w, uint32_t h, uint32_t depth, uint32_t /*d3d_fmt*/) {
+                             uint32_t w, uint32_t h, uint32_t depth, uint32_t d3d_fmt) {
     using namespace dw8::vk;
-    if (level != 0u) return 1;
     AdrenoBackend &b = backend();
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (!b.active || b.device == VK_NULL_HANDLE || !pixels || !b.dma_ring_ptr) return 0;
@@ -3520,33 +3738,37 @@ int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels
     auto it = b.textures.find(tex_id);
     if (it == b.textures.end() || it->second.image == VK_NULL_HANDLE || !it->second.is_3d) return 0;
     TextureObj &tex = it->second;
-    w = std::min(w ? w : tex.width, tex.width);
-    h = std::min(h ? h : tex.height, tex.height);
-    depth = std::min(depth ? depth : tex.depth, tex.depth);
+    if (level >= tex.levels) return 1;
+
+    const uint32_t mip_w = std::max(1u, tex.width >> level);
+    const uint32_t mip_h = std::max(1u, tex.height >> level);
+    const uint32_t mip_d = std::max(1u, tex.depth >> level);
+    w = std::min(w ? w : mip_w, mip_w);
+    h = std::min(h ? h : mip_h, mip_h);
+    depth = std::min(depth ? depth : mip_d, mip_d);
     if (w == 0 || h == 0 || depth == 0) return 0;
 
-    const uint32_t bpp = (tex.vk_fmt == VK_FORMAT_R8_UNORM) ? 1u : 4u;
-    const uint32_t dst_row = w * bpp;
-    const uint32_t dst_slice = dst_row * h;
-    const uint64_t total64 = static_cast<uint64_t>(dst_slice) * depth;
-    if (total64 == 0 || total64 > DW8_VK_DMA_RING_BYTES) return 0;
+    const uint32_t eff_fmt = d3d_fmt ? d3d_fmt : tex.d3d_fmt;
+    uint32_t dst_row = 0u;
+    uint32_t dst_rows = 0u;
+    const uint64_t total64 = vk_fmt_level_bytes(tex.vk_fmt, w, h, depth, &dst_row, &dst_rows);
+    if (total64 == 0ULL || total64 > DW8_VK_DMA_RING_BYTES) return 0;
+    const uint32_t dst_slice = dst_row * dst_rows;
     const uint32_t total_bytes = static_cast<uint32_t>(total64);
     if (b.dma_ring_cursor + total_bytes > DW8_VK_DMA_RING_BYTES) b.dma_ring_cursor = 0;
     const uint32_t off = b.dma_ring_cursor;
 
-    const uint32_t rp = row_pitch ? row_pitch : dst_row;
-    const uint32_t sp = slice_pitch ? slice_pitch : (rp * h);
+    const uint32_t src_rp = row_pitch ? row_pitch : dw8_d3d9_fmt_row_pitch(eff_fmt, w);
+    const uint64_t def_sp64 = dw8_d3d9_fmt_slice_pitch(eff_fmt, w, h);
+    const uint32_t src_sp = slice_pitch ? slice_pitch : static_cast<uint32_t>(def_sp64);
     const uint8_t *src = static_cast<const uint8_t *>(pixels);
     for (uint32_t z = 0; z < depth; ++z) {
-        for (uint32_t y = 0; y < h; ++y) {
-            std::memcpy(b.dma_ring_ptr + off + z * dst_slice + y * dst_row,
-                        src + static_cast<size_t>(z) * sp + static_cast<size_t>(y) * rp,
-                        std::min(dst_row, rp));
-        }
+        stage_d3d9_slice_to_vk(b.dma_ring_ptr + off + static_cast<size_t>(z) * dst_slice,
+                               dst_row, dst_rows, tex.vk_fmt,
+                               src + static_cast<size_t>(z) * src_sp, src_rp, w, h, eff_fmt);
     }
-    tex.shadow_w = w; tex.shadow_h = h; tex.shadow_d = depth; tex.shadow_bpp = bpp;
-    tex.shadow_layers.resize(1);
-    tex.shadow_layers[0].assign(b.dma_ring_ptr + off, b.dma_ring_ptr + off + total_bytes);
+    record_texture_mip_shadow(tex, level, 0u, w, h, depth, b.dma_ring_ptr + off, total_bytes);
+    if (level < 32u) tex.uploaded_mip_mask |= (1u << level);
     b.dma_ring_cursor = (off + total_bytes + 255u) & ~255u;
 
     if (b.rendering_active) {
@@ -3568,7 +3790,7 @@ int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels
 
     VkBufferImageCopy bic{};
     bic.bufferOffset = off;
-    bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
     bic.imageExtent = {w, h, depth};
     b.vk.pfn_vkCmdCopyBufferToImage(b.xfer_cmd, b.dma_ring_buf, tex.image,
                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
@@ -3582,7 +3804,7 @@ int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels
     rel.srcQueueFamilyIndex = b.has_dedicated_xfer_qf ? b.xfer_qf : VK_QUEUE_FAMILY_IGNORED;
     rel.dstQueueFamilyIndex = b.has_dedicated_xfer_qf ? b.gfx_qf : VK_QUEUE_FAMILY_IGNORED;
     rel.image = tex.image;
-    rel.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    rel.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
     VkDependencyInfo di1{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di1.imageMemoryBarrierCount = 1; di1.pImageMemoryBarriers = &rel;
     b.vk.pfn_vkCmdPipelineBarrier2(b.xfer_cmd, &di1);
@@ -3602,7 +3824,7 @@ int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels
     b.vk.pfn_vkWaitSemaphores(b.device, &swi, kFenceTimeoutNs);
 
     if (b.has_dedicated_xfer_qf) {
-        ensure_frame_cmd_begun(b);
+        VkCommandBuffer gcmd = ensure_frame_cmd_begun(b);
         if (b.enc_running.load(std::memory_order_acquire)) {
             EncImgBarrierPayload acq{};
             acq.frame_idx = b.cur_frame; acq.src_qf = b.xfer_qf; acq.dst_qf = b.gfx_qf;
@@ -3615,6 +3837,22 @@ int dw8_vk_upload_volume_box(uint32_t tex_id, uint32_t level, const void *pixels
             acq.dst_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             acq.dst_access = VK_ACCESS_2_SHADER_READ_BIT;
             enc_push_and_wake(b, ENC_OP_IMG_BARRIER, &acq, sizeof(acq));
+        } else {
+            VkImageMemoryBarrier2 acq{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+            acq.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+            acq.srcAccessMask = 0;
+            acq.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            acq.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+            acq.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            acq.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            acq.srcQueueFamilyIndex = b.xfer_qf;
+            acq.dstQueueFamilyIndex = b.gfx_qf;
+            acq.image = tex.image;
+            acq.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+            VkDependencyInfo di_acq{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            di_acq.imageMemoryBarrierCount = 1;
+            di_acq.pImageMemoryBarriers = &acq;
+            b.vk.pfn_vkCmdPipelineBarrier2(gcmd, &di_acq);
         }
         b.pending_dma_wait_val = std::max(b.pending_dma_wait_val, sv);
     }

@@ -1243,6 +1243,14 @@ bool create_vulkan_device(AdrenoBackend &b) {
         "VK_GOOGLE_display_timing",
     };
 
+    b.has_tile_memory_qcom = 0;
+    b.has_local_read = 0;
+    b.has_fdm = 0;
+    b.has_device_fault = 0;
+    b.has_display_timing = 0;
+    b.has_maintenance5 = 0;
+    b.has_texture_compression_bc = 0;
+
     std::vector<const char *> enabled_exts;
     for (const char *ext : candidate_exts) {
         if (!supports_ext(ext)) continue;
@@ -1340,10 +1348,23 @@ bool create_vulkan_device(AdrenoBackend &b) {
         pnext_head = &ffault;
     }
 
+    bool enable_bc_feat = false;
+    if (b.vk.pfn_vkGetPhysicalDeviceFeatures2) {
+        VkPhysicalDeviceFeatures2 qbc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        b.vk.pfn_vkGetPhysicalDeviceFeatures2(b.phys, &qbc);
+        if (qbc.features.textureCompressionBC == VK_TRUE) {
+            enable_bc_feat = true;
+        }
+    }
+    b.has_texture_compression_bc = enable_bc_feat ? 1 : 0;
+
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = pnext_head;
     f2.features.samplerAnisotropy = VK_TRUE;
     f2.features.depthClamp = VK_TRUE;
+    if (enable_bc_feat) {
+        f2.features.textureCompressionBC = VK_TRUE;
+    }
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &f2;
@@ -1495,6 +1516,118 @@ uint32_t find_memory_type_exact(uint32_t type_bits, VkMemoryPropertyFlags req_fl
     return 0;
 }
 
+bool is_bc_vk_format(VkFormat fmt) {
+    switch (fmt) {
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+    case VK_FORMAT_BC2_UNORM_BLOCK:
+    case VK_FORMAT_BC2_SRGB_BLOCK:
+    case VK_FORMAT_BC3_UNORM_BLOCK:
+    case VK_FORMAT_BC3_SRGB_BLOCK:
+    case VK_FORMAT_BC4_UNORM_BLOCK:
+    case VK_FORMAT_BC4_SNORM_BLOCK:
+    case VK_FORMAT_BC5_UNORM_BLOCK:
+    case VK_FORMAT_BC5_SNORM_BLOCK:
+        return true;
+    default:
+        return false;
+    }
+}
+
+VkFormat srgb_counterpart_format(VkFormat fmt) {
+    switch (fmt) {
+    case VK_FORMAT_B8G8R8A8_UNORM:       return VK_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_R8G8B8A8_UNORM:       return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case VK_FORMAT_BC2_UNORM_BLOCK:      return VK_FORMAT_BC2_SRGB_BLOCK;
+    case VK_FORMAT_BC3_UNORM_BLOCK:      return VK_FORMAT_BC3_SRGB_BLOCK;
+    default:                             return VK_FORMAT_UNDEFINED;
+    }
+}
+
+bool native_bc_enabled(const AdrenoBackend &b) {
+    if (!b.has_texture_compression_bc) return false;
+    const char *v = std::getenv("DW8_VK_NATIVE_BC");
+    if (!v || !v[0]) return true; /* Default 1 per Spec 07 §5 */
+    if (std::strcmp(v, "0") == 0 ||
+        std::strcmp(v, "false") == 0 || std::strcmp(v, "FALSE") == 0 ||
+        std::strcmp(v, "off") == 0   || std::strcmp(v, "OFF") == 0 ||
+        std::strcmp(v, "no") == 0    || std::strcmp(v, "NO") == 0) {
+        return false;
+    }
+    return true;
+}
+
+uint64_t vk_fmt_level_bytes(VkFormat fmt, uint32_t w, uint32_t h, uint32_t d,
+                            uint32_t *out_row_bytes, uint32_t *out_rows_per_slice) {
+    if (w == 0u || h == 0u) {
+        if (out_row_bytes) *out_row_bytes = 0u;
+        if (out_rows_per_slice) *out_rows_per_slice = 0u;
+        return 0ULL;
+    }
+    const uint64_t eff_d = d ? static_cast<uint64_t>(d) : 1ULL;
+    if (is_bc_vk_format(fmt)) {
+        const uint32_t blk_bytes =
+            (fmt == VK_FORMAT_BC1_RGB_UNORM_BLOCK  || fmt == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
+             fmt == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || fmt == VK_FORMAT_BC1_RGBA_SRGB_BLOCK ||
+             fmt == VK_FORMAT_BC4_UNORM_BLOCK      || fmt == VK_FORMAT_BC4_SNORM_BLOCK)
+                ? 8u
+                : 16u;
+        const uint32_t bx = (w + 3u) / 4u;
+        const uint32_t by = (h + 3u) / 4u;
+        const uint32_t row_bytes = bx * blk_bytes;
+        if (out_row_bytes) *out_row_bytes = row_bytes;
+        if (out_rows_per_slice) *out_rows_per_slice = by;
+        return static_cast<uint64_t>(row_bytes) * static_cast<uint64_t>(by) * eff_d;
+    }
+    uint32_t bpp = 4u;
+    switch (fmt) {
+    case VK_FORMAT_R4G4_UNORM_PACK8:
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8_SNORM:
+    case VK_FORMAT_R8_UINT:
+    case VK_FORMAT_S8_UINT:
+        bpp = 1u;
+        break;
+    case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+    case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+    case VK_FORMAT_R5G6B5_UNORM_PACK16:
+    case VK_FORMAT_B5G6R5_UNORM_PACK16:
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8_SNORM:
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SNORM:
+    case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_D16_UNORM:
+        bpp = 2u;
+        break;
+    case VK_FORMAT_R8G8B8_UNORM:
+    case VK_FORMAT_B8G8R8_UNORM:
+        bpp = 3u;
+        break;
+    case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+        bpp = 8u;
+        break;
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        bpp = 16u;
+        break;
+    default:
+        bpp = 4u;
+        break;
+    }
+    const uint32_t row_bytes = w * bpp;
+    if (out_row_bytes) *out_row_bytes = row_bytes;
+    if (out_rows_per_slice) *out_rows_per_slice = h;
+    return static_cast<uint64_t>(row_bytes) * static_cast<uint64_t>(h) * eff_d;
+}
+
 uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags flags,
                                            VkImageUsageFlags usage, uint32_t w, uint32_t h,
                                            VkFormat fmt, VkImageAspectFlags aspect,
@@ -1516,10 +1649,12 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
     }
 
     uint32_t max_mips = 1u;
-    if (!tex.is_rt && !tex.is_depth && !tex.is_3d &&
+    const uint32_t eff_d = depth ? depth : 1u;
+    if (!tex.is_rt && !tex.is_depth &&
         !(usage & VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM) &&
-        (w > 1u || h > 1u)) {
+        (w > 1u || h > 1u || (tex.is_3d && eff_d > 1u))) {
         uint32_t dim = (w > h) ? w : h;
+        if (tex.is_3d && eff_d > dim) dim = eff_d;
         while (dim > 1u) {
             dim >>= 1;
             max_mips++;
@@ -1534,7 +1669,7 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
     ici.flags = flags;
     ici.imageType = img_type;
     ici.format = fmt;
-    ici.extent = {w, h, depth ? depth : 1u};
+    ici.extent = {w, h, eff_d};
     ici.mipLevels = eff_mips;
     ici.arrayLayers = array_layers ? array_layers : 1u;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1548,13 +1683,11 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
         ici.usage &= ~VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
     }
 
-    const bool want_srgb_view = ((fmt == VK_FORMAT_B8G8R8A8_UNORM) || (fmt == VK_FORMAT_R8G8B8A8_UNORM)) &&
+    const VkFormat srgb_fmt = srgb_counterpart_format(fmt);
+    const bool want_srgb_view = (srgb_fmt != VK_FORMAT_UNDEFINED) &&
                                 !(usage & VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM) &&
                                 ((flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0u);
-    VkFormat fmt_list[2] = {
-        fmt,
-        (fmt == VK_FORMAT_R8G8B8A8_UNORM) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_B8G8R8A8_SRGB
-    };
+    VkFormat fmt_list[2] = { fmt, srgb_fmt };
     VkImageFormatListCreateInfo ifl{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
     if (want_srgb_view) {
         ifl.viewFormatCount = 2;
@@ -1613,16 +1746,30 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
     ivci.image = tex.image;
     ivci.viewType = view_type;
     ivci.format = fmt;
-    if (tex.d3d_fmt == 28u) { /* D3DFMT_A8 -> (0,0,0,A) */
+    const dw8_d3d9_fmt_info_t *finfo = dw8_d3d9_fmt_lookup(tex.d3d_fmt);
+    if (finfo && finfo->needs_ati2_rg_swizzle && is_bc_vk_format(fmt)) {
+        /* D3D9 ATI2 / 3Dc on BC5: block0 (Vulkan R) = Y (Green), block1 (Vulkan G) = X (Red), B=1, A=1 */
+        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
+                           VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_ATI1 && fmt == VK_FORMAT_BC4_UNORM_BLOCK) {
+        /* D3D9 ATI1 on BC4: (R, 0, 0, 1) */
+        ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
+                           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A8 && fmt == VK_FORMAT_R8_UNORM) { /* D3DFMT_A8 -> (0,0,0,A) */
         ivci.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
                            VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
-    } else if (tex.d3d_fmt == 50u) { /* D3DFMT_L8 -> (L,L,L,1) */
+    } else if ((tex.d3d_fmt == DW8_D3DFMT_L8 || tex.d3d_fmt == DW8_D3DFMT_P8 || tex.d3d_fmt == DW8_D3DFMT_L16) &&
+               (fmt == VK_FORMAT_R8_UNORM || fmt == VK_FORMAT_R16_UNORM)) { /* L8/P8/L16 -> (L,L,L,1) */
         ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
                            VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
-    } else if (tex.d3d_fmt == 51u) { /* D3DFMT_A8L8 -> (L,L,L,A) */
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A8L8 && fmt == VK_FORMAT_R8G8_UNORM) { /* D3DFMT_A8L8 -> (L,L,L,A) */
         ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
                            VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G};
-    } else if (tex.d3d_fmt == 22u && !tex.is_rt) { /* D3DFMT_X8R8G8B8 sampled view -> (R,G,B,1) */
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A4L4 && fmt == VK_FORMAT_R4G4_UNORM_PACK8) { /* A4L4 -> (L,L,L,A) */
+        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G,
+                           VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R};
+    } else if ((tex.d3d_fmt == DW8_D3DFMT_X8R8G8B8 || tex.d3d_fmt == DW8_D3DFMT_X8B8G8R8 ||
+                tex.d3d_fmt == DW8_D3DFMT_X1R5G5B5 || tex.d3d_fmt == DW8_D3DFMT_X4R4G4B4) && !tex.is_rt) {
         ivci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                            VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE};
     }
@@ -2118,10 +2265,8 @@ void init_default_d3d9_states(AdrenoBackend &b) {
 }
 
 bool is_depth_texture_format(uint32_t d3d_fmt) {
-    return d3d_fmt == 0x5A544E49u /* INTZ */ ||
-           d3d_fmt == 0x34324644u /* DF24 */ ||
-           d3d_fmt == 0x36314644u /* DF16 */ ||
-           d3d_fmt == 0x5A574152u /* RAWZ */;
+    const dw8_d3d9_fmt_info_t *info = dw8_d3d9_fmt_lookup(d3d_fmt);
+    return info != nullptr && info->is_depth_sampled != 0u;
 }
 
 bool is_transient_depth_ds(const AdrenoBackend &b, const TextureObj *ds) {
@@ -2919,7 +3064,8 @@ int dw8_vk_handle_device_lost(void) {
         if (tex.is_depth) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-        VkImageCreateFlags cflags = (!tex.is_depth && tex.vk_fmt == VK_FORMAT_B8G8R8A8_UNORM && !tex.is_3d)
+        VkImageCreateFlags cflags = (!tex.is_depth && !tex.is_rt && !tex.is_3d &&
+                                     srgb_counterpart_format(tex.vk_fmt) != VK_FORMAT_UNDEFINED)
                                         ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
         if (tex.is_cube) cflags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         VkImageAspectFlags asp = tex.is_depth
@@ -2936,7 +3082,31 @@ int dw8_vk_handle_device_lost(void) {
                                           tex.array_layers ? tex.array_layers : 1u,
                                           itype, vtype);
 
-        if (tex.image != VK_NULL_HANDLE && !tex.shadow_layers.empty() && b.dma_ring_ptr && b.xfer_cmd != VK_NULL_HANDLE) {
+        const bool has_shadows = (!tex.shadow_layers.empty() || !tex.shadow_extra_mips.empty());
+        if (tex.image != VK_NULL_HANDLE && has_shadows && b.dma_ring_ptr && b.xfer_cmd != VK_NULL_HANDLE) {
+            auto submit_and_wait_xfer = [&]() {
+                b.vk.pfn_vkEndCommandBuffer(b.xfer_cmd);
+                uint64_t sv_sub = ++b.dma_timeline_val;
+                VkCommandBufferSubmitInfo cbsi_s{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+                cbsi_s.commandBuffer = b.xfer_cmd;
+                VkSemaphoreSubmitInfo sig_s{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+                sig_s.semaphore = b.dma_timeline_sem;
+                sig_s.value = sv_sub;
+                sig_s.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                VkSubmitInfo2 si2_s{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+                si2_s.commandBufferInfoCount = 1;
+                si2_s.pCommandBufferInfos = &cbsi_s;
+                si2_s.signalSemaphoreInfoCount = 1;
+                si2_s.pSignalSemaphoreInfos = &sig_s;
+                b.vk.pfn_vkQueueSubmit2(b.xfer_queue, 1, &si2_s, VK_NULL_HANDLE);
+                VkSemaphoreWaitInfo swi_s{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+                swi_s.semaphoreCount = 1;
+                swi_s.pSemaphores = &b.dma_timeline_sem;
+                swi_s.pValues = &sv_sub;
+                b.vk.pfn_vkWaitSemaphores(b.device, &swi_s, 2000000000ULL);
+                b.dma_ring_cursor = 0u;
+            };
+
             b.vk.pfn_vkResetCommandPool(b.device, b.xfer_cmd_pool, 0);
             VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2957,16 +3127,26 @@ int dw8_vk_handle_device_lost(void) {
             di_pre.pImageMemoryBarriers = &pre;
             b.vk.pfn_vkCmdPipelineBarrier2(b.xfer_cmd, &di_pre);
 
-            for (uint32_t layer = 0; layer < static_cast<uint32_t>(tex.shadow_layers.size()) && layer < (tex.array_layers ? tex.array_layers : 1u); ++layer) {
+            const bool is_bc = (tex.is_native_bc != 0u) || is_bc_vk_format(tex.vk_fmt);
+            const uint32_t max_layers = tex.array_layers ? tex.array_layers : 1u;
+
+            for (uint32_t layer = 0; layer < static_cast<uint32_t>(tex.shadow_layers.size()) && layer < max_layers; ++layer) {
                 const auto &px = tex.shadow_layers[layer];
-                if (px.empty() || px.size() > DW8_VK_DMA_RING_BYTES) continue;
-                if (b.dma_ring_cursor + px.size() > DW8_VK_DMA_RING_BYTES) b.dma_ring_cursor = 0;
-                uint32_t off = b.dma_ring_cursor;
-                std::memcpy(b.dma_ring_ptr + off, px.data(), px.size());
-                b.dma_ring_cursor = (off + static_cast<uint32_t>(px.size()) + 255u) & ~255u;
                 const uint32_t lw = tex.shadow_w ? tex.shadow_w : tex.width;
                 const uint32_t lh = tex.shadow_h ? tex.shadow_h : tex.height;
-                const uint32_t ld = tex.shadow_d ? tex.shadow_d : 1u;
+                const uint32_t ld = tex.is_3d ? (tex.shadow_d ? tex.shadow_d : tex.depth) : 1u;
+                /* Strict 4x4 block math ((lw+3)/4)*((lh+3)/4)*block_bytes for native BC1-5 (RT-08) */
+                const uint64_t need64 = vk_fmt_level_bytes(tex.vk_fmt, lw, lh, ld);
+                if (px.empty() || need64 == 0ULL || px.size() < need64 || need64 > DW8_VK_DMA_RING_BYTES) continue;
+                const uint32_t copy_sz = static_cast<uint32_t>(need64);
+                if (b.dma_ring_cursor + copy_sz > DW8_VK_DMA_RING_BYTES) {
+                    submit_and_wait_xfer();
+                    b.vk.pfn_vkResetCommandPool(b.device, b.xfer_cmd_pool, 0);
+                    b.vk.pfn_vkBeginCommandBuffer(b.xfer_cmd, &cbbi);
+                }
+                uint32_t off = b.dma_ring_cursor;
+                std::memcpy(b.dma_ring_ptr + off, px.data(), copy_sz);
+                b.dma_ring_cursor = (off + copy_sz + 255u) & ~255u;
                 VkBufferImageCopy bic{};
                 bic.bufferOffset = off;
                 bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
@@ -2974,8 +3154,10 @@ int dw8_vk_handle_device_lost(void) {
                 b.vk.pfn_vkCmdCopyBufferToImage(b.xfer_cmd, b.dma_ring_buf, tex.image,
                                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
 
-                /* Regenerate and upload 2x2 box-filtered sub-mips 1..tex.levels-1 so DEVICE_LOST never leaves blank mips */
-                if (tex.levels > 1u && !tex.is_3d && tex.shadow_bpp == 4u &&
+                /* Regenerate 2x2 box-filtered sub-mips ONLY for uncompressed 4-Bpp 2D/Cube textures without explicit mips */
+                if (!is_bc && tex.levels > 1u && !tex.is_3d &&
+                    (tex.uploaded_mip_mask & ~1u) == 0u &&
+                    tex.shadow_bpp == 4u &&
                     px.size() >= static_cast<size_t>(lw) * lh * 4u) {
                     uint32_t prev_off = off;
                     uint32_t prev_w = lw;
@@ -3019,42 +3201,48 @@ int dw8_vk_handle_device_lost(void) {
                 }
             }
 
+            /* Restore explicitly uploaded level > 0 sub-mips (incl. native BC & 3D volume mips) */
+            for (const ShadowMipSlice &sm : tex.shadow_extra_mips) {
+                if (sm.level == 0u || sm.level >= tex.levels || sm.layer >= max_layers || sm.bytes.empty()) continue;
+                const uint64_t sm_need64 = vk_fmt_level_bytes(tex.vk_fmt, sm.w, sm.h, sm.d);
+                if (sm_need64 == 0ULL || sm.bytes.size() < sm_need64 || sm_need64 > DW8_VK_DMA_RING_BYTES) continue;
+                const uint32_t sm_sz = static_cast<uint32_t>(sm_need64);
+                if (b.dma_ring_cursor + sm_sz > DW8_VK_DMA_RING_BYTES) {
+                    submit_and_wait_xfer();
+                    b.vk.pfn_vkResetCommandPool(b.device, b.xfer_cmd_pool, 0);
+                    b.vk.pfn_vkBeginCommandBuffer(b.xfer_cmd, &cbbi);
+                }
+                const uint32_t sm_off = b.dma_ring_cursor;
+                std::memcpy(b.dma_ring_ptr + sm_off, sm.bytes.data(), sm_sz);
+                b.dma_ring_cursor = (sm_off + sm_sz + 255u) & ~255u;
+                VkBufferImageCopy sm_bic{};
+                sm_bic.bufferOffset = sm_off;
+                sm_bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, sm.level, sm.layer, 1};
+                sm_bic.imageExtent = {sm.w, sm.h, sm.d ? sm.d : 1u};
+                b.vk.pfn_vkCmdCopyBufferToImage(b.xfer_cmd, b.dma_ring_buf, tex.image,
+                                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &sm_bic);
+            }
+
             VkImageMemoryBarrier2 post{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             post.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             post.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            post.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            post.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+            post.dstStageMask = b.has_dedicated_xfer_qf
+                                    ? VK_PIPELINE_STAGE_2_NONE
+                                    : (VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+            post.dstAccessMask = b.has_dedicated_xfer_qf ? 0 : VK_ACCESS_2_SHADER_READ_BIT;
             post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             post.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             post.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             post.image = tex.image;
-            post.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, tex.array_layers ? tex.array_layers : 1u};
+            post.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, max_layers};
             VkDependencyInfo di_post{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
             di_post.imageMemoryBarrierCount = 1;
             di_post.pImageMemoryBarriers = &post;
             b.vk.pfn_vkCmdPipelineBarrier2(b.xfer_cmd, &di_post);
             tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-            b.vk.pfn_vkEndCommandBuffer(b.xfer_cmd);
-            uint64_t sv = ++b.dma_timeline_val;
-            VkCommandBufferSubmitInfo cbsi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-            cbsi.commandBuffer = b.xfer_cmd;
-            VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-            sig.semaphore = b.dma_timeline_sem;
-            sig.value = sv;
-            sig.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            VkSubmitInfo2 si2{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-            si2.commandBufferInfoCount = 1;
-            si2.pCommandBufferInfos = &cbsi;
-            si2.signalSemaphoreInfoCount = 1;
-            si2.pSignalSemaphoreInfos = &sig;
-            b.vk.pfn_vkQueueSubmit2(b.xfer_queue, 1, &si2, VK_NULL_HANDLE);
-            VkSemaphoreWaitInfo swi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-            swi.semaphoreCount = 1;
-            swi.pSemaphores = &b.dma_timeline_sem;
-            swi.pValues = &sv;
-            b.vk.pfn_vkWaitSemaphores(b.device, &swi, 2000000000ULL);
+            submit_and_wait_xfer();
         } else {
             tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }

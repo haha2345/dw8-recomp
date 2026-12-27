@@ -5,3 +5,7 @@ list(APPEND DW8_MOD_COMPILE_DEFS
     DW8_M2_STREAM_POOL_MIB=640
     DW8_M2_ORYON_PERF_MASK=0x1E
 )
+
+list(APPEND DW8_MOD_RUNTIME_SOURCES
+    "${DW8_REPO_ROOT}/runtime/d3d9_bridge/d3d9_fmt_table.c"
+)

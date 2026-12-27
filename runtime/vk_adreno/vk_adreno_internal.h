@@ -13,6 +13,7 @@
 
 #include "vk_adreno_backend.h"
 #include "sm3_spv_emit.h"
+#include "../d3d9_bridge/d3d9_fmt_table.h"
 #include "../ktgl_hook/ktgl_hook.h"
 #include "../sim/y700_sim.h"
 
@@ -544,6 +545,15 @@ struct BufferObj {
     std::vector<uint8_t> shadow; /* enables fast recreate on DEVICE_LOST */
 };
 
+struct ShadowMipSlice {
+    uint32_t level = 0;
+    uint32_t layer = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint32_t d = 1;
+    std::vector<uint8_t> bytes;
+};
+
 struct TextureObj {
     uint32_t id = 0;
     uint32_t width = 0;
@@ -580,7 +590,7 @@ struct TextureObj {
     uint8_t  is_promoted_rt = 0;
     uint8_t  is_promoted_shadow = 0;
     uint8_t  is_depth_sampled = 0;
-    uint8_t  _pad_tex = 0;
+    uint8_t  is_native_bc = 0;
     uint32_t selected_mem_type = 0;
     /* CPU shadow for DEVICE_LOST recreation */
     uint32_t shadow_w = 0;
@@ -588,6 +598,7 @@ struct TextureObj {
     uint32_t shadow_d = 1;
     uint32_t shadow_bpp = 4;
     std::vector<std::vector<uint8_t>> shadow_layers;
+    std::vector<ShadowMipSlice> shadow_extra_mips;
 };
 
 struct VsInDecl {
@@ -728,6 +739,7 @@ struct AdrenoBackend {
     int has_display_timing = 0;
     int has_maintenance5 = 0;
     int has_device_fault = 0;
+    int has_texture_compression_bc = 0;
     int mem_type_tile_qcom = -1; /* Type[10] */
     int mem_type_lazy = -1;      /* Type[9] */
     int mem_type_dev_local = -1; /* Type[0] */
@@ -913,6 +925,13 @@ void transition_image_barrier(AdrenoBackend &b, VkCommandBuffer cmd, VkImage img
                               VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage,
                               VkAccessFlags2 dst_access);
 VkFormat d3d_to_vk_format(uint32_t d3d_fmt, int *out_is_depth = nullptr);
+VkFormat d3d_to_vk_format_dim(uint32_t d3d_fmt, int *out_is_depth, bool is_3d);
+bool is_bc_vk_format(VkFormat fmt);
+VkFormat srgb_counterpart_format(VkFormat fmt);
+bool native_bc_enabled(const AdrenoBackend &b);
+uint64_t vk_fmt_level_bytes(VkFormat fmt, uint32_t w, uint32_t h, uint32_t d = 1u,
+                            uint32_t *out_row_bytes = nullptr,
+                            uint32_t *out_rows_per_slice = nullptr);
 VkPipeline get_or_build_pso(AdrenoBackend &b, uint32_t prim_type, int use_builtin_hexdof = 0);
 uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t bytes, VkBuffer *out_buf = nullptr);
 void prewarm_builtin_psos(AdrenoBackend &b);
