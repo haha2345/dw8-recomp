@@ -171,19 +171,59 @@ static bool is_cf_op(uint32_t op) {
     }
 }
 
-static void merge_def_set(std::vector<uint32_t> &dst, const std::vector<uint32_t> &src) {
+static bool merge_def_set_changed(std::vector<uint32_t> &dst, const std::vector<uint32_t> &src) {
+    bool changed = false;
     for (uint32_t d : src) {
         if (std::find(dst.begin(), dst.end(), d) == dst.end()) {
             dst.push_back(d);
+            changed = true;
         }
     }
+    return changed;
 }
 
-static void merge_env(std::vector<RegDefSet> &dst, const std::vector<RegDefSet> &src) {
+static bool merge_env(std::vector<RegDefSet> &dst, const std::vector<RegDefSet> &src) {
+    bool changed = false;
     const size_t n = std::min(dst.size(), src.size());
     for (size_t i = 0; i < n; ++i) {
-        merge_def_set(dst[i].defs, src[i].defs);
+        if (merge_def_set_changed(dst[i].defs, src[i].defs)) {
+            changed = true;
+        }
     }
+    return changed;
+}
+
+static bool def_sets_equal(const std::vector<RegDefSet> &a, const std::vector<RegDefSet> &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].defs.size() != b[i].defs.size()) return false;
+        for (uint32_t d : a[i].defs) {
+            if (std::find(b[i].defs.begin(), b[i].defs.end(), d) == b[i].defs.end()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool is_nontrivial_uv_def_insn(const Instruction &in) {
+    if (in.op == OP_TEXLD || in.op == OP_TEXLDL || in.op == OP_TEXLDD) {
+        return true;
+    }
+    if (!insn_has_dst(in.op) || in.ops.empty()) {
+        return false;
+    }
+    const Operand &dst = in.ops[0];
+    if (decode_dst_shift(dst.token) != 0u || decode_dst_mod(dst.token) != 0u) {
+        return true;
+    }
+    if (in.op != OP_MOV) {
+        return true;
+    }
+    if (in.ops.size() >= 2u && decode_src_mod(in.ops[1].token) != SMOD_NONE) {
+        return true;
+    }
+    return false;
 }
 
 } /* namespace */
@@ -601,59 +641,125 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
     const uint32_t slots = out.num_temps * 4u;
     out.reaching_defs.assign(n, std::vector<RegDefSet>(slots));
 
-    /* Step 1: Compute structured reaching definitions across IF/ELSE/ENDIF & LOOP/REP */
+    /* Step 1: Fixed-point structured reaching definitions across IF/ELSE/ENDIF & LOOP/REP/BREAK */
     struct CfEnv {
         bool is_loop = false;
+        size_t hdr_idx = 0u;
         std::vector<RegDefSet> before;
         std::vector<RegDefSet> then_end;
     };
-    std::vector<RegDefSet> cur_env(slots);
-    std::vector<CfEnv> cf_stack;
-
+    std::unordered_map<size_t, std::vector<RegDefSet>> loop_back_env;
     for (size_t i = 0; i < n; ++i) {
-        out.reaching_defs[i] = cur_env;
-        const Instruction &in = ps.insns[i];
-        if (in.op == OP_IF || in.op == OP_IFC) {
-            CfEnv ce{};
-            ce.is_loop = false;
-            ce.before = cur_env;
-            cf_stack.push_back(std::move(ce));
-        } else if (in.op == OP_ELSE) {
-            if (!cf_stack.empty() && !cf_stack.back().is_loop) {
-                cf_stack.back().then_end = cur_env;
-                cur_env = cf_stack.back().before;
-            }
-        } else if (in.op == OP_ENDIF) {
-            if (!cf_stack.empty() && !cf_stack.back().is_loop) {
-                if (!cf_stack.back().then_end.empty()) {
-                    merge_env(cur_env, cf_stack.back().then_end);
-                } else {
-                    merge_env(cur_env, cf_stack.back().before);
+        if (ps.insns[i].op == OP_LOOP || ps.insns[i].op == OP_REP) {
+            loop_back_env[i] = std::vector<RegDefSet>(slots);
+        }
+    }
+
+    const size_t max_rd_iters = std::min<size_t>(256u, std::max<size_t>(16u, n * 2u + 4u));
+    for (size_t rd_iter = 0; rd_iter < max_rd_iters; ++rd_iter) {
+        bool rd_changed = false;
+        std::vector<RegDefSet> cur_env(slots);
+        std::vector<CfEnv> cf_stack;
+        std::unordered_map<size_t, std::vector<RegDefSet>> next_back_env;
+        std::unordered_map<size_t, std::vector<RegDefSet>> next_break_env;
+        for (const auto &kv : loop_back_env) {
+            next_back_env[kv.first] = std::vector<RegDefSet>(slots);
+            next_break_env[kv.first] = std::vector<RegDefSet>(slots);
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            const Instruction &in = ps.insns[i];
+            if (in.op == OP_LOOP || in.op == OP_REP) {
+                merge_env(cur_env, loop_back_env[i]);
+                if (!def_sets_equal(out.reaching_defs[i], cur_env)) {
+                    out.reaching_defs[i] = cur_env;
+                    rd_changed = true;
                 }
-                cf_stack.pop_back();
+                CfEnv ce{};
+                ce.is_loop = true;
+                ce.hdr_idx = i;
+                ce.before = cur_env;
+                cf_stack.push_back(std::move(ce));
+                continue;
             }
-        } else if (in.op == OP_LOOP || in.op == OP_REP) {
-            CfEnv ce{};
-            ce.is_loop = true;
-            ce.before = cur_env;
-            cf_stack.push_back(std::move(ce));
-        } else if (in.op == OP_ENDLOOP || in.op == OP_ENDREP) {
-            if (!cf_stack.empty() && cf_stack.back().is_loop) {
-                merge_env(cur_env, cf_stack.back().before);
-                /* Propagate loop-carried definitions into loop body instructions */
-                cf_stack.pop_back();
+
+            if (!def_sets_equal(out.reaching_defs[i], cur_env)) {
+                out.reaching_defs[i] = cur_env;
+                rd_changed = true;
             }
-        } else if (insn_has_dst(in.op) && !in.ops.empty()) {
-            const Operand &dst = in.ops[0];
-            if (dst.rtype == REG_TEMP && dst.rnum < out.num_temps && !dst.has_rel) {
-                const uint32_t wm = decode_wmask(dst.token);
-                for (uint32_t l = 0; l < 4u; ++l) {
-                    if ((wm >> l) & 1u) {
-                        cur_env[dst.rnum * 4u + l].defs = {static_cast<uint32_t>(i)};
+
+            if (in.op == OP_IF || in.op == OP_IFC) {
+                CfEnv ce{};
+                ce.is_loop = false;
+                ce.hdr_idx = i;
+                ce.before = cur_env;
+                cf_stack.push_back(std::move(ce));
+            } else if (in.op == OP_ELSE) {
+                if (!cf_stack.empty() && !cf_stack.back().is_loop) {
+                    cf_stack.back().then_end = cur_env;
+                    cur_env = cf_stack.back().before;
+                }
+            } else if (in.op == OP_ENDIF) {
+                if (!cf_stack.empty() && !cf_stack.back().is_loop) {
+                    if (!cf_stack.back().then_end.empty()) {
+                        merge_env(cur_env, cf_stack.back().then_end);
+                    } else {
+                        merge_env(cur_env, cf_stack.back().before);
+                    }
+                    cf_stack.pop_back();
+                }
+            } else if (in.op == OP_BREAK || in.op == OP_BREAKC || in.op == OP_BREAKP) {
+                for (auto it = cf_stack.rbegin(); it != cf_stack.rend(); ++it) {
+                    if (it->is_loop) {
+                        merge_env(next_break_env[it->hdr_idx], cur_env);
+                        break;
+                    }
+                }
+            } else if (in.op == OP_ENDLOOP || in.op == OP_ENDREP) {
+                if (!cf_stack.empty() && cf_stack.back().is_loop) {
+                    const size_t lhdr = cf_stack.back().hdr_idx;
+                    merge_env(next_back_env[lhdr], cur_env);
+                    merge_env(cur_env, cf_stack.back().before);
+                    merge_env(cur_env, next_break_env[lhdr]);
+                    cf_stack.pop_back();
+                }
+            } else if (insn_has_dst(in.op) && !in.ops.empty()) {
+                const Operand &dst = in.ops[0];
+                if (dst.rtype == REG_TEMP && out.num_temps > 0u) {
+                    const uint32_t wm = decode_wmask(dst.token);
+                    if (dst.has_rel) {
+                        /* Dynamic relative write r[a0.x/aL] may alias any temp register */
+                        const std::vector<uint32_t> single_def{static_cast<uint32_t>(i)};
+                        for (uint32_t r = 0; r < out.num_temps; ++r) {
+                            for (uint32_t l = 0; l < 4u; ++l) {
+                                if ((wm >> l) & 1u) {
+                                    merge_def_set_changed(cur_env[r * 4u + l].defs, single_def);
+                                }
+                            }
+                        }
+                    } else if (dst.rnum < out.num_temps) {
+                        for (uint32_t l = 0; l < 4u; ++l) {
+                            if ((wm >> l) & 1u) {
+                                if (in.predicated) {
+                                    merge_def_set_changed(cur_env[dst.rnum * 4u + l].defs,
+                                                          {static_cast<uint32_t>(i)});
+                                } else {
+                                    cur_env[dst.rnum * 4u + l].defs = {static_cast<uint32_t>(i)};
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+
+        for (auto &kv : loop_back_env) {
+            if (merge_env(kv.second, next_back_env[kv.first])) {
+                rd_changed = true;
+            }
+        }
+        out.rdef_fixed_point_iters = static_cast<uint32_t>(rd_iter + 1u);
+        if (!rd_changed) break;
     }
 
     if (!ps.is_ps || opts.disable_fp16) {
@@ -665,12 +771,154 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
 
     out.enabled = true;
 
+    /* Pre-scan cube samplers, CALL/CALLNZ/LABEL subroutines, and relative addressing */
+    bool has_subroutine_cf = false;
+    bool has_nonconst_rel  = false;
+    for (uint32_t s = 0; s < 16u; ++s) {
+        if (((ps.sampler_mask >> s) & 1u) != 0u && ps.samplers[s].stype == SAMP_CUBE) {
+            out.cube_samp_mask |= (1u << s);
+        }
+    }
+    out.is_water_cube_ps = (opts.water_refl_fp32 && out.cube_samp_mask != 0u);
+
+    for (size_t i = 0; i < n; ++i) {
+        const Instruction &in = ps.insns[i];
+        if (in.op == OP_CALL || in.op == OP_CALLNZ || in.op == OP_LABEL) {
+            has_subroutine_cf = true;
+        }
+        if (in.op == OP_MOVA) {
+            out.has_conservative_cf_rel = true;
+        }
+        for (const Operand &opr : in.ops) {
+            if (opr.has_rel) {
+                out.has_conservative_cf_rel = true;
+                if (opr.rtype != REG_CONST) {
+                    has_nonconst_rel = true;
+                }
+            }
+            if (opr.rtype == REG_LOOP) {
+                out.has_conservative_cf_rel = true;
+            }
+        }
+    }
+    if (has_subroutine_cf || ps.uses_a0 || ps.uses_aL || ps.uses_rel_const) {
+        out.has_conservative_cf_rel = true;
+    }
+
+    /* Compute water_2d_samp_mask when water_refl_fp32 is enabled:
+     *   (1) 2D samplers co-occurring with SAMP_CUBE in the same PS, OR
+     *   (2) 2D samplers sampled with dynamically perturbed UV (non-trivial arithmetic
+     *       or dependent texture lookup on UV inputs). */
+    const uint32_t all_shadow_samp = opts.depth_sampler_mask | opts.r32f_shadow_samp_mask |
+                                     opts.hw_pcf_mask | opts.local_read_depth_mask;
+    if (opts.water_refl_fp32) {
+        if (out.cube_samp_mask != 0u) {
+            for (uint32_t s = 0; s < 16u; ++s) {
+                if (((ps.sampler_mask >> s) & 1u) == 0u) continue;
+                if (ps.samplers[s].stype != SAMP_CUBE && ps.samplers[s].stype != SAMP_VOLUME) {
+                    out.water_2d_samp_mask |= (1u << s);
+                }
+            }
+        }
+
+        auto is_uv_dynamically_perturbed = [&](size_t tex_idx, const Instruction &tex_in) -> bool {
+            if (tex_in.ops.size() < 2u) return false;
+            const Operand &coord = tex_in.ops[1];
+            if (decode_src_mod(coord.token) != SMOD_NONE || coord.has_rel) {
+                return true;
+            }
+            if (coord.rtype != REG_TEMP || coord.rnum >= out.num_temps) {
+                return false;
+            }
+            const bool is_proj = (tex_in.op == OP_TEXLD && (tex_in.spec & 3u) == 1u);
+            const uint32_t uv_lanes = is_proj ? 0x9u /* .x, .y, .w -> check 0xBu */ : 0x3u;
+            const uint32_t check_lanes = is_proj ? 0xBu : 0x3u;
+            (void)uv_lanes;
+
+            std::vector<uint8_t> visited_def(n, 0u);
+            std::vector<uint32_t> worklist;
+            const uint32_t c_swiz = decode_swizzle(coord.token);
+            for (uint32_t l = 0; l < 4u; ++l) {
+                if (!((check_lanes >> l) & 1u)) continue;
+                const uint32_t sc = (c_swiz >> (l * 2u)) & 3u;
+                const RegDefSet *rds = out.find_rdef(tex_idx, coord.rnum, sc);
+                if (!rds) continue;
+                for (uint32_t def_i : rds->defs) {
+                    if (def_i < n && !visited_def[def_i]) {
+                        visited_def[def_i] = 1u;
+                        worklist.push_back(def_i);
+                    }
+                }
+            }
+
+            while (!worklist.empty()) {
+                const uint32_t di = worklist.back();
+                worklist.pop_back();
+                const Instruction &din = ps.insns[di];
+                if (is_nontrivial_uv_def_insn(din)) {
+                    return true;
+                }
+                /* Plain OP_MOV copy: follow its source operand if also REG_TEMP */
+                if (din.op == OP_MOV && din.ops.size() >= 2u) {
+                    const Operand &msrc = din.ops[1];
+                    if (msrc.has_rel || decode_src_mod(msrc.token) != SMOD_NONE) {
+                        return true;
+                    }
+                    if (msrc.rtype == REG_TEMP && msrc.rnum < out.num_temps) {
+                        const uint32_t mswiz = decode_swizzle(msrc.token);
+                        for (uint32_t l = 0; l < 4u; ++l) {
+                            const uint32_t sc = (mswiz >> (l * 2u)) & 3u;
+                            const RegDefSet *mrds = out.find_rdef(di, msrc.rnum, sc);
+                            if (!mrds) continue;
+                            for (uint32_t up_i : mrds->defs) {
+                                if (up_i < n && !visited_def[up_i]) {
+                                    visited_def[up_i] = 1u;
+                                    worklist.push_back(up_i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        };
+
+        for (size_t i = 0; i < n; ++i) {
+            const Instruction &in = ps.insns[i];
+            if ((in.op == OP_TEXLD || in.op == OP_TEXLDL || in.op == OP_TEXLDD) && in.ops.size() >= 3u) {
+                const uint32_t s_idx = in.ops[2].rnum & 0xFu;
+                if (((all_shadow_samp >> s_idx) & 1u) != 0u) continue;
+                if (ps.samplers[s_idx].stype == SAMP_CUBE || ps.samplers[s_idx].stype == SAMP_VOLUME) continue;
+                if (is_uv_dynamically_perturbed(i, in)) {
+                    out.water_2d_samp_mask |= (1u << s_idx);
+                }
+            }
+        }
+    }
+
     /* Step 2: Initialize taint on instructions & sources/sinks */
     std::vector<uint8_t> temp_taint(slots, TAINT_NONE);
 
     auto mark_operand_backward = [&](size_t insn_idx, const Operand &op, uint32_t needed_lanes, uint8_t flag) {
-        if (op.rtype != REG_TEMP || op.rnum >= out.num_temps) return;
+        if (op.rtype != REG_TEMP || out.num_temps == 0u) return;
         const uint32_t swiz = decode_swizzle(op.token);
+        if (op.has_rel) {
+            for (uint32_t r = 0; r < out.num_temps; ++r) {
+                for (uint32_t l = 0; l < 4u; ++l) {
+                    if (!((needed_lanes >> l) & 1u)) continue;
+                    const uint32_t sc = (swiz >> (l * 2u)) & 3u;
+                    temp_taint[r * 4u + sc] |= flag;
+                    const RegDefSet *rds = out.find_rdef(insn_idx, r, sc);
+                    if (rds) {
+                        for (uint32_t def_i : rds->defs) {
+                            if (def_i < n) out.insn_taint_flags[def_i] |= flag;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if (op.rnum >= out.num_temps) return;
         for (uint32_t l = 0; l < 4u; ++l) {
             if (!((needed_lanes >> l) & 1u)) continue;
             const uint32_t sc = (swiz >> (l * 2u)) & 3u;
@@ -684,12 +932,41 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
         }
     };
 
-    const uint32_t all_shadow_samp = opts.depth_sampler_mask | opts.r32f_shadow_samp_mask |
-                                     opts.hw_pcf_mask | opts.local_read_depth_mask;
+    /* Conservative promotion for CALL/CALLNZ/LABEL, non-const relative addressing, and water cube PS */
+    if (has_subroutine_cf || has_nonconst_rel) {
+        for (size_t i = 0; i < n; ++i) {
+            out.insn_taint_flags[i] |= TAINT_CONSERVATIVE;
+        }
+    }
+    if (out.is_water_cube_ps) {
+        for (size_t i = 0; i < n; ++i) {
+            out.insn_taint_flags[i] |= TAINT_WATER_REFL;
+        }
+    }
 
     /* Seed forward & sink taint */
     for (size_t i = 0; i < n; ++i) {
         const Instruction &in = ps.insns[i];
+
+        /* Relative addressing (c[a0.x] / c[aL] / MOVA / aL): conservatively promote affected registers */
+        bool insn_has_rel = (in.op == OP_MOVA);
+        for (const Operand &opr : in.ops) {
+            if (opr.has_rel || opr.rtype == REG_LOOP) {
+                insn_has_rel = true;
+                break;
+            }
+        }
+        if (insn_has_rel) {
+            out.insn_taint_flags[i] |= TAINT_CONSERVATIVE;
+            out.is_fp32_out[i] = 1u;
+            out.is_fp32_sink_def[i] = 1u;
+            const size_t sk = insn_has_dst(in.op) ? 1u : 0u;
+            for (size_t k = sk; k < in.ops.size(); ++k) {
+                if (k < 4u) out.is_fp32_sink_read[i][k] = 1u;
+                mark_operand_backward(i, in.ops[k], operand_needed_lanes(in, k), TAINT_CONSERVATIVE);
+            }
+        }
+
         if (in.op == OP_TEXLD || in.op == OP_TEXLDL || in.op == OP_TEXLDD) {
             if (in.ops.size() >= 3u) {
                 const uint32_t s_idx = in.ops[2].rnum & 0xFu;
@@ -703,19 +980,20 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
                     mark_operand_backward(i, in.ops[4], 0xFu, TAINT_COORD);
                 }
 
-                const bool is_depth_samp = ((all_shadow_samp >> s_idx) & 1u) != 0u;
-                const bool is_cube_samp  = (ps.samplers[s_idx].stype == SAMP_CUBE);
+                const bool is_depth_samp    = ((all_shadow_samp >> s_idx) & 1u) != 0u;
+                const bool is_cube_samp     = (ps.samplers[s_idx].stype == SAMP_CUBE);
+                const bool is_water_2d_samp = (((out.water_2d_samp_mask >> s_idx) & 1u) != 0u);
                 if (is_depth_samp) {
                     out.insn_taint_flags[i] |= TAINT_SHADOW | TAINT_DEPTH;
                     out.is_fp32_out[i] = 1u;
                     out.is_fp32_sink_def[i] = 1u;
-                } else if (opts.water_refl_fp32 && is_cube_samp) {
-                    /* Water / reflection cubemap lookups stay FP32 */
+                } else if (opts.water_refl_fp32 && (is_cube_samp || is_water_2d_samp)) {
+                    /* Water / reflection cubemap and promoted 2D lookups stay FP32 */
                     out.insn_taint_flags[i] |= TAINT_WATER_REFL;
                     out.is_fp32_out[i] = 1u;
                     out.is_fp32_sink_def[i] = 1u;
                     mark_operand_backward(i, in.ops[1], 0xFu, TAINT_WATER_REFL);
-                } else {
+                } else if (!insn_has_rel && out.insn_taint_flags[i] == TAINT_NONE) {
                     out.is_fp32_out[i] = 0u;
                     out.is_fp32_sink_def[i] = 0u;
                 }
@@ -724,19 +1002,19 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
         }
 
         if (in.op == OP_TEXKILL) {
-            out.insn_taint_flags[i] |= TAINT_DEPTH;
+            out.insn_taint_flags[i] |= TAINT_DEPTH | TAINT_PRECISE;
             if (!in.ops.empty()) {
                 out.is_fp32_sink_read[i][0] = 1u;
-                mark_operand_backward(i, in.ops[0], 0xFu, TAINT_DEPTH);
+                mark_operand_backward(i, in.ops[0], 0xFu, TAINT_DEPTH | TAINT_PRECISE);
             }
             continue;
         }
 
         if (in.op == OP_IFC || in.op == OP_BREAKC) {
-            out.insn_taint_flags[i] |= TAINT_SHADOW;
+            out.insn_taint_flags[i] |= TAINT_SHADOW | TAINT_PRECISE;
             for (size_t k = 0; k < in.ops.size() && k < 4u; ++k) {
                 out.is_fp32_sink_read[i][k] = 1u;
-                mark_operand_backward(i, in.ops[k], 0x1u, TAINT_SHADOW);
+                mark_operand_backward(i, in.ops[k], 0x1u, TAINT_SHADOW | TAINT_PRECISE);
             }
             continue;
         }
@@ -760,16 +1038,37 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
                     for (size_t k = 1u; k < in.ops.size(); ++k) {
                         if (k < 4u) out.is_fp32_sink_read[i][k] = 1u;
                     }
+                    if (is_high_prec_math_op(in.op)) {
+                        out.insn_taint_flags[i] |= TAINT_PRECISE;
+                        for (size_t k = 1u; k < in.ops.size(); ++k) {
+                            mark_operand_backward(i, in.ops[k], operand_needed_lanes(in, k), TAINT_PRECISE);
+                        }
+                    }
                     continue;
                 }
             }
             if (is_high_prec_math_op(in.op)) {
+                out.insn_taint_flags[i] |= TAINT_PRECISE;
                 out.is_fp32_out[i] = 1u;
                 out.is_fp32_sink_def[i] = 1u;
-                for (size_t k = 1u; k < in.ops.size() && k < 4u; ++k) {
-                    out.is_fp32_sink_read[i][k] = 1u;
+                for (size_t k = 1u; k < in.ops.size(); ++k) {
+                    if (k < 4u) out.is_fp32_sink_read[i][k] = 1u;
+                    const uint32_t lanes = operand_needed_lanes(in, k);
+                    mark_operand_backward(i, in.ops[k], lanes, TAINT_PRECISE);
+                    if (k == 2u && in.ops[k].rtype == REG_TEMP) {
+                        const uint32_t extra_rows =
+                            (in.op == OP_M4x4 || in.op == OP_M3x4) ? 3u :
+                            (in.op == OP_M4x3 || in.op == OP_M3x3) ? 2u :
+                            (in.op == OP_M3x2) ? 1u : 0u;
+                        for (uint32_t er = 1u; er <= extra_rows; ++er) {
+                            Operand row_op = in.ops[k];
+                            row_op.rnum += er;
+                            row_op.token = (row_op.token & ~0xFF07FFu) | (0xE4u << 16) | (row_op.rnum & 0x7FFu);
+                            mark_operand_backward(i, row_op, lanes, TAINT_PRECISE);
+                        }
+                    }
                 }
-            } else {
+            } else if (!insn_has_rel && out.insn_taint_flags[i] == TAINT_NONE) {
                 out.is_fp32_out[i] = 0u;
                 out.is_fp32_sink_def[i] = 0u;
                 for (size_t k = 1u; k < in.ops.size() && k < 4u; ++k) {
@@ -796,33 +1095,45 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
         }
     }
 
-    /* Step 3: Fixed-point bidirectional taint propagation */
-    for (int iter = 0; iter < 16; ++iter) {
+    /* Step 3: Bounded fixed-point bidirectional taint propagation until convergence */
+    static constexpr uint8_t kBackwardMask =
+        TAINT_DEPTH | TAINT_COORD | TAINT_SHADOW | TAINT_WATER_REFL | TAINT_PRECISE | TAINT_CONSERVATIVE;
+    static constexpr uint8_t kForwardAlwaysMask =
+        TAINT_DEPTH | TAINT_SHADOW | TAINT_WATER_REFL | TAINT_CONSERVATIVE;
+    static constexpr uint8_t kForwardStrictMask =
+        TAINT_COORD | TAINT_PRECISE;
+
+    const size_t max_taint_iters = std::min<size_t>(4096u, std::max<size_t>(64u, n * 6u + 16u));
+    for (size_t iter = 0; iter < max_taint_iters; ++iter) {
         bool changed = false;
 
-        /* Backward: if instruction i is tainted (COORD / DEPTH / SHADOW / WATER_REFL), taint its sources */
+        /* Backward: if instruction i is tainted, taint its reaching source definitions */
         for (size_t i = n; i-- > 0;) {
             const uint8_t tf = out.insn_taint_flags[i];
-            if ((tf & (TAINT_DEPTH | TAINT_COORD | TAINT_SHADOW | TAINT_WATER_REFL)) == 0u) continue;
+            if ((tf & kBackwardMask) == 0u) continue;
             const Instruction &in = ps.insns[i];
             const size_t sk = insn_has_dst(in.op) ? 1u : 0u;
             for (size_t k = sk; k < in.ops.size(); ++k) {
                 const Operand &src = in.ops[k];
-                if (src.rtype != REG_TEMP || src.rnum >= out.num_temps) continue;
+                if (src.rtype != REG_TEMP || out.num_temps == 0u) continue;
                 const uint32_t lanes = operand_needed_lanes(in, k);
                 const uint32_t swiz  = decode_swizzle(src.token);
-                for (uint32_t l = 0; l < 4u; ++l) {
-                    if (!((lanes >> l) & 1u)) continue;
-                    const uint32_t sc = (swiz >> (l * 2u)) & 3u;
-                    const RegDefSet *rds = out.find_rdef(i, src.rnum, sc);
-                    if (!rds) continue;
-                    for (uint32_t def_i : rds->defs) {
-                        if (def_i < n) {
-                            const uint8_t prev = out.insn_taint_flags[def_i];
-                            const uint8_t next = prev | (tf & (TAINT_DEPTH | TAINT_COORD | TAINT_SHADOW | TAINT_WATER_REFL));
-                            if (next != prev) {
-                                out.insn_taint_flags[def_i] = next;
-                                changed = true;
+                const uint32_t r_begin = src.has_rel ? 0u : src.rnum;
+                const uint32_t r_end   = src.has_rel ? out.num_temps : std::min(src.rnum + 1u, out.num_temps);
+                for (uint32_t r = r_begin; r < r_end; ++r) {
+                    for (uint32_t l = 0; l < 4u; ++l) {
+                        if (!((lanes >> l) & 1u)) continue;
+                        const uint32_t sc = (swiz >> (l * 2u)) & 3u;
+                        const RegDefSet *rds = out.find_rdef(i, r, sc);
+                        if (!rds) continue;
+                        for (uint32_t def_i : rds->defs) {
+                            if (def_i < n) {
+                                const uint8_t prev = out.insn_taint_flags[def_i];
+                                const uint8_t next = prev | (tf & kBackwardMask);
+                                if (next != prev) {
+                                    out.insn_taint_flags[def_i] = next;
+                                    changed = true;
+                                }
                             }
                         }
                     }
@@ -830,28 +1141,32 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
             }
         }
 
-        /* Forward: if any source operand of instruction i was defined by a tainted instruction
-           (DEPTH / SHADOW / WATER_REFL, or COORD in strict mode), taint instruction i */
+        /* Forward: if any source operand of instruction i was defined by a tainted instruction,
+           taint instruction i */
         for (size_t i = 0; i < n; ++i) {
             const Instruction &in = ps.insns[i];
             const size_t sk = insn_has_dst(in.op) ? 1u : 0u;
             uint8_t acc = out.insn_taint_flags[i];
             for (size_t k = sk; k < in.ops.size(); ++k) {
                 const Operand &src = in.ops[k];
-                if (src.rtype != REG_TEMP || src.rnum >= out.num_temps) continue;
+                if (src.rtype != REG_TEMP || out.num_temps == 0u) continue;
                 const uint32_t lanes = operand_needed_lanes(in, k);
                 const uint32_t swiz  = decode_swizzle(src.token);
-                for (uint32_t l = 0; l < 4u; ++l) {
-                    if (!((lanes >> l) & 1u)) continue;
-                    const uint32_t sc = (swiz >> (l * 2u)) & 3u;
-                    const RegDefSet *rds = out.find_rdef(i, src.rnum, sc);
-                    if (!rds) continue;
-                    for (uint32_t def_i : rds->defs) {
-                        if (def_i < n) {
-                            const uint8_t dtf = out.insn_taint_flags[def_i];
-                            acc |= (dtf & (TAINT_DEPTH | TAINT_SHADOW | TAINT_WATER_REFL));
-                            if (opts.strict_fp16_taint) {
-                                acc |= (dtf & TAINT_COORD);
+                const uint32_t r_begin = src.has_rel ? 0u : src.rnum;
+                const uint32_t r_end   = src.has_rel ? out.num_temps : std::min(src.rnum + 1u, out.num_temps);
+                for (uint32_t r = r_begin; r < r_end; ++r) {
+                    for (uint32_t l = 0; l < 4u; ++l) {
+                        if (!((lanes >> l) & 1u)) continue;
+                        const uint32_t sc = (swiz >> (l * 2u)) & 3u;
+                        const RegDefSet *rds = out.find_rdef(i, r, sc);
+                        if (!rds) continue;
+                        for (uint32_t def_i : rds->defs) {
+                            if (def_i < n) {
+                                const uint8_t dtf = out.insn_taint_flags[def_i];
+                                acc |= (dtf & kForwardAlwaysMask);
+                                if (opts.strict_fp16_taint) {
+                                    acc |= (dtf & kForwardStrictMask);
+                                }
                             }
                         }
                     }
@@ -863,10 +1178,17 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
             }
         }
 
+        out.taint_fixed_point_iters = static_cast<uint32_t>(iter + 1u);
         if (!changed) break;
+        if (iter + 1u == max_taint_iters) {
+            /* Guaranteed termination fallback: conservatively promote all remaining ops to FP32 */
+            for (size_t i = 0; i < n; ++i) {
+                out.insn_taint_flags[i] |= TAINT_CONSERVATIVE;
+            }
+        }
     }
 
-    /* Step 4: Assign per-lane banks (BANK_FP32 vs BANK_FP16) */
+    /* Step 4: Assign per-lane banks (BANK_FP32 vs BANK_FP16) & unify multi-def merge points */
     for (size_t i = 0; i < n; ++i) {
         const Instruction &in = ps.insns[i];
         const bool tainted = (out.insn_taint_flags[i] != TAINT_NONE) ||
@@ -878,9 +1200,6 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
                 out.def_bank[i][l] = BANK_FP32;
                 out.is_fp32_sink_read[i][l] = 1u;
             }
-            if (insn_has_dst(in.op) && !in.ops.empty() && in.ops[0].rtype == REG_TEMP) {
-                out.any_r_temp = true;
-            }
         } else if (insn_has_dst(in.op) && !in.ops.empty()) {
             const Operand &dst = in.ops[0];
             const bool is_fp32_color = (dst.rtype == REG_COLOROUT && dst.rnum < 4u &&
@@ -889,10 +1208,50 @@ void analyze_fp16(const ParsedShader &ps, const Fp16Options &opts, Fp16Analysis 
             for (uint32_t l = 0; l < 4u; ++l) {
                 out.def_bank[i][l] = b;
             }
-            if (dst.rtype == REG_TEMP) {
-                if (b == BANK_FP16) out.any_hr_temp = true;
-                else out.any_r_temp = true;
+        }
+    }
+
+    /* Unify banks across IF/ELSE and LOOP/REP phi-merges so a temp read never straddles r_vars/hr_vars */
+    for (size_t u_iter = 0; u_iter < max_rd_iters; ++u_iter) {
+        bool u_changed = false;
+        for (size_t i = 0; i < n; ++i) {
+            for (uint32_t slot = 0; slot < slots; ++slot) {
+                const auto &defs = out.reaching_defs[i][slot].defs;
+                if (defs.size() <= 1u) continue;
+                const uint32_t lane = slot & 3u;
+                bool any32 = false;
+                for (uint32_t d : defs) {
+                    if (d < n && out.def_bank[d][lane] == BANK_FP32) {
+                        any32 = true;
+                        break;
+                    }
+                }
+                if (any32) {
+                    for (uint32_t d : defs) {
+                        if (d < n && out.def_bank[d][lane] != BANK_FP32) {
+                            for (uint32_t l = 0; l < 4u; ++l) {
+                                out.def_bank[d][l] = BANK_FP32;
+                            }
+                            out.is_fp32_out[d] = 1u;
+                            out.is_fp32_sink_def[d] = 1u;
+                            u_changed = true;
+                        }
+                    }
+                }
             }
+        }
+        if (!u_changed) break;
+    }
+
+    out.any_r_temp = false;
+    out.any_hr_temp = false;
+    for (size_t i = 0; i < n; ++i) {
+        const Instruction &in = ps.insns[i];
+        if (!insn_has_dst(in.op) || in.ops.empty()) continue;
+        if (in.ops[0].rtype != REG_TEMP) continue;
+        for (uint32_t l = 0; l < 4u; ++l) {
+            if (out.def_bank[i][l] == BANK_FP16) out.any_hr_temp = true;
+            else out.any_r_temp = true;
         }
     }
 

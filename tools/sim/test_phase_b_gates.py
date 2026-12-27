@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -693,6 +694,23 @@ class TestM21GatesDoubleBlind(unittest.TestCase):
             self.assertEqual(bad_spd["status"], "FAIL")
             self.assertIn("speedup", bad_spd["detail"])
 
+            # Fault 4: cg_cluster.py references DIRECT_CALL_WRAPPERS in code EVEN WHEN """docstring""" exists -> FAIL
+            rep_p.write_text(
+                json.dumps({
+                    "chunks": {"tu_count": 2, "max_tu_bytes": 512},
+                    "timings_ms": {"compile_ms": 40000.0, "link_ms": 500.0, "total_ms": 40500.0},
+                }),
+                encoding="utf-8",
+            )
+            cg_p = root / "tools" / "lift" / "dw8_opt_pass" / "cg_cluster.py"
+            orig_cg = cg_p.read_text(encoding="utf-8")
+            cg_p.write_text(orig_cg + "\n_BAD_REF = DIRECT_CALL_WRAPPERS\n", encoding="utf-8")
+            bad_doc = pb.check_m21_ir_chunk_packing_and_speedup(
+                root, build_report_path=rep_p, expected_funcs=3, min_tu_count=1, max_tu_count=10
+            )
+            self.assertEqual(bad_doc["status"], "FAIL")
+            self.assertIn("DIRECT_CALL_WRAPPERS", bad_doc["detail"])
+
     def test_chunk_equivalence_double_blind(self) -> None:
         vce = pb._load_vce_module(REPO_ROOT)
         self.assertIsNotNone(vce)
@@ -868,6 +886,264 @@ class TestM21GatesDoubleBlind(unittest.TestCase):
             bad_sk = pb.check_m21_mops_regex_and_double_blind(root, sim_kit=sk, run_elf_probe=False)
             self.assertEqual(bad_sk["status"], "FAIL")
             self.assertIn("check_y700_arm64_isa.sh", bad_sk["detail"])
+
+
+class TestM22GatesDoubleBlind(unittest.TestCase):
+    def _build_synthetic_spv(self, emit_f16_type: bool = False, emit_relaxed: bool = False) -> bytes:
+        words = [0x07230203, 0x00010500, 0, 16, 0]
+        # OpCapability Shader (op=17, wc=2)
+        words.extend([(2 << 16) | 17, 1])
+        if emit_relaxed:
+            # OpDecorate %5 RelaxedPrecision(0) (op=71, wc=3)
+            words.extend([(3 << 16) | 71, 5, 0])
+        if emit_f16_type:
+            # OpTypeFloat %3 16 (op=22, wc=3) -> FORBIDDEN on Adreno 840!
+            words.extend([(3 << 16) | 22, 3, 16])
+        else:
+            # OpTypeFloat %3 32 (op=22, wc=3)
+            words.extend([(3 << 16) | 22, 3, 32])
+        return struct.pack(f"<{len(words)}I", *words)
+
+    def _build_mock_dw8spv(
+        self,
+        opt_hash: int = 0xA5B6C7D8,
+        version: int = 2,
+        cube_ps_count: int = 2,
+        cube_relaxed: bool = False,
+        f16_type: bool = False,
+    ) -> bytes:
+        entries = []
+        blobs = []
+        # 1 VS + cube_ps_count cube PS
+        total = 1 + cube_ps_count
+        cur_off = pb.M22_HDR_STRUCT.size + total * pb.M22_ENT_STRUCT.size
+        vs_spv = self._build_synthetic_spv(emit_f16_type=f16_type, emit_relaxed=False)
+        entries.append(
+            pb.M22_ENT_STRUCT.pack(
+                0x0000000000001000, opt_hash, 0, 1, 1, 0, 0, 0, 4, 1, 0, 0, cur_off, len(vs_spv) // 4
+            )
+        )
+        blobs.append(vs_spv)
+        cur_off += len(vs_spv)
+        for i in range(cube_ps_count):
+            ps_spv = self._build_synthetic_spv(emit_f16_type=False, emit_relaxed=(cube_relaxed and i == 0))
+            entries.append(
+                pb.M22_ENT_STRUCT.pack(
+                    0x0000000000002000 + i, opt_hash, 1, 1, 1, 0x3, 0x2, 0, 4, 0, 1, 0, cur_off, len(ps_spv) // 4
+                )
+            )
+            blobs.append(ps_spv)
+            cur_off += len(ps_spv)
+        hdr = pb.M22_HDR_STRUCT.pack(pb.M22_SPV_MAGIC, version, pb.M22_DRIVER_VERSION, total)
+        return b"".join([hdr, *entries, *blobs])
+
+    def test_m3_sh_mtime_and_apk_step5_double_blind(self) -> None:
+        # Positive control on real repo
+        real_res = pb.check_m22_m3_sh_mtime_and_apk_step5_guard(REPO_ROOT)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            m3_dst = root / "host_pc" / "modules.d" / "m3.sh"
+            apk_dst = root / "tools" / "android" / "build_apk.sh"
+            _copy_if_exists(REPO_ROOT / "host_pc" / "modules.d" / "m3.sh", m3_dst)
+            _copy_if_exists(REPO_ROOT / "tools" / "android" / "build_apk.sh", apk_dst)
+            self.assertEqual(pb.check_m22_m3_sh_mtime_and_apk_step5_guard(root)["status"], "PASS")
+
+            # Fault 1: remove sm3_ir.cpp from m3.sh -nt check -> MUST FAIL
+            orig_m3 = m3_dst.read_text(encoding="utf-8")
+            m3_dst.write_text(
+                "\n".join(ln for ln in orig_m3.splitlines() if "sm3_ir.cpp\" -nt" not in ln) + "\n",
+                encoding="utf-8",
+            )
+            r1 = pb.check_m22_m3_sh_mtime_and_apk_step5_guard(root)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("sm3_ir.cpp", r1["detail"])
+
+            # Fault 2: remove sm3_spv_emit.h from m3.sh -nt check -> MUST FAIL
+            m3_dst.write_text(
+                "\n".join(ln for ln in orig_m3.splitlines() if "sm3_spv_emit.h\" -nt" not in ln) + "\n",
+                encoding="utf-8",
+            )
+            r2 = pb.check_m22_m3_sh_mtime_and_apk_step5_guard(root)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("sm3_spv_emit.h", r2["detail"])
+
+            # Fault 3: revert build_apk.sh Step [5/8] to skip --check-cache -> MUST FAIL
+            m3_dst.write_text(orig_m3, encoding="utf-8")
+            apk_dst.write_text(
+                apk_dst.read_text(encoding="utf-8").replace("--check-cache", "--legacy-noop"),
+                encoding="utf-8",
+            )
+            r3 = pb.check_m22_m3_sh_mtime_and_apk_step5_guard(root)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("--check-cache", r3["detail"])
+
+    def test_frozen_dw8spv_v2_dual_key_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(REPO_ROOT / "tools" / "shader_lift" / "sm3_spv_emit.h", root / "tools" / "shader_lift" / "sm3_spv_emit.h")
+            _copy_if_exists(REPO_ROOT / "tools" / "sim" / "merge_prewarm_caches.py", root / "tools" / "sim" / "merge_prewarm_caches.py")
+            spv_p = root / "build" / "android_arm64" / "prewarm" / "shaders_v1.dw8spv"
+            spv_p.parent.mkdir(parents=True, exist_ok=True)
+
+            # Positive control: frozen v2, non-zero opt_hash, 0 OpTypeFloat 16, 0 RelaxedPrecision on cube PS
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=2, cube_ps_count=2))
+            ok_res = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: tampered options_hash32 == 0 -> MUST FAIL
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0, version=2, cube_ps_count=2))
+            r_zero = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(r_zero["status"], "FAIL")
+            self.assertIn("options_hash32 == 0", r_zero["detail"])
+
+            # Fault 2: bumped binary cache version to 3 -> MUST FAIL (RT-02 frozen v2!)
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=3, cube_ps_count=2))
+            r_v3 = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(r_v3["status"], "FAIL")
+            self.assertIn("version=3", r_v3["detail"])
+
+            # Fault 3: OpTypeFloat 16 emitted -> MUST FAIL
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=2, cube_ps_count=2, f16_type=True))
+            r_f16 = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(r_f16["status"], "FAIL")
+            self.assertIn("OpTypeFloat 16", r_f16["detail"])
+
+            # Fault 4: Cube PS has RelaxedPrecision decoration -> MUST FAIL
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=2, cube_ps_count=2, cube_relaxed=True))
+            r_cube = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(r_cube["status"], "FAIL")
+            self.assertIn("RelaxedPrecision", r_cube["detail"])
+
+            # Fault 5: header struct adds forbidden uuid[16] field -> MUST FAIL
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=2, cube_ps_count=2))
+            hdr_p = root / "tools" / "shader_lift" / "sm3_spv_emit.h"
+            hdr_p.write_text(
+                hdr_p.read_text(encoding="utf-8").replace(
+                    "uint32_t entry_count;",
+                    "uint32_t entry_count;\n    uint8_t uuid[16];",
+                ),
+                encoding="utf-8",
+            )
+            r_uuid = pb.check_m22_frozen_dw8spv_v2_dual_key(root, spv_cache_path=spv_p, expected_min_cube_ps=2)
+            self.assertEqual(r_uuid["status"], "FAIL")
+            self.assertIn("uuid", r_uuid["detail"])
+
+    def test_taint_5cat_selftest_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in (
+                "tools/shader_lift/sm3_ir.h",
+                "tools/shader_lift/sm3_ir.cpp",
+                "tools/shader_lift/sm3_spv_emit.cpp",
+            ):
+                _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+            # Create cross-platform mock CLI script to test 5-category output & --check-cache double-blind
+            mock_cli_py = root / "mock_cli.py"
+            mock_cli_py.write_text(
+                "import struct, sys\n"
+                "args = sys.argv[1:]\n"
+                "if '--print-default-options-hash' in args:\n"
+                "    print('0x12345678')\n"
+                "    sys.exit(0)\n"
+                "if '--check-cache' in args:\n"
+                "    p = args[args.index('--check-cache') + 1]\n"
+                "    raw = open(p, 'rb').read()\n"
+                "    opt_h = struct.unpack_from('<I', raw, 24)[0]\n"
+                "    sys.exit(0 if opt_h == 0x12345678 else 6)\n"
+                "if '--self-test' in args:\n"
+                "    for m in (\n"
+                "        'cat1_reverse_taint_precise: PASS',\n"
+                "        'cat2_loop_rep_fixed_point: PASS',\n"
+                "        'cat3_call_rel_addr_conservative_fp32: PASS',\n"
+                "        'cat4_water_2d_samp_mask: PASS',\n"
+                "        'cat5_tampered_options_hash32_jit_fallback: PASS',\n"
+                "    ):\n"
+                "        print('[self-test] ' + m)\n"
+                "    sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            if sys.platform == "win32":
+                cli_wrap = root / "mock_cli.cmd"
+                cli_wrap.write_text(f'@"{sys.executable}" "{mock_cli_py}" %*\r\n', encoding="utf-8")
+            else:
+                cli_wrap = root / "mock_cli.sh"
+                cli_wrap.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_cli_py}" "$@"\n', encoding="utf-8")
+                cli_wrap.chmod(0o755)
+
+            spv_p = root / "build" / "android_arm64" / "prewarm" / "shaders_v1.dw8spv"
+            spv_p.parent.mkdir(parents=True, exist_ok=True)
+            spv_p.write_bytes(self._build_mock_dw8spv(opt_hash=0x12345678, version=2, cube_ps_count=1))
+
+            # Positive control
+            ok_res = pb.check_m22_taint_5cat_selftest(root, cli_bin=cli_wrap, run_cli=True)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: CLI self-test omits cat4_water_2d_samp_mask -> MUST FAIL
+            mock_cli_py.write_text(
+                mock_cli_py.read_text(encoding="utf-8").replace("cat4_water_2d_samp_mask: PASS", "cat4_skipped"),
+                encoding="utf-8",
+            )
+            bad_cat = pb.check_m22_taint_5cat_selftest(root, cli_bin=cli_wrap, run_cli=True)
+            self.assertEqual(bad_cat["status"], "FAIL")
+            self.assertIn("cat4_water_2d_samp_mask", bad_cat["detail"])
+
+            # Fault 2: CLI --check-cache silently accepts tampered options_hash32 == 0 -> MUST FAIL
+            mock_cli_py.write_text(
+                mock_cli_py.read_text(encoding="utf-8")
+                .replace("cat4_skipped", "cat4_water_2d_samp_mask: PASS")
+                .replace("sys.exit(0 if opt_h == 0x12345678 else 6)", "sys.exit(0)"),
+                encoding="utf-8",
+            )
+            bad_tamper = pb.check_m22_taint_5cat_selftest(root, cli_bin=cli_wrap, run_cli=True)
+            self.assertEqual(bad_tamper["status"], "FAIL")
+            self.assertIn("tampered options_hash32 == 0", bad_tamper["detail"])
+
+    def test_vk_strict_options_and_vvl_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in (
+                "runtime/vk_adreno/vk_adreno_internal.h",
+                "runtime/vk_adreno/vk_adreno_core.cpp",
+                "runtime/vk_adreno/vk_adreno_ops.cpp",
+            ):
+                _copy_if_exists(REPO_ROOT / rel, root / rel)
+            vvl_sum = root / "vvl_summary.json"
+            vvl_sum.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "pass": True, "vuid_errors": 0, "sim_violations": 0}]}),
+                encoding="utf-8",
+            )
+            # Positive control
+            ok_res = pb.check_m22_vk_strict_options_and_vvl(root, vvl_summary_path=vvl_sum, run_live_vk_probe=False)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: VVL reports vuid_errors > 0 -> MUST FAIL
+            vvl_sum.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "pass": True, "vuid_errors": 1, "sim_violations": 0}]}),
+                encoding="utf-8",
+            )
+            r_vuid = pb.check_m22_vk_strict_options_and_vvl(root, vvl_summary_path=vvl_sum, run_live_vk_probe=False)
+            self.assertEqual(r_vuid["status"], "FAIL")
+            self.assertIn("vuids=1", r_vuid["detail"])
+
+            # Fault 2: revert SpvCacheKey back to single-key uint64_t -> MUST FAIL
+            vvl_sum.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "pass": True, "vuid_errors": 0, "sim_violations": 0}]}),
+                encoding="utf-8",
+            )
+            vk_h = root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+            vk_h.write_text(
+                vk_h.read_text(encoding="utf-8").replace(
+                    "std::unordered_map<SpvCacheKey, CachedSpvEntry, SpvCacheKeyHash> prewarm_spv;",
+                    "std::unordered_map<uint64_t, CachedSpvEntry> prewarm_spv;",
+                ),
+                encoding="utf-8",
+            )
+            r_single = pb.check_m22_vk_strict_options_and_vvl(root, vvl_summary_path=vvl_sum, run_live_vk_probe=False)
+            self.assertEqual(r_single["status"], "FAIL")
+            self.assertIn("SpvCacheKey", r_single["detail"])
 
 
 class TestVerdictSchemaAndHooks(unittest.TestCase):

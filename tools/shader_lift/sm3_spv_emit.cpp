@@ -908,10 +908,18 @@ public:
             }
         }
 
+        bool has_subroutine_cf = false;
+        for (const auto &insn : ps_.insns) {
+            if (insn.op == OP_CALL || insn.op == OP_CALLNZ || insn.op == OP_LABEL) {
+                has_subroutine_cf = true;
+                break;
+            }
+        }
+
         /* Backward oDepth-only DCE when oDepth is stripped */
         const size_t n_insns = ps_.insns.size();
         insn_live_.assign(n_insns, 1u);
-        if (ps_.is_ps && disable_depth && ps_.writes_depth) {
+        if (ps_.is_ps && disable_depth && ps_.writes_depth && !has_subroutine_cf) {
             insn_live_.assign(n_insns, 0u);
             std::vector<uint8_t> temp_live(static_cast<size_t>(ps_.max_temp) + 1u, 0u);
             for (size_t idx = n_insns; idx-- > 0;) {
@@ -1070,17 +1078,36 @@ private:
     }
 
     bool is_ps_input_fp16(uint32_t rnum) const {
-        if (opts_.disable_fp16) return false;
+        if (opts_.disable_fp16 || fp16_.is_water_cube_ps || fp16_.has_conservative_cf_rel) return false;
+        bool is_color_loc = false;
         if (ps_.major >= 3u) {
             if (rnum < 16u && ps_.in_decls[rnum].declared) {
                 uint32_t loc = 0u;
                 if (semantic_to_user_loc(ps_.in_decls[rnum].usage, ps_.in_decls[rnum].uindex, &loc)) {
-                    return loc <= 1u;
+                    is_color_loc = (loc <= 1u);
                 }
             }
-            return false;
+        } else {
+            is_color_loc = (rnum < 2u);
         }
-        return rnum < 2u;
+        if (!is_color_loc) return false;
+        /* Keep COLOR0/1 input strictly FP32 if directly read by any FP32-tainted/high-prec instruction */
+        if (fp16_.enabled) {
+            for (size_t idx = 0; idx < ps_.insns.size(); ++idx) {
+                const auto &in = ps_.insns[idx];
+                const bool insn_fp32 = (idx < fp16_.insn_taint_flags.size() && fp16_.insn_taint_flags[idx] != 0u) ||
+                                       (idx < fp16_.is_fp32_out.size() && fp16_.is_fp32_out[idx] != 0u &&
+                                        !(insn_has_dst(in.op) && !in.ops.empty() && in.ops[0].rtype == REG_COLOROUT));
+                if (!insn_fp32) continue;
+                const size_t sk = insn_has_dst(in.op) ? 1u : 0u;
+                for (size_t k = sk; k < in.ops.size(); ++k) {
+                    if (in.ops[k].rtype == REG_INPUT && (in.ops[k].has_rel || in.ops[k].rnum == rnum)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     bool setup_vs_io(uint32_t &out_loc_mask) {
@@ -1216,7 +1243,7 @@ private:
                     if (((opts_.ps_allowed_loc_mask >> loc) & 1u) == 0u) continue;
                     uint32_t iv = mod_.add_global_var(SC_Input, mod_.t_v4f32_);
                     mod_.decorate(iv, DecLocation, loc);
-                    if (loc <= 1u) mod_.relaxed(iv, true);
+                    if (is_ps_input_fp16(i)) mod_.relaxed(iv, true);
                     if (ps_.in_decls[i].centroid) mod_.decorate(iv, DecCentroid);
                     ps_in_vars_[i] = iv;
                     if (loc < 32u) out_loc_mask |= (1u << loc);
@@ -1227,7 +1254,7 @@ private:
                 if ((ps_.input_mask & (1u << i)) && ((opts_.ps_allowed_loc_mask >> i) & 1u) != 0u) {
                     uint32_t iv = mod_.add_global_var(SC_Input, mod_.t_v4f32_);
                     mod_.decorate(iv, DecLocation, i);
-                    mod_.relaxed(iv, true);
+                    if (is_ps_input_fp16(i)) mod_.relaxed(iv, true);
                     ps_in_vars_[i] = iv;
                     out_loc_mask |= (1u << i);
                 }
@@ -1247,7 +1274,8 @@ private:
 
         for (uint32_t i = 0; i < 4u; ++i) {
             if (!(ps_.output_mask & (1u << i))) continue;
-            bool rt_fp32 = ((opts_.ps_fp32_rt_mask >> i) & 1u) != 0u;
+            bool rt_fp32 = (((opts_.ps_fp32_rt_mask >> i) & 1u) != 0u) ||
+                           fp16_.is_water_cube_ps || fp16_.has_conservative_cf_rel;
             uint32_t ov = mod_.add_global_var(SC_Output, mod_.t_v4f32_);
             mod_.decorate(ov, DecLocation, i);
             mod_.relaxed(ov, !rt_fp32);
@@ -1273,8 +1301,24 @@ private:
                 if (fp16_.enabled && fp16_.any_hr_temp) hr_vars_[r] = mod_.add_func_var(mod_.t_v4f32_, z4, true);
             }
         }
+        if (ps_.uses_a0) a0_var_ = mod_.add_func_var(mod_.t_v4i32_, mod_.const_v4i32(0, 0, 0, 0));
         if (ps_.uses_aL) aL_var_ = mod_.add_func_var(mod_.t_i32_, mod_.const_i32(0));
         return true;
+    }
+
+    uint32_t eval_rel_index(uint32_t base, const Operand &opr) {
+        const uint32_t rel_rt = decode_reg_type(opr.rel_token);
+        const uint32_t rel_sw = decode_swizzle(opr.rel_token);
+        uint32_t idx = 0u;
+        if (rel_rt == REG_LOOP && aL_var_) {
+            idx = mod_.load_var(mod_.t_i32_, aL_var_);
+        } else if (a0_var_) {
+            uint32_t a0v = mod_.load_var(mod_.t_v4i32_, a0_var_);
+            idx = mod_.extract(mod_.t_i32_, a0v, rel_sw & 0x3u);
+        } else {
+            idx = mod_.const_i32(0);
+        }
+        return mod_.binop(SpvOpIAdd, mod_.t_i32_, mod_.const_i32(static_cast<int32_t>(base)), idx);
     }
 
     uint32_t emit_const_read(uint32_t base, const Operand *rel_from) {
@@ -1333,9 +1377,20 @@ private:
             if (!((needed_lanes >> l) & 1u)) continue;
             uint32_t sc = (swiz >> (l * 2u)) & 3u;
             const RegDefSet *rds = fp16_.find_rdef(insn_idx, rnum, sc);
-            if (!rds || rds->defs.empty()) { lstate[l] = 0; anyz = true; }
-            else if (fp16_.def_bank[rds->defs[0]][sc] == BANK_FP16) { lstate[l] = 2; any16 = true; }
-            else { lstate[l] = 1; any32 = true; }
+            if (!rds || rds->defs.empty()) {
+                lstate[l] = 0;
+                anyz = true;
+            } else {
+                bool all_defs_16 = true;
+                for (uint32_t d : rds->defs) {
+                    if (d >= fp16_.def_bank.size() || fp16_.def_bank[d][sc] != BANK_FP16) {
+                        all_defs_16 = false;
+                        break;
+                    }
+                }
+                if (all_defs_16) { lstate[l] = 2; any16 = true; }
+                else { lstate[l] = 1; any32 = true; }
+            }
         }
         if (!any32 && !any16) return mod_.const_v4f32_splat(0.0f);
         if (any16 && !any32 && !anyz) {
@@ -1391,6 +1446,19 @@ private:
         bool val_fp16 = false;
 
         if (opr.rtype == REG_TEMP) {
+            if (opr.has_rel && !r_vars_.empty()) {
+                uint32_t full = eval_rel_index(opr.rnum, opr);
+                uint32_t acc = mod_.const_v4f32_splat(0.0f);
+                for (uint32_t r = 0; r < r_vars_.size(); ++r) {
+                    if (!r_vars_[r]) continue;
+                    uint32_t eq = mod_.binop(SpvOpIEqual, mod_.t_bool_, full, mod_.const_i32(static_cast<int32_t>(r)));
+                    uint32_t eq4 = mod_.make_v4_bool(eq, eq, eq, eq);
+                    uint32_t rv = mod_.load_var(mod_.t_v4f32_, r_vars_[r], false);
+                    acc = mod_.select_val(mod_.t_v4f32_, eq4, rv, acc, false);
+                }
+                if (swiz != 0xE4u) acc = mod_.shuffle(mod_.t_v4f32_, acc, acc, {swiz & 3u, (swiz >> 2) & 3u, (swiz >> 4) & 3u, (swiz >> 6) & 3u}, false);
+                return apply_smod(acc, smod, false);
+            }
             v = read_temp_vec4(insn_idx, opr.rnum, swiz, needed_lanes, want_fp16);
             return apply_smod(v, smod, want_fp16);
         }
@@ -1409,7 +1477,7 @@ private:
                 } else if (!is_ps_reg_allowed(REG_INPUT, opr.rnum) || opr.rnum >= 16u || !ps_in_vars_[opr.rnum]) {
                     v = mod_.const_v4f32(0, 0, 0, 1);
                 } else {
-                    val_fp16 = is_ps_input_fp16(opr.rnum);
+                    val_fp16 = is_ps_input_fp16(opr.rnum) && want_fp16;
                     v = mod_.load_var(mod_.t_v4f32_, ps_in_vars_[opr.rnum], val_fp16);
                 }
                 break;
@@ -1445,7 +1513,8 @@ private:
                 break;
             case REG_COLOROUT:
                 if (opr.rnum < 4u && ps_l_c_[opr.rnum]) {
-                    val_fp16 = !opts_.disable_fp16 && (((opts_.ps_fp32_rt_mask >> opr.rnum) & 1u) == 0u);
+                    val_fp16 = !opts_.disable_fp16 && !fp16_.is_water_cube_ps && !fp16_.has_conservative_cf_rel &&
+                               (((opts_.ps_fp32_rt_mask >> opr.rnum) & 1u) == 0u) && want_fp16;
                     v = mod_.load_var(mod_.t_v4f32_, ps_l_c_[opr.rnum], val_fp16);
                 } else {
                     v = mod_.const_v4f32_splat(0.0f);
@@ -1491,7 +1560,11 @@ private:
             case REG_OUTPUT:   return (dst.rnum < 16u) ? vs_out_local_[dst.rnum] : 0u;
             case REG_COLOROUT:
                 if (dst.rnum < 4u && ps_l_c_[dst.rnum]) {
-                    if (out_fp16) *out_fp16 = !opts_.disable_fp16 && (((opts_.ps_fp32_rt_mask >> dst.rnum) & 1u) == 0u);
+                    if (out_fp16) {
+                        *out_fp16 = !opts_.disable_fp16 && !fp16_.is_water_cube_ps &&
+                                    !fp16_.has_conservative_cf_rel &&
+                                    (((opts_.ps_fp32_rt_mask >> dst.rnum) & 1u) == 0u);
+                    }
                     return ps_l_c_[dst.rnum];
                 }
                 return 0u;
@@ -1531,6 +1604,23 @@ private:
             rhs = mod_.ext(GLSL_NClamp, mod_.t_v4f32_, {rhs, mod_.const_v4f32_splat(0.0f), mod_.const_v4f32_splat(1.0f)}, rhs_fp16);
         }
 
+        if (dst.rtype == REG_TEMP && dst.has_rel && !r_vars_.empty()) {
+            uint32_t full = eval_rel_index(dst.rnum, dst);
+            for (uint32_t r = 0; r < r_vars_.size(); ++r) {
+                if (!r_vars_[r]) continue;
+                uint32_t eq = mod_.binop(SpvOpIEqual, mod_.t_bool_, full, mod_.const_i32(static_cast<int32_t>(r)));
+                uint32_t eq4 = mod_.make_v4_bool(eq, eq, eq, eq);
+                uint32_t old_v = mod_.load_var(mod_.t_v4f32_, r_vars_[r], false);
+                uint32_t cand_v = rhs;
+                if (wmask != 0xFu) {
+                    cand_v = mod_.shuffle(mod_.t_v4f32_, old_v, rhs, {
+                        (wmask & 1u) ? 4u : 0u, (wmask & 2u) ? 5u : 1u,
+                        (wmask & 4u) ? 6u : 2u, (wmask & 8u) ? 7u : 3u}, false);
+                }
+                mod_.store_var(r_vars_[r], mod_.select_val(mod_.t_v4f32_, eq4, cand_v, old_v, false));
+            }
+            return;
+        }
         if (ps_.is_ps && fp16_.enabled && dst.rtype == REG_TEMP && !dst.has_rel && dst.rnum < r_vars_.size()) {
             uint32_t rm = 0u, hrm = 0u;
             for (uint32_t c = 0; c < 4u; ++c) {
@@ -1758,7 +1848,8 @@ private:
                                      opts_.hw_pcf_mask | opts_.local_read_depth_mask;
         const bool is_shadow_samp = ps_.is_ps && (((shadow_mask >> s_idx) & 1u) != 0u);
         const bool is_proj_tex    = (insn.op == OP_TEXLD && (insn.spec & 3u) == 1u);
-        const bool is_cube_samp   = (stype == SAMP_CUBE) && (opts_.water_refl_fp32 != 0);
+        const bool is_cube_samp   = ((stype == SAMP_CUBE) || (((fp16_.water_2d_samp_mask >> s_idx) & 1u) != 0u)) &&
+                                    (opts_.water_refl_fp32 != 0);
         const bool is_tainted     = (i < fp16_.insn_taint_flags.size() && fp16_.insn_taint_flags[i] != 0u);
         const bool tex_res_fp16   = ps_.is_ps && !is_shadow_samp && !is_proj_tex && !is_cube_samp &&
                                     !is_tainted && fp16_.enabled && !opts_.disable_fp16 && !fp16_.is_fp32_out[i];
@@ -1828,7 +1919,10 @@ private:
                 const uint32_t shadow_mask = opts_.depth_sampler_mask | opts_.r32f_shadow_samp_mask |
                                              opts_.hw_pcf_mask | opts_.local_read_depth_mask;
                 if ((shadow_mask >> s_idx) & 1u) return true;
-                if (opts_.water_refl_fp32 && ps_.samplers[s_idx].stype == SAMP_CUBE) return true;
+                if (opts_.water_refl_fp32 &&
+                    (ps_.samplers[s_idx].stype == SAMP_CUBE || ((fp16_.water_2d_samp_mask >> s_idx) & 1u) != 0u)) {
+                    return true;
+                }
             }
         }
         const size_t sk = insn_has_dst(insn.op) ? 1u : 0u;
@@ -1839,12 +1933,49 @@ private:
     }
 
     bool emit_body(std::string &err) {
+        std::unordered_map<uint32_t, std::pair<size_t, size_t>> label_ranges;
+        size_t first_label_idx = ps_.insns.size();
+        for (size_t idx = 0; idx < ps_.insns.size(); ++idx) {
+            if (ps_.insns[idx].op == OP_LABEL) {
+                if (first_label_idx == ps_.insns.size()) first_label_idx = idx;
+                uint32_t lnum = ps_.insns[idx].ops.empty() ? 0u : ps_.insns[idx].ops[0].rnum;
+                size_t lend = idx + 1u;
+                while (lend < ps_.insns.size() && ps_.insns[lend].op != OP_LABEL) {
+                    ++lend;
+                }
+                label_ranges[lnum] = {idx + 1u, lend};
+            }
+        }
+        return emit_insn_range(0u, first_label_idx, label_ranges, 0u, err);
+    }
+
+    bool emit_insn_range(size_t begin_idx,
+                         size_t end_idx,
+                         const std::unordered_map<uint32_t, std::pair<size_t, size_t>> &label_ranges,
+                         uint32_t call_depth,
+                         std::string &err) {
+        if (call_depth > 16u) {
+            err = "SM3 CALL nesting depth exceeded (recursive CALL forbidden)";
+            return false;
+        }
         const uint32_t z4 = mod_.const_v4f32_splat(0.0f);
         const uint32_t o4 = mod_.const_v4f32_splat(1.0f);
+        (void)z4;
+        (void)o4;
+        const size_t base_cf_depth = cf_stack_.size();
 
-        for (size_t i = 0; i < ps_.insns.size(); ++i) {
+        for (size_t i = begin_idx; i < end_idx; ++i) {
             if (i < insn_live_.size() && !insn_live_[i]) continue;
             const auto &insn = ps_.insns[i];
+            if (insn.op == OP_LABEL) {
+                break;
+            }
+            if (insn.op == OP_RET) {
+                if (cf_stack_.size() == base_cf_depth) {
+                    break;
+                }
+                continue;
+            }
             if (insn.op != OP_ELSE && insn.op != OP_ENDIF && insn.op != OP_ENDREP && insn.op != OP_ENDLOOP) {
                 stat_total_++;
             }
@@ -1863,6 +1994,46 @@ private:
                 case OP_RET:
                 case OP_LABEL:
                     break;
+
+                case OP_CALL: {
+                    if (insn.ops.empty()) { err = "CALL missing label operand"; return false; }
+                    auto lit = label_ranges.find(insn.ops[0].rnum);
+                    if (lit == label_ranges.end()) { err = "CALL to undefined LABEL"; return false; }
+                    if (!emit_insn_range(lit->second.first, lit->second.second, label_ranges, call_depth + 1u, err)) {
+                        return false;
+                    }
+                    break;
+                }
+
+                case OP_CALLNZ: {
+                    if (insn.ops.size() < 2u) { err = "CALLNZ missing operands"; return false; }
+                    auto lit = label_ranges.find(insn.ops[0].rnum);
+                    if (lit == label_ranges.end()) { err = "CALLNZ to undefined LABEL"; return false; }
+                    uint32_t cond = 0u;
+                    if (insn.ops[1].rtype == REG_CONSTBOOL) {
+                        cond = read_bool_const(insn.ops[1].rnum);
+                        if (decode_src_mod(insn.ops[1].token) == SMOD_NOT) {
+                            cond = mod_.unop(SpvOpLogicalNot, mod_.t_bool_, cond);
+                        }
+                    } else {
+                        uint32_t sv = mod_.extract(mod_.t_f32_, read_src(i, insn.ops[1], 0x1u, false), 0u);
+                        cond = mod_.binop(SpvOpFOrdNotEqual, mod_.t_bool_, sv, mod_.const_f32(0.0f));
+                    }
+                    uint32_t call_lbl  = mod_.alloc_id();
+                    uint32_t skip_lbl  = mod_.alloc_id();
+                    uint32_t merge_lbl = mod_.alloc_id();
+                    emit_inst(mod_.sec_body_, SpvOpSelectionMerge, {merge_lbl, 0u});
+                    mod_.emit_cond_branch(cond, call_lbl, skip_lbl);
+                    mod_.emit_label(call_lbl);
+                    if (!emit_insn_range(lit->second.first, lit->second.second, label_ranges, call_depth + 1u, err)) {
+                        return false;
+                    }
+                    mod_.emit_branch(merge_lbl);
+                    mod_.emit_label(skip_lbl);
+                    mod_.emit_branch(merge_lbl);
+                    mod_.emit_label(merge_lbl);
+                    break;
+                }
 
                 case OP_MOV:
                     if (insn.ops.size() < 2) { err = "MOV operands"; return false; }
@@ -2349,7 +2520,9 @@ private:
 
         for (uint32_t i = 0; i < 4u; ++i) {
             if (ps_out_vars_[i] && ps_l_c_[i]) {
-                bool fp16 = !opts_.disable_fp16 && (((opts_.ps_fp32_rt_mask >> i) & 1u) == 0u);
+                bool fp16 = !opts_.disable_fp16 && !fp16_.is_water_cube_ps &&
+                            !fp16_.has_conservative_cf_rel &&
+                            (((opts_.ps_fp32_rt_mask >> i) & 1u) == 0u);
                 uint32_t val = mod_.load_var(mod_.t_v4f32_, ps_l_c_[i], fp16);
                 if ((opts_.ps_fp16_rt_clamp_mask >> i) & 1u) {
                     val = mod_.ext(GLSL_NClamp, mod_.t_v4f32_,
@@ -3186,6 +3359,93 @@ extern "C" uint32_t dw8_vk_spv_count_quantize_f16(const uint32_t *words, uint32_
     return count;
 }
 
+extern "C" uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word_count) {
+    if (!words || word_count < 5u || words[0] != SPV_MAGIC) return 0u;
+    uint32_t count = 0u;
+    uint32_t p = 5u;
+    while (p < word_count) {
+        const uint32_t hdr = words[p];
+        const uint32_t wc  = hdr >> 16;
+        const uint32_t op  = hdr & 0xFFFFu;
+        if (wc == 0u || p + wc > word_count) break;
+        if (op == SpvOpDecorate && wc >= 3u && words[p + 2u] == DecRelaxedPrecision) {
+            ++count;
+        } else if (op == SpvOpMemberDecorate && wc >= 4u && words[p + 3u] == DecRelaxedPrecision) {
+            ++count;
+        }
+        p += wc;
+    }
+    return count;
+}
+
+extern "C" dw8_vk_spv_options_t dw8_vk_default_prewarm_opts(void) {
+    dw8_vk_spv_options_t opts;
+    std::memset(&opts, 0, sizeof(opts));
+    opts.ps_allowed_loc_mask = 0xFFFFFFFFu;
+    opts.ps_fp32_rt_mask     = 0xFu;
+    opts.strict_fp16_taint   = 1;
+    opts.water_refl_fp32     = 1;
+    return opts;
+}
+
+extern "C" uint32_t dw8_vk_compute_spv_options_hash32(const dw8_vk_spv_options_t *opts) {
+    const dw8_vk_spv_options_t eff = opts ? *opts : dw8_vk_default_prewarm_opts();
+    uint32_t h = 0x811C9DC5u; /* FNV-1a 32-bit offset basis */
+    auto mix_u8 = [&](uint8_t b) {
+        h ^= static_cast<uint32_t>(b);
+        h *= 0x01000193u;
+    };
+    auto mix_u32 = [&](uint32_t v) {
+        mix_u8(static_cast<uint8_t>(v & 0xFFu));
+        mix_u8(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        mix_u8(static_cast<uint8_t>((v >> 16) & 0xFFu));
+        mix_u8(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    };
+    auto mix_f32 = [&](float f) {
+        float nf = (f == 0.0f) ? 0.0f : f;
+        uint32_t bits = 0u;
+        std::memcpy(&bits, &nf, sizeof(bits));
+        mix_u32(bits);
+    };
+
+    const uint32_t bool_flags =
+        ((eff.disable_depth_out != 0)      ? (1u << 0) : 0u) |
+        ((eff.disable_fp16 != 0)           ? (1u << 1) : 0u) |
+        ((eff.strict_fp16_taint != 0)      ? (1u << 2) : 0u) |
+        ((eff.water_refl_fp32 != 0)        ? (1u << 3) : 0u) |
+        ((eff.enable_clip_distance != 0)   ? (1u << 4) : 0u) |
+        ((eff.emit_point_size != 0)        ? (1u << 5) : 0u) |
+        ((eff.point_sprite_enable != 0)    ? (1u << 6) : 0u) |
+        ((eff.override_depth_out != 0)     ? (1u << 7) : 0u) |
+        ((eff.enable_schlick_fresnel != 0) ? (1u << 8) : 0u) |
+        ((eff.sim_quantize_fp16 != 0)      ? (1u << 9) : 0u);
+
+    mix_u32(eff.vs_decl_dec3n_mask);
+    mix_u32(eff.ps_allowed_loc_mask);
+    mix_u32(eff.ps_fp32_rt_mask);
+    mix_u32(bool_flags);
+    mix_u32(eff.local_read_mask);
+    mix_u32(eff.local_read_depth_mask);
+    mix_u32(eff.local_read_r16f_mask);
+    for (uint32_t i = 0; i < 16u; ++i) {
+        const bool active = ((eff.local_read_mask >> i) & 1u) != 0u;
+        mix_u8(active ? eff.local_read_binding[i] : 0u);
+        mix_u8(active ? eff.local_read_ia_idx[i] : 0u);
+    }
+    mix_u8(eff.ps_fp16_rt_clamp_mask);
+    mix_u8(eff.r32f_vogel_taps);
+    mix_u32(eff.hw_pcf_mask);
+    mix_u32(eff.depth_sampler_mask);
+    mix_u32(eff.r32f_shadow_samp_mask);
+    mix_u32(eff.schlick_refl_samp_mask);
+    mix_u32(eff.rt_uv_scale_samp_mask);
+    mix_f32(eff.r32f_vogel_radius);
+    mix_f32(eff.r32f_shadow_bias);
+    mix_u32(DW8_SM3_EMITTER_SCHEMA_VER);
+
+    return (h == 0u) ? 0x80000001u : h;
+}
+
 extern "C" int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
                                            uint32_t max_dwords,
                                            int is_ps,
@@ -3196,11 +3456,7 @@ extern "C" int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
     if (!out_info) return -1;
     std::memset(out_info, 0, sizeof(*out_info));
 
-    dw8_vk_spv_options_t eff{};
-    eff.ps_allowed_loc_mask = 0xFFFFFFFFu;
-    eff.strict_fp16_taint   = 1;
-    eff.water_refl_fp32     = 1;
-    if (opts) eff = *opts;
+    const dw8_vk_spv_options_t eff = opts ? *opts : dw8_vk_default_prewarm_opts();
 
     ParsedShader ps;
     std::string err;

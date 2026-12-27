@@ -2132,6 +2132,11 @@ void prewarm_builtin_psos(AdrenoBackend &b) {
     get_or_build_cas_pso(b);
     get_or_build_spatial_cr_cas_pso(b);
 
+    const bool strict_spv_opts = spv_strict_options_enabled();
+    const bool sim_q16_prewarm = (ops_env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
+    uint32_t prewarm_opt_hash32 = 0u;
+    (void)make_runtime_spv_options(sim_q16_prewarm, &prewarm_opt_hash32);
+
     auto resolve_mod = [&](uint64_t h, bool is_ps) -> VkShaderModule {
         if (!is_ps) {
             if (h == 1ULL) return b.builtin_vs_quad;
@@ -2145,9 +2150,8 @@ void prewarm_builtin_psos(AdrenoBackend &b) {
             if (h == 0xBEEF0003ULL) return b.builtin_ps_cas;
             if (h == 0xBEEF0004ULL) return b.builtin_ps_spatial_cr_cas;
         }
-        auto it = b.prewarm_spv.find(h);
-        if (it != b.prewarm_spv.end()) return it->second.module;
-        return VK_NULL_HANDLE;
+        CachedSpvEntry *ce = find_prewarm_spv_entry(b, h, prewarm_opt_hash32, strict_spv_opts);
+        return ce ? ce->module : VK_NULL_HANDLE;
     };
     for (const PsoKey &k : b.prewarm_pso_keys) {
         if (b.pso_cache.find(k) != b.pso_cache.end()) continue;
@@ -3852,21 +3856,22 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
     so.bytecode.assign(bytecode, bytecode + max_dwords);
 
     const bool sim_q16 = (ops_env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
-    auto pw = b.prewarm_spv.find(h);
-    if (!sim_q16 && pw != b.prewarm_spv.end() && !pw->second.spv.empty()) {
-        so.spv_words = pw->second.spv;
-        so.ubo_vec4_count = pw->second.ubo_vec4_count;
-        so.sampler_mask = pw->second.sampler_mask;
-        so.input_mask = pw->second.input_mask;
-        so.output_mask = pw->second.output_mask;
-        so.vs_out_loc_mask = pw->second.vs_out_loc_mask;
+    const bool strict_spv_opts = spv_strict_options_enabled();
+    uint32_t opt_hash32 = 0u;
+    dw8_vk_spv_options_t opts = make_runtime_spv_options(sim_q16, &opt_hash32);
+
+    CachedSpvEntry *pw = (!sim_q16)
+        ? find_prewarm_spv_entry(b, h, opt_hash32, strict_spv_opts)
+        : nullptr;
+    if (pw != nullptr && !pw->spv.empty()) {
+        so.spv_words = pw->spv;
+        so.ubo_vec4_count = pw->ubo_vec4_count;
+        so.sampler_mask = pw->sampler_mask;
+        so.input_mask = pw->input_mask;
+        so.output_mask = pw->output_mask;
+        so.vs_out_loc_mask = pw->vs_out_loc_mask;
     } else {
-        dw8_vk_spv_options_t opts{};
-        opts.ps_allowed_loc_mask = 0xFFFFFFFFu;
-        opts.ps_fp32_rt_mask = 0xFu; /* Preserve full FP32 precision for R32_SFLOAT shadow map & auto-exposure */
-        opts.strict_fp16_taint = 1;
-        opts.water_refl_fp32 = 1;
-        opts.sim_quantize_fp16 = sim_q16 ? 1u : 0u;
+        b.spv_jit_fallbacks++;
         dw8_vk_shader_info_t info{};
         char err[256] = {};
         if (dw8_vk_translate_sm3_to_spv(bytecode, max_dwords, is_ps, &opts, &info, err, sizeof(err)) == 0) {
@@ -3880,6 +3885,7 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
             if (!sim_q16 || ops_env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV")) {
                 CachedSpvEntry ce;
                 ce.bytecode_hash64 = info.bytecode_hash64;
+                ce.options_hash32 = opt_hash32;
                 ce.is_ps = static_cast<uint32_t>(is_ps ? 1 : 0);
                 ce.input_mask = info.input_mask;
                 ce.output_mask = info.output_mask;
@@ -3894,7 +3900,7 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
                            (info.uses_vpos ? 4u : 0u) |
                            (info.uses_psize ? 8u : 0u);
                 ce.spv = so.spv_words;
-                b.prewarm_spv[ce.bytecode_hash64] = std::move(ce);
+                b.prewarm_spv[SpvCacheKey{ce.bytecode_hash64, ce.options_hash32}] = std::move(ce);
             }
             dw8_vk_free_shader_info(&info);
         }

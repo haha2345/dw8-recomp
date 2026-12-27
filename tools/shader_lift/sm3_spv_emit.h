@@ -171,7 +171,25 @@ uint32_t dw8_vk_spv_count_float16_types(const uint32_t *words, uint32_t word_cou
 /* Returns count of OpQuantizeToF16 instructions emitted (PC FP16 simulation check). */
 uint32_t dw8_vk_spv_count_quantize_f16(const uint32_t *words, uint32_t word_count);
 
-/* Prewarm SPIR-V cache format (.dw8spv), keyed to Adreno 840 driverVersion. */
+/* Returns count of OpDecorate/OpMemberDecorate RelaxedPrecision annotations in a SPIR-V binary. */
+uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word_count);
+
+/* SM3->SPIR-V emitter & FP16 taint-analysis schema version mixed into options_hash32.
+ * Bump whenever SPIR-V emission semantics or taint rules change so stale .dw8spv v2
+ * entries are deterministically rejected under dual-key (bytecode_hash64, options_hash32). */
+#define DW8_SM3_EMITTER_SCHEMA_VER    0x00020201u
+
+/* Canonical default SM3->SPIR-V prewarm/JIT options shared 1:1 by dw8_shader_lift_cli
+ * and runtime/vk_adreno (ps_fp32_rt_mask=0xF, strict_fp16_taint=1, water_refl_fp32=1). */
+dw8_vk_spv_options_t dw8_vk_default_prewarm_opts(void);
+
+/* Compute deterministic non-zero FNV-1a 32-bit hash over canonicalized
+ * dw8_vk_spv_options_t || DW8_SM3_EMITTER_SCHEMA_VER (returns 0x80000001u if raw hash == 0). */
+uint32_t dw8_vk_compute_spv_options_hash32(const dw8_vk_spv_options_t *opts);
+
+/* Frozen v2 prewarm SPIR-V cache format (.dw8spv), keyed to Adreno 840 driverVersion
+ * and dual-keyed per entry by (bytecode_hash64, options_hash32).
+ * STRICTLY FROZEN at 16 B header + 64 B entry (DO NOT bump version or add uuid). */
 #define DW8_SPV_CACHE_MAGIC           0x56505338u /* "8SPV" */
 #define DW8_SPV_CACHE_VERSION         2u
 #define DW8_ADRENO840_DRIVER_VERSION  0x8034A01Fu
@@ -199,6 +217,11 @@ typedef struct {
     uint32_t spv_byte_offset;
     uint32_t spv_word_count;
 } dw8_spv_cache_entry_t;
+
+#ifdef __cplusplus
+static_assert(sizeof(dw8_spv_cache_header_t) == 16, "dw8_spv_cache_header_t frozen at 16 bytes");
+static_assert(sizeof(dw8_spv_cache_entry_t) == 64, "dw8_spv_cache_entry_t frozen at 64 bytes");
+#endif
 
 #ifdef __cplusplus
 }

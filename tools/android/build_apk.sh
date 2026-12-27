@@ -795,34 +795,60 @@ if grep -qE "libdxvk_d3d9\.so|libhook_impl\.so|libadrenotools" <<<"$NEEDED_OUT";
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Ensure prewarm SPIR-V cache (keyed to 0x8034A01F) exists
+# 5. Ensure prewarm SPIR-V cache (frozen v2, 0x8034A01F, unified non-zero options_hash32) exists
 # ---------------------------------------------------------------------------
-echo "[5/8] Verifying prewarm SPIR-V shader cache (0x8034A01F)..."
+echo "[5/8] Verifying prewarm SPIR-V shader cache (v2 dual-key, 0x8034A01F)..."
 mkdir -p "$PREWARM_DIR"
 PREWARM_SPV="$PREWARM_DIR/shaders_v1.dw8spv"
-if [[ ! -s "$PREWARM_SPV" ]]; then
-    if [[ ! -x "$REPO_ROOT/build/host_pc/dw8_shader_lift_cli" ]]; then
-        bash "$REPO_ROOT/host_pc/build_host.sh"
-    fi
+CLI_BIN="$REPO_ROOT/build/host_pc/dw8_shader_lift_cli"
+
+if [[ ! -x "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/tools/shader_lift/sm3_ir.cpp" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/tools/shader_lift/sm3_ir.h" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.cpp" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.h" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/tools/shader_lift/dw8_shader_lift_cli.cpp" -nt "$CLI_BIN" ]]; then
+    mkdir -p "$REPO_ROOT/build/host_pc"
+    /usr/bin/clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
+        -I"$REPO_ROOT/tools/shader_lift" \
+        "$REPO_ROOT/tools/shader_lift/sm3_ir.cpp" \
+        "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.cpp" \
+        "$REPO_ROOT/tools/shader_lift/dw8_shader_lift_cli.cpp" \
+        -lpthread -o "$CLI_BIN"
+fi
+
+if [[ ! -s "$PREWARM_SPV" ]] || ! "$CLI_BIN" --check-cache "$PREWARM_SPV" >/dev/null 2>&1; then
+    echo "    [INFO] Re-emitting $PREWARM_SPV with unified dw8_vk_default_prewarm_opts()..."
     EXTRACTED_SHADERS="$REPO_ROOT/build/extracted_shaders"
     if [[ ! -d "$EXTRACTED_SHADERS" ]] || ! compgen -G "$EXTRACTED_SHADERS/*.vs3" >/dev/null; then
         /opt/dw8-venv/bin/python "$REPO_ROOT/tools/shader_lift/extract_dw8_shaders.py" \
             "$GAME_DIR" "$EXTRACTED_SHADERS"
     fi
-    "$REPO_ROOT/build/host_pc/dw8_shader_lift_cli" \
+    "$CLI_BIN" \
         --verify-dir "$EXTRACTED_SHADERS" \
         --spirv-val \
         --emit-cache "$PREWARM_SPV"
 fi
 
+"$CLI_BIN" --check-cache "$PREWARM_SPV"
+
 python3 - "$PREWARM_SPV" <<'PY'
 import struct, sys
 from pathlib import Path
 p = Path(sys.argv[1])
-hdr = struct.unpack("<4I", p.read_bytes()[:16])
+raw = p.read_bytes()
+hdr = struct.unpack("<4I", raw[:16])
 assert hdr[0] == 0x56505338, f"Bad dw8spv magic: {hex(hdr[0])}"
+assert hdr[1] == 2, f"Frozen dw8spv version must be 2, got {hdr[1]}"
 assert hdr[2] == 0x8034A01F, f"Expected driver 0x8034A01F, got {hex(hdr[2])}"
-print(f"    [OK] {p.name}: magic=8SPV ver={hdr[1]} driver=0x{hdr[2]:08X} entries={hdr[3]} ({p.stat().st_size} B)")
+assert hdr[3] > 0, "Empty dw8spv entry table"
+zero_opts = 0
+for i in range(hdr[3]):
+    fields = struct.unpack_from("<Q13I4x", raw, 16 + i * 64)
+    if fields[1] == 0:
+        zero_opts += 1
+assert zero_opts == 0, f"Found {zero_opts} entries with options_hash32 == 0 in {p}"
+print(f"    [OK] {p.name}: magic=8SPV ver={hdr[1]} driver=0x{hdr[2]:08X} entries={hdr[3]} zero_opt_hash=0 ({p.stat().st_size} B)")
 PY
 
 # ---------------------------------------------------------------------------

@@ -39,6 +39,12 @@ constexpr uint32_t d3d_src(uint8_t type, uint16_t num, uint32_t swz = 0xE4u, uin
     return 0x80000000u | (lo << 28) | (hi << 11) | (uint32_t(mod) << 24) |
            ((swz & 0xFFu) << 16) | (uint32_t(num) & 0x7FFu);
 }
+constexpr uint32_t d3d_src_rel(uint8_t type, uint16_t num, uint32_t swz = 0xE4u, uint8_t mod = 0) {
+    return d3d_src(type, num, swz, mod) | (1u << 13);
+}
+constexpr uint32_t d3d_dst_rel(uint8_t type, uint16_t num, uint8_t wmask = 0xFu, uint8_t mod = 0) {
+    return d3d_dst(type, num, wmask, mod) | (1u << 13);
+}
 constexpr uint32_t d3d_dcl_usage(uint8_t usage, uint8_t idx, uint8_t tex_type = 2) {
     return 0x80000000u | (uint32_t(usage) & 0xFu) | ((uint32_t(idx) & 0xFu) << 16) |
            ((uint32_t(tex_type) & 0xFu) << 27);
@@ -289,7 +295,515 @@ static bool run_self_test(bool do_spirv_val) {
     std::printf("[self-test] sim_quantize_fp16 emitted %u OpQuantizeToF16 ops (OpTypeFloat 16 == 0)\n", q_cnt);
     dw8_vk_free_shader_info(&ps_q16);
 
-    std::printf("[self-test] PASS (all 12 builtins + VS/PS SM3.0 + FP16 taint exemptions + OpQuantizeToF16 + zero OpTypeFloat 16)\n");
+    auto check_spv_module = [&](const char *tag, const dw8_vk_shader_info_t &inf) -> bool {
+        if (inf.stat_f16_type_insns != 0u ||
+            dw8_vk_spv_count_float16_types(inf.spv_words, inf.spv_word_count) != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL %s emitted OpTypeFloat 16\n", tag);
+            return false;
+        }
+        if (do_spirv_val) {
+            std::vector<uint32_t> v(inf.spv_words, inf.spv_words + inf.spv_word_count);
+            std::string serr;
+            if (!validate_with_spirv_val(v, tmp_spv, serr)) {
+                std::fprintf(stderr, "[self-test] FAIL spirv-val %s: %s\n", tag, serr.c_str());
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const dw8_vk_spv_options_t def_opts = dw8_vk_default_prewarm_opts();
+    const uint32_t def_opt_hash = dw8_vk_compute_spv_options_hash32(&def_opts);
+    if (def_opt_hash == 0u || def_opts.ps_fp32_rt_mask != 0xFu ||
+        def_opts.strict_fp16_taint != 1 || def_opts.water_refl_fp32 != 1) {
+        std::fprintf(stderr, "[self-test] FAIL dw8_vk_default_prewarm_opts contract (opt_hash=0x%08X)\n",
+                     def_opt_hash);
+        return false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Category (1): Reverse TAINT_PRECISE seed from is_high_prec_math_op (rcp/pow/rsq/log/exp/sincos/nrm)
+    // -----------------------------------------------------------------------
+    {
+        // Pure color baseline without high-prec math: should allow RelaxedPrecision on temp math
+        std::vector<uint32_t> ps_color_only = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0), // dcl_color0 v0
+            d3d_op(0x0002, 3), d3d_dst(0, 0), d3d_src(1, 0), d3d_src(2, 0), // add r0, v0, c0
+            d3d_op(0x0005, 3), d3d_dst(0, 1), d3d_src(0, 0), d3d_src(2, 1), // mul r1, r0, c1
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 1),                // mov oC0, r1
+            0x0000FFFFu
+        };
+        dw8_vk_shader_info_t col_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_color_only.data(), static_cast<uint32_t>(ps_color_only.size()),
+                                        1, &def_opts, &col_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat1_color_baseline", col_info)) {
+            dw8_vk_free_shader_info(&col_info);
+            return false;
+        }
+        uint32_t col_rel = dw8_vk_spv_count_relaxed_precision(col_info.spv_words, col_info.spv_word_count);
+        dw8_vk_free_shader_info(&col_info);
+        if (col_rel == 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat1 pure color baseline had 0 RelaxedPrecision\n");
+            return false;
+        }
+
+        // Same chain feeding rcp + pow + nrm: upstream feeding temps r0, r1 MUST stay FP32 (0 RelaxedPrecision)
+        std::vector<uint32_t> ps_rev_precise = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0),          // dcl_color0 v0
+            d3d_op(0x0002, 3), d3d_dst(0, 0), d3d_src(1, 0), d3d_src(2, 0),  // 0: add r0, v0, c0
+            d3d_op(0x0005, 3), d3d_dst(0, 1), d3d_src(0, 0), d3d_src(2, 1),  // 1: mul r1, r0, c1
+            d3d_op(0x0006, 2), d3d_dst(0, 2), d3d_src(0, 1, 0x00),           // 2: rcp r2, r1.x
+            d3d_op(0x0020, 3), d3d_dst(0, 3), d3d_src(0, 2, 0x00), d3d_src(2, 2, 0x00), // 3: pow r3, r2.x, c2.x
+            d3d_op(0x0024, 2), d3d_dst(0, 4), d3d_src(0, 1),                 // 4: nrm r4, r1
+            d3d_op(0x0005, 3), d3d_dst(8, 0), d3d_src(0, 3), d3d_src(0, 4),  // 5: mul oC0, r3, r4
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed1{};
+        std::string perr1;
+        if (!dw8::sm3::parse_bytecode(ps_rev_precise.data(), static_cast<uint32_t>(ps_rev_precise.size()), 1, parsed1, perr1)) {
+            std::fprintf(stderr, "[self-test] FAIL cat1 parse: %s\n", perr1.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Options fopts1{};
+        fopts1.ps_fp32_rt_mask = 0xFu;
+        fopts1.strict_fp16_taint = false; // Even without strict forward taint, backward TAINT_PRECISE must promote r0, r1!
+        dw8::sm3::Fp16Analysis fa1{};
+        dw8::sm3::analyze_fp16(parsed1, fopts1, fa1);
+        if ((fa1.insn_taint_flags[0] & dw8::sm3::TAINT_PRECISE) == 0u ||
+            (fa1.insn_taint_flags[1] & dw8::sm3::TAINT_PRECISE) == 0u ||
+            fa1.def_bank[0][0] != dw8::sm3::BANK_FP32 ||
+            fa1.def_bank[1][0] != dw8::sm3::BANK_FP32) {
+            std::fprintf(stderr, "[self-test] FAIL cat1 reverse TAINT_PRECISE did not propagate to r0/r1\n");
+            return false;
+        }
+        dw8_vk_shader_info_t rev_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_rev_precise.data(), static_cast<uint32_t>(ps_rev_precise.size()),
+                                        1, &def_opts, &rev_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat1_reverse_taint_precise", rev_info)) {
+            dw8_vk_free_shader_info(&rev_info);
+            return false;
+        }
+        uint32_t rev_rel = dw8_vk_spv_count_relaxed_precision(rev_info.spv_words, rev_info.spv_word_count);
+        dw8_vk_free_shader_info(&rev_info);
+        if (rev_rel != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat1 reverse TAINT_PRECISE left %u RelaxedPrecision ops\n", rev_rel);
+            return false;
+        }
+        std::printf("[self-test] cat1_reverse_taint_precise: PASS (baseline_relaxed=%u -> precise_relaxed=0)\n", col_rel);
+    }
+
+    // -----------------------------------------------------------------------
+    // Category (2): LOOP..ENDLOOP & REP..ENDREP fixed-point taint convergence
+    // -----------------------------------------------------------------------
+    {
+        // Multi-hop loop-carried shift register: r2 <- r1 <- r0 <- (r2 + c0) across REP..ENDREP,
+        // fed into RSQ after ENDREP. Requires multi-pass reaching-defs + taint fixed-point + bank unification!
+        std::vector<uint32_t> ps_rep_loop = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0),         // dcl_color0 v0
+            d3d_op(0x0030, 5), d3d_dst(7, 0), 4u, 0u, 1u, 0u,               // defi i0, 4, 0, 1, 0
+            d3d_op(0x0001, 2), d3d_dst(0, 0), d3d_src(1, 0),                // 0: mov r0, v0 (pre-loop def)
+            d3d_op(0x0001, 2), d3d_dst(0, 1), d3d_src(1, 0),                // 1: mov r1, v0 (pre-loop def)
+            d3d_op(0x0001, 2), d3d_dst(0, 2), d3d_src(1, 0),                // 2: mov r2, v0 (pre-loop def)
+            d3d_op(0x0026, 1), d3d_src(7, 0),                               // 3: rep i0
+            d3d_op(0x0001, 2), d3d_dst(0, 2), d3d_src(0, 1),                // 4:   mov r2, r1
+            d3d_op(0x0001, 2), d3d_dst(0, 1), d3d_src(0, 0),                // 5:   mov r1, r0
+            d3d_op(0x0002, 3), d3d_dst(0, 0), d3d_src(0, 2), d3d_src(2, 0), // 6:   add r0, r2, c0 (loop-carried!)
+            d3d_op(0x0027, 0),                                              // 7: endrep
+            d3d_op(0x0007, 2), d3d_dst(0, 3), d3d_src(0, 2, 0x00),          // 8: rsq r3, r2.x
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 3),                // 9: mov oC0, r3
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed2{};
+        std::string perr2;
+        if (!dw8::sm3::parse_bytecode(ps_rep_loop.data(), static_cast<uint32_t>(ps_rep_loop.size()), 1, parsed2, perr2)) {
+            std::fprintf(stderr, "[self-test] FAIL cat2 parse: %s\n", perr2.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Options fopts2{};
+        fopts2.ps_fp32_rt_mask = 0xFu;
+        fopts2.strict_fp16_taint = true;
+        dw8::sm3::Fp16Analysis fa2{};
+        dw8::sm3::analyze_fp16(parsed2, fopts2, fa2);
+        if (fa2.rdef_fixed_point_iters < 2u || fa2.taint_fixed_point_iters < 2u ||
+            fa2.def_bank[0][0] != dw8::sm3::BANK_FP32 ||
+            fa2.def_bank[6][0] != dw8::sm3::BANK_FP32) {
+            std::fprintf(stderr,
+                         "[self-test] FAIL cat2 loop fixed-point did not converge to FP32 (rd_iters=%u taint_iters=%u b0=%u b6=%u)\n",
+                         fa2.rdef_fixed_point_iters, fa2.taint_fixed_point_iters,
+                         fa2.def_bank[0][0], fa2.def_bank[6][0]);
+            return false;
+        }
+        dw8_vk_shader_info_t rep_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_rep_loop.data(), static_cast<uint32_t>(ps_rep_loop.size()),
+                                        1, &def_opts, &rep_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat2_rep_fixed_point", rep_info)) {
+            dw8_vk_free_shader_info(&rep_info);
+            return false;
+        }
+        uint32_t rep_rel = dw8_vk_spv_count_relaxed_precision(rep_info.spv_words, rep_info.spv_word_count);
+        dw8_vk_free_shader_info(&rep_info);
+        if (rep_rel != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat2 REP fixed-point left %u RelaxedPrecision ops\n", rep_rel);
+            return false;
+        }
+        std::printf("[self-test] cat2_loop_rep_fixed_point: PASS (rd_iters=%u taint_iters=%u relaxed=0)\n",
+                    fa2.rdef_fixed_point_iters, fa2.taint_fixed_point_iters);
+    }
+
+    // -----------------------------------------------------------------------
+    // Category (3): CALL/CALLNZ/LABEL & relative addressing (aL / a0.x) conservative FP32
+    // -----------------------------------------------------------------------
+    {
+        // (3a) CALL + CALLNZ + LABEL..RET subroutines
+        std::vector<uint32_t> ps_call = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0),         // dcl_color0 v0
+            d3d_op(0x002F, 2), d3d_dst(14, 0), 1u,                          // defb b0, true
+            d3d_op(0x0001, 2), d3d_dst(0, 0), d3d_src(1, 0),                // mov r0, v0
+            d3d_op(0x0019, 1), d3d_src(18, 0),                              // call l0
+            d3d_op(0x001A, 2), d3d_src(18, 1), d3d_src(14, 0),              // callnz l1, b0
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 0),                // mov oC0, r0
+            d3d_op(0x001C, 0),                                              // ret
+            d3d_op(0x001E, 1), d3d_src(18, 0),                              // label l0
+            d3d_op(0x0005, 3), d3d_dst(0, 0), d3d_src(0, 0), d3d_src(2, 0), //   mul r0, r0, c0
+            d3d_op(0x001C, 0),                                              //   ret
+            d3d_op(0x001E, 1), d3d_src(18, 1),                              // label l1
+            d3d_op(0x0002, 3), d3d_dst(0, 0), d3d_src(0, 0), d3d_src(2, 1), //   add r0, r0, c1
+            d3d_op(0x001C, 0),                                              //   ret
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed3a{};
+        std::string perr3a;
+        if (!dw8::sm3::parse_bytecode(ps_call.data(), static_cast<uint32_t>(ps_call.size()), 1, parsed3a, perr3a)) {
+            std::fprintf(stderr, "[self-test] FAIL cat3a parse: %s\n", perr3a.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Options fopts3{};
+        fopts3.ps_fp32_rt_mask = 0xFu;
+        dw8::sm3::Fp16Analysis fa3a{};
+        dw8::sm3::analyze_fp16(parsed3a, fopts3, fa3a);
+        if (!fa3a.has_conservative_cf_rel || fa3a.any_hr_temp) {
+            std::fprintf(stderr, "[self-test] FAIL cat3a CALL/LABEL not conservatively promoted to FP32\n");
+            return false;
+        }
+        dw8_vk_shader_info_t call_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_call.data(), static_cast<uint32_t>(ps_call.size()),
+                                        1, &def_opts, &call_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat3a_call_subroutine", call_info)) {
+            dw8_vk_free_shader_info(&call_info);
+            return false;
+        }
+        uint32_t call_rel = dw8_vk_spv_count_relaxed_precision(call_info.spv_words, call_info.spv_word_count);
+        dw8_vk_free_shader_info(&call_info);
+        if (call_rel != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat3a CALL/LABEL left %u RelaxedPrecision ops\n", call_rel);
+            return false;
+        }
+
+        // (3b) LOOP aL, i0 + relative addressing c0[aL] & r0[aL] (kAddrModeRelativeBit)
+        std::vector<uint32_t> ps_rel = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0),         // dcl_color0 v0
+            d3d_op(0x0030, 5), d3d_dst(7, 0), 3u, 0u, 1u, 0u,               // defi i0, 3, 0, 1, 0
+            d3d_op(0x0001, 2), d3d_dst(0, 0), d3d_src(1, 0),                // mov r0, v0
+            d3d_op(0x001B, 2), d3d_src(15, 0), d3d_src(7, 0),               // loop aL, i0
+            // add r0, r0, c0[aL] (len=4: dst + src0 + src1_rel + aL_tok)
+            d3d_op(0x0002, 4), d3d_dst(0, 0), d3d_src(0, 0), d3d_src_rel(2, 0), d3d_src(15, 0),
+            // mov r1[aL], r0 (len=3: dst_rel + aL_tok + src0)
+            d3d_op(0x0001, 3), d3d_dst_rel(0, 1), d3d_src(15, 0), d3d_src(0, 0),
+            d3d_op(0x001D, 0),                                              // endloop
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 1),                // mov oC0, r1
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed3b{};
+        std::string perr3b;
+        if (!dw8::sm3::parse_bytecode(ps_rel.data(), static_cast<uint32_t>(ps_rel.size()), 1, parsed3b, perr3b)) {
+            std::fprintf(stderr, "[self-test] FAIL cat3b parse: %s\n", perr3b.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Analysis fa3b{};
+        dw8::sm3::analyze_fp16(parsed3b, fopts3, fa3b);
+        if (!fa3b.has_conservative_cf_rel || fa3b.any_hr_temp) {
+            std::fprintf(stderr, "[self-test] FAIL cat3b relative addr not conservatively promoted to FP32\n");
+            return false;
+        }
+        dw8_vk_shader_info_t rel_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_rel.data(), static_cast<uint32_t>(ps_rel.size()),
+                                        1, &def_opts, &rel_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat3b_relative_addr", rel_info)) {
+            dw8_vk_free_shader_info(&rel_info);
+            return false;
+        }
+        uint32_t rel_cnt = dw8_vk_spv_count_relaxed_precision(rel_info.spv_words, rel_info.spv_word_count);
+        dw8_vk_free_shader_info(&rel_info);
+        if (rel_cnt != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat3b relative addr left %u RelaxedPrecision ops\n", rel_cnt);
+            return false;
+        }
+        std::printf("[self-test] cat3_call_rel_addr_conservative_fp32: PASS (CALL/CALLNZ/LABEL + c0[aL]/r1[aL] relaxed=0)\n");
+    }
+
+    // -----------------------------------------------------------------------
+    // Category (4): water_2d_samp_mask promotion (co-occurring SAMP_CUBE + perturbed 2D UV)
+    // -----------------------------------------------------------------------
+    {
+        // (4a) 2D sampler s0 co-occurring with SAMP_CUBE s1 (plus COLOR0 v1 & auxiliary MRT oC1) -> 0 RelaxedPrecision
+        std::vector<uint32_t> ps_cube_2d = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(5, 0), d3d_dst(1, 0),          // dcl_texcoord0 v0
+            d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 1),         // dcl_color0 v1
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0, 2), d3d_dst(10, 0),      // dcl_2d s0
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0, 3), d3d_dst(10, 1),      // dcl_cube s1
+            d3d_op(0x0042, 3), d3d_dst(0, 0), d3d_src(1, 0), d3d_src(10, 0),// texld r0, v0, s0 (co-occurring 2D)
+            d3d_op(0x0042, 3), d3d_dst(0, 1), d3d_src(1, 0), d3d_src(10, 1),// texld r1, v0, s1 (cube)
+            d3d_op(0x0002, 3), d3d_dst(8, 0), d3d_src(0, 0), d3d_src(0, 1), // add oC0, r0, r1
+            d3d_op(0x0005, 3), d3d_dst(8, 1), d3d_src(1, 1), d3d_src(2, 0), // mul oC1, v1, c0
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed4a{};
+        std::string perr4a;
+        if (!dw8::sm3::parse_bytecode(ps_cube_2d.data(), static_cast<uint32_t>(ps_cube_2d.size()), 1, parsed4a, perr4a)) {
+            std::fprintf(stderr, "[self-test] FAIL cat4a parse: %s\n", perr4a.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Options fopts4{};
+        fopts4.ps_fp32_rt_mask = 0xFu;
+        fopts4.water_refl_fp32 = true;
+        dw8::sm3::Fp16Analysis fa4a{};
+        dw8::sm3::analyze_fp16(parsed4a, fopts4, fa4a);
+        if (fa4a.water_2d_samp_mask != (1u << 0) || fa4a.cube_samp_mask != (1u << 1)) {
+            std::fprintf(stderr, "[self-test] FAIL cat4a water_2d_samp_mask=0x%X cube=0x%X\n",
+                         fa4a.water_2d_samp_mask, fa4a.cube_samp_mask);
+            return false;
+        }
+        dw8_vk_shader_info_t w4a_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_cube_2d.data(), static_cast<uint32_t>(ps_cube_2d.size()),
+                                        1, &def_opts, &w4a_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat4a_cube_cooccur_2d", w4a_info)) {
+            dw8_vk_free_shader_info(&w4a_info);
+            return false;
+        }
+        uint32_t w4a_rel = dw8_vk_spv_count_relaxed_precision(w4a_info.spv_words, w4a_info.spv_word_count);
+        dw8_vk_free_shader_info(&w4a_info);
+        if (w4a_rel != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat4a cube+2D PS had %u RelaxedPrecision ops\n", w4a_rel);
+            return false;
+        }
+
+        // (4b) Planar 2D water PS (no SAMP_CUBE): s0 sampled directly with v0, s1 sampled with perturbed UV mad(r0, c0, v0)
+        std::vector<uint32_t> ps_planar_water = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(5, 0), d3d_dst(1, 0),                    // dcl_texcoord0 v0
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0, 2), d3d_dst(10, 0),                // dcl_2d s0 (normal/dudv)
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0, 2), d3d_dst(10, 1),                // dcl_2d s1 (water reflection)
+            d3d_op(0x0042, 3), d3d_dst(0, 0), d3d_src(1, 0), d3d_src(10, 0),          // 0: texld r0, v0, s0
+            d3d_op(0x0004, 4), d3d_dst(0, 1), d3d_src(0, 0), d3d_src(2, 0), d3d_src(1, 0), // 1: mad r1, r0, c0, v0
+            d3d_op(0x0042, 3), d3d_dst(0, 2), d3d_src(0, 1), d3d_src(10, 1),          // 2: texld r2, r1, s1 (perturbed!)
+            d3d_op(0x0005, 3), d3d_dst(0, 3), d3d_src(0, 2), d3d_src(2, 1),           // 3: mul r3, r2, c1
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 3),                          // 4: mov oC0, r3
+            0x0000FFFFu
+        };
+        dw8::sm3::ParsedShader parsed4b{};
+        std::string perr4b;
+        if (!dw8::sm3::parse_bytecode(ps_planar_water.data(), static_cast<uint32_t>(ps_planar_water.size()), 1, parsed4b, perr4b)) {
+            std::fprintf(stderr, "[self-test] FAIL cat4b parse: %s\n", perr4b.c_str());
+            return false;
+        }
+        dw8::sm3::Fp16Analysis fa4b{};
+        dw8::sm3::analyze_fp16(parsed4b, fopts4, fa4b);
+        if (fa4b.water_2d_samp_mask != (1u << 1) ||
+            (fa4b.insn_taint_flags[2] & dw8::sm3::TAINT_WATER_REFL) == 0u ||
+            fa4b.def_bank[2][0] != dw8::sm3::BANK_FP32 ||
+            fa4b.def_bank[3][0] != dw8::sm3::BANK_FP32) {
+            std::fprintf(stderr, "[self-test] FAIL cat4b planar perturbed 2D water_2d_samp_mask=0x%X\n",
+                         fa4b.water_2d_samp_mask);
+            return false;
+        }
+        dw8_vk_shader_info_t w4b_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_planar_water.data(), static_cast<uint32_t>(ps_planar_water.size()),
+                                        1, &def_opts, &w4b_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat4b_planar_perturbed_2d", w4b_info)) {
+            dw8_vk_free_shader_info(&w4b_info);
+            return false;
+        }
+        dw8_vk_free_shader_info(&w4b_info);
+        std::printf("[self-test] cat4_water_2d_samp_mask: PASS (cube_cooccur=0x1, planar_perturbed=0x2, cube_relaxed=0)\n");
+    }
+
+    // -----------------------------------------------------------------------
+    // Category (5): Frozen .dw8spv v2 dual-key tampered options_hash32 rejection + clean JIT fallback
+    // -----------------------------------------------------------------------
+    {
+        dw8_vk_shader_info_t c5_prewarm{};
+        if (dw8_vk_translate_sm3_to_spv(ps_cube.data(), static_cast<uint32_t>(ps_cube.size()),
+                                        1, &def_opts, &c5_prewarm, err_buf, sizeof(err_buf)) != 0) {
+            std::fprintf(stderr, "[self-test] FAIL cat5 prewarm translate: %s\n", err_buf);
+            return false;
+        }
+        std::string tmp_cache = "/tmp/dw8_selftest_v2_" + std::to_string(pid) + ".dw8spv";
+        dw8_spv_cache_header_t hdr{};
+        hdr.magic = DW8_SPV_CACHE_MAGIC;
+        hdr.version = DW8_SPV_CACHE_VERSION;
+        hdr.driver_version = DW8_ADRENO840_DRIVER_VERSION;
+        hdr.entry_count = 1u;
+
+        dw8_spv_cache_entry_t ent{};
+        ent.bytecode_hash64 = c5_prewarm.bytecode_hash64;
+        ent.options_hash32 = def_opt_hash;
+        ent.is_ps = 1u;
+        ent.spv_byte_offset = sizeof(hdr) + sizeof(ent);
+        ent.spv_word_count = c5_prewarm.spv_word_count;
+
+        auto validate_strict_v2_blob = [&](const std::vector<uint8_t> &blob, uint32_t expected_opt_h) -> bool {
+            if (blob.size() < sizeof(dw8_spv_cache_header_t)) return false;
+            dw8_spv_cache_header_t h{};
+            std::memcpy(&h, blob.data(), sizeof(h));
+            if (h.magic != DW8_SPV_CACHE_MAGIC || h.version != DW8_SPV_CACHE_VERSION || h.entry_count == 0u) return false;
+            size_t tend = sizeof(h) + h.entry_count * sizeof(dw8_spv_cache_entry_t);
+            if (tend > blob.size()) return false;
+            for (uint32_t idx = 0; idx < h.entry_count; ++idx) {
+                dw8_spv_cache_entry_t te{};
+                std::memcpy(&te, blob.data() + sizeof(h) + idx * sizeof(te), sizeof(te));
+                if (te.options_hash32 == 0u || te.options_hash32 != expected_opt_h) return false;
+                if (te.spv_byte_offset < tend || te.spv_byte_offset + te.spv_word_count * 4ULL > blob.size()) return false;
+            }
+            return true;
+        };
+
+        std::vector<uint8_t> blob(sizeof(hdr) + sizeof(ent) + c5_prewarm.spv_word_count * 4u);
+        std::memcpy(blob.data(), &hdr, sizeof(hdr));
+        std::memcpy(blob.data() + sizeof(hdr), &ent, sizeof(ent));
+        std::memcpy(blob.data() + sizeof(hdr) + sizeof(ent), c5_prewarm.spv_words, c5_prewarm.spv_word_count * 4u);
+        dw8_vk_free_shader_info(&c5_prewarm);
+
+        if (!validate_strict_v2_blob(blob, def_opt_hash)) {
+            std::fprintf(stderr, "[self-test] FAIL cat5 valid frozen v2 blob rejected\n");
+            return false;
+        }
+        // Tamper 5a: options_hash32 = 0 -> MUST be rejected
+        std::vector<uint8_t> tampered_zero = blob;
+        uint32_t zero_u32 = 0u;
+        std::memcpy(tampered_zero.data() + sizeof(hdr) + offsetof(dw8_spv_cache_entry_t, options_hash32), &zero_u32, 4u);
+        if (validate_strict_v2_blob(tampered_zero, def_opt_hash)) {
+            std::fprintf(stderr, "[self-test] FAIL cat5 tampered options_hash32=0 was NOT rejected\n");
+            return false;
+        }
+        // Tamper 5b: options_hash32 ^= 0xDEADBEEF -> MUST be rejected & fallback cleanly to JIT
+        std::vector<uint8_t> tampered_bad = blob;
+        uint32_t bad_opt = def_opt_hash ^ 0xDEADBEEFu;
+        if (bad_opt == 0u) bad_opt = 0xCAFEBABEu;
+        std::memcpy(tampered_bad.data() + sizeof(hdr) + offsetof(dw8_spv_cache_entry_t, options_hash32), &bad_opt, 4u);
+        if (validate_strict_v2_blob(tampered_bad, def_opt_hash)) {
+            std::fprintf(stderr, "[self-test] FAIL cat5 tampered options_hash32=0x%08X was NOT rejected\n", bad_opt);
+            return false;
+        }
+        // Clean JIT fallback using unified dw8_vk_default_prewarm_opts()
+        dw8_vk_shader_info_t jit_fb{};
+        if (dw8_vk_translate_sm3_to_spv(ps_cube.data(), static_cast<uint32_t>(ps_cube.size()),
+                                        1, &def_opts, &jit_fb, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat5_jit_fallback", jit_fb) ||
+            dw8_vk_spv_count_relaxed_precision(jit_fb.spv_words, jit_fb.spv_word_count) != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL cat5 JIT fallback validation\n");
+            dw8_vk_free_shader_info(&jit_fb);
+            return false;
+        }
+        dw8_vk_free_shader_info(&jit_fb);
+        std::remove(tmp_cache.c_str());
+        std::printf("[self-test] cat5_tampered_options_hash32_jit_fallback: PASS (v2 16B+64B, opt_hash=0x%08X)\n",
+                    def_opt_hash);
+    }
+
+    std::printf("[self-test] PASS (all 12 builtins + 5-category M2.2 taint/dual-key suite + OpQuantizeToF16 + zero OpTypeFloat 16)\n");
+    return true;
+}
+
+static bool check_dw8spv_cache_file(const fs::path &cache_path, bool allow_quantized) {
+    std::ifstream ifs(cache_path, std::ios::binary | std::ios::ate);
+    if (!ifs) {
+        std::fprintf(stderr, "[check-cache] ERROR: cannot open %s\n", cache_path.string().c_str());
+        return false;
+    }
+    const auto sz_signed = ifs.tellg();
+    if (sz_signed < static_cast<std::streamsize>(sizeof(dw8_spv_cache_header_t))) {
+        std::fprintf(stderr, "[check-cache] ERROR: file too small (%lld B)\n", static_cast<long long>(sz_signed));
+        return false;
+    }
+    const size_t sz = static_cast<size_t>(sz_signed);
+    ifs.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw(sz);
+    ifs.read(reinterpret_cast<char *>(raw.data()), sz_signed);
+
+    dw8_spv_cache_header_t hdr{};
+    std::memcpy(&hdr, raw.data(), sizeof(hdr));
+    if (hdr.magic != DW8_SPV_CACHE_MAGIC || hdr.version != DW8_SPV_CACHE_VERSION ||
+        hdr.driver_version != DW8_ADRENO840_DRIVER_VERSION || hdr.entry_count == 0u) {
+        std::fprintf(stderr,
+                     "[check-cache] FAIL header magic=0x%08X ver=%u drv=0x%08X entries=%u\n",
+                     hdr.magic, hdr.version, hdr.driver_version, hdr.entry_count);
+        return false;
+    }
+    const size_t tbl_end = sizeof(hdr) + static_cast<size_t>(hdr.entry_count) * sizeof(dw8_spv_cache_entry_t);
+    if (tbl_end > sz) {
+        std::fprintf(stderr, "[check-cache] FAIL truncated entry table\n");
+        return false;
+    }
+
+    dw8_vk_spv_options_t def_opts = dw8_vk_default_prewarm_opts();
+    def_opts.sim_quantize_fp16 = allow_quantized ? 1u : 0u;
+    const uint32_t expected_opt_hash = dw8_vk_compute_spv_options_hash32(&def_opts);
+
+    const auto *tbl = reinterpret_cast<const dw8_spv_cache_entry_t *>(raw.data() + sizeof(hdr));
+    uint32_t zero_opt_cnt = 0u;
+    uint32_t mismatch_opt_cnt = 0u;
+    uint32_t f16_type_cnt = 0u;
+    uint32_t cube_ps_cnt = 0u;
+    uint32_t cube_ps_relaxed_cnt = 0u;
+
+    for (uint32_t i = 0; i < hdr.entry_count; ++i) {
+        const auto &te = tbl[i];
+        if (te.options_hash32 == 0u) {
+            ++zero_opt_cnt;
+            continue;
+        }
+        if (te.options_hash32 != expected_opt_hash) {
+            ++mismatch_opt_cnt;
+            continue;
+        }
+        if (te.spv_word_count < 5u || (te.spv_byte_offset & 3u) != 0u ||
+            te.spv_byte_offset < tbl_end || te.spv_byte_offset + te.spv_word_count * 4ULL > sz) {
+            std::fprintf(stderr, "[check-cache] FAIL entry %u corrupt bounds\n", i);
+            return false;
+        }
+        const auto *words = reinterpret_cast<const uint32_t *>(raw.data() + te.spv_byte_offset);
+        if (words[0] != 0x07230203u) {
+            std::fprintf(stderr, "[check-cache] FAIL entry %u bad SPIR-V magic 0x%08X\n", i, words[0]);
+            return false;
+        }
+        f16_type_cnt += dw8_vk_spv_count_float16_types(words, te.spv_word_count);
+        if (te.is_ps && te.cube_sampler_mask != 0u) {
+            ++cube_ps_cnt;
+            if (dw8_vk_spv_count_relaxed_precision(words, te.spv_word_count) != 0u) {
+                ++cube_ps_relaxed_cnt;
+            }
+        }
+    }
+
+    if (zero_opt_cnt != 0u || mismatch_opt_cnt != 0u || f16_type_cnt != 0u || cube_ps_relaxed_cnt != 0u) {
+        std::fprintf(stderr,
+                     "[check-cache] FAIL %s: entries=%u zero_opt=%u mismatch_opt=%u (expected 0x%08X) "
+                     "f16_types=%u cube_ps=%u cube_ps_relaxed=%u\n",
+                     cache_path.string().c_str(), hdr.entry_count, zero_opt_cnt, mismatch_opt_cnt,
+                     expected_opt_hash, f16_type_cnt, cube_ps_cnt, cube_ps_relaxed_cnt);
+        return false;
+    }
+
+    std::printf("[check-cache] PASS %s: magic=8SPV ver=%u driver=0x%08X entries=%u opt_hash=0x%08X "
+                "zero_opt=0 f16_types=0 cube_ps=%u cube_ps_relaxed=0\n",
+                cache_path.string().c_str(), hdr.version, hdr.driver_version, hdr.entry_count,
+                expected_opt_hash, cube_ps_cnt);
     return true;
 }
 
@@ -300,6 +814,7 @@ static bool write_dw8spv_cache(const fs::path &out_path, std::vector<LiftedEntry
     }
     std::sort(entries.begin(), entries.end(), [](const LiftedEntry &a, const LiftedEntry &b) {
         if (a.hash64 != b.hash64) return a.hash64 < b.hash64;
+        if (a.options_hash32 != b.options_hash32) return a.options_hash32 < b.options_hash32;
         return a.is_ps < b.is_ps;
     });
 
@@ -311,6 +826,11 @@ static bool write_dw8spv_cache(const fs::path &out_path, std::vector<LiftedEntry
     std::vector<dw8_spv_cache_entry_t> table(count);
     for (uint32_t i = 0; i < count; ++i) {
         const auto &e = entries[i];
+        if (e.options_hash32 == 0u) {
+            std::fprintf(stderr, "ERROR: refusing to write .dw8spv v2 entry %s with options_hash32 == 0\n",
+                         e.name.c_str());
+            return false;
+        }
         auto &te = table[i];
         std::memset(&te, 0, sizeof(te));
         te.bytecode_hash64 = e.hash64;
@@ -358,20 +878,24 @@ static bool write_dw8spv_cache(const fs::path &out_path, std::vector<LiftedEntry
 
 static void print_usage(const char *argv0) {
     std::printf("Usage: %s [options]\n"
-                "  --self-test              Run synthetic SM3.0 + builtin validation tests\n"
-                "  --verify-dir <dir>       Lift all *.vs3/*.ps3/*.vs2/*.ps2 shaders in <dir>\n"
-                "  --spirv-val              Validate every emitted module with spirv-val --target-env vulkan1.4\n"
-                "  --sim-quantize-fp16      Emit OpQuantizeToF16 on RelaxedPrecision values (PC FP16 sim)\n"
-                "  --emit-cache <out>       Emit .dw8spv binary cache keyed to driver 0x8034A01F\n"
-                "  --dump-spv <dir>         Optionally write individual .spv files\n"
-                "  --jobs <n>               Worker thread count (default: hw concurrency)\n",
+                "  --self-test                  Run synthetic SM3.0 + 5-category M2.2 taint/dual-key tests\n"
+                "  --print-default-options-hash Print hex options_hash32 for dw8_vk_default_prewarm_opts()\n"
+                "  --check-cache <path>         Verify frozen .dw8spv v2 dual-key cache against current schema\n"
+                "  --verify-dir <dir>           Lift all *.vs3/*.ps3/*.vs2/*.ps2 shaders in <dir>\n"
+                "  --spirv-val                  Validate every emitted module with spirv-val --target-env vulkan1.4\n"
+                "  --sim-quantize-fp16          Emit OpQuantizeToF16 on RelaxedPrecision values (PC FP16 sim)\n"
+                "  --emit-cache <out>           Emit .dw8spv binary cache keyed to driver 0x8034A01F\n"
+                "  --dump-spv <dir>             Optionally write individual .spv files\n"
+                "  --jobs <n>                   Worker thread count (default: hw concurrency)\n",
                 argv0);
 }
 
 int main(int argc, char **argv) {
     bool do_self_test = false;
+    bool do_print_opt_hash = false;
     bool do_spirv_val = false;
     bool do_sim_quantize_fp16 = false;
+    std::string check_cache_path;
     std::string verify_dir;
     std::string emit_cache;
     std::string dump_spv_dir;
@@ -382,6 +906,10 @@ int main(int argc, char **argv) {
         std::string arg = argv[i];
         if (arg == "--self-test") {
             do_self_test = true;
+        } else if (arg == "--print-default-options-hash") {
+            do_print_opt_hash = true;
+        } else if (arg == "--check-cache" && i + 1 < argc) {
+            check_cache_path = argv[++i];
         } else if (arg == "--spirv-val") {
             do_spirv_val = true;
         } else if (arg == "--sim-quantize-fp16") {
@@ -404,7 +932,16 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!do_self_test && verify_dir.empty()) {
+    if (do_print_opt_hash) {
+        dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
+        opts.sim_quantize_fp16 = do_sim_quantize_fp16 ? 1u : 0u;
+        std::printf("0x%08X\n", dw8_vk_compute_spv_options_hash32(&opts));
+        if (!do_self_test && check_cache_path.empty() && verify_dir.empty()) {
+            return 0;
+        }
+    }
+
+    if (!do_self_test && check_cache_path.empty() && verify_dir.empty()) {
         print_usage(argv[0]);
         return 1;
     }
@@ -412,6 +949,12 @@ int main(int argc, char **argv) {
     if (do_self_test) {
         if (!run_self_test(do_spirv_val)) {
             return 2;
+        }
+    }
+
+    if (!check_cache_path.empty()) {
+        if (!check_dw8spv_cache_file(check_cache_path, do_sim_quantize_fp16)) {
+            return 6;
         }
     }
 
@@ -443,8 +986,14 @@ int main(int argc, char **argv) {
         std::atomic<uint64_t> total_fp16{0};
         std::atomic<uint64_t> total_exempt{0};
         std::atomic<uint64_t> total_f16_types{0};
+        std::atomic<uint32_t> cube_ps_cnt{0};
+        std::atomic<uint32_t> cube_ps_relaxed_cnt{0};
         std::mutex out_mtx;
         cache_entries.reserve(files.size());
+
+        dw8_vk_spv_options_t shared_opts = dw8_vk_default_prewarm_opts();
+        shared_opts.sim_quantize_fp16 = do_sim_quantize_fp16 ? 1u : 0u;
+        const uint32_t shared_opt_hash32 = dw8_vk_compute_spv_options_hash32(&shared_opts);
 
 #ifndef _WIN32
         long pid = static_cast<long>(getpid());
@@ -482,9 +1031,7 @@ int main(int argc, char **argv) {
                     uint32_t ver = bc[0];
                     int is_ps = ((ver >> 16) == 0xFFFFu) ? 1 : 0;
 
-                    dw8_vk_spv_options_t opts{};
-                    opts.ps_allowed_loc_mask = 0xFFFFu;
-                    opts.sim_quantize_fp16 = do_sim_quantize_fp16 ? 1u : 0u;
+                    dw8_vk_spv_options_t opts = shared_opts;
                     dw8_vk_shader_info_t info{};
                     char err_buf[512] = {};
                     int rc = dw8_vk_translate_sm3_to_spv(
@@ -506,6 +1053,20 @@ int main(int argc, char **argv) {
                         dw8_vk_free_shader_info(&info);
                         err_cnt.fetch_add(1);
                         continue;
+                    }
+
+                    if (is_ps && info.cube_sampler_mask != 0u) {
+                        cube_ps_cnt.fetch_add(1);
+                        uint32_t cube_rel = dw8_vk_spv_count_relaxed_precision(info.spv_words, info.spv_word_count);
+                        if (cube_rel != 0u) {
+                            cube_ps_relaxed_cnt.fetch_add(1);
+                            std::lock_guard<std::mutex> lk(out_mtx);
+                            std::fprintf(stderr, "[CUBE FP16 ERROR] %s emitted %u RelaxedPrecision decorations\n",
+                                         p.filename().string().c_str(), cube_rel);
+                            dw8_vk_free_shader_info(&info);
+                            err_cnt.fetch_add(1);
+                            continue;
+                        }
                     }
 
                     if (do_spirv_val) {
@@ -532,7 +1093,7 @@ int main(int argc, char **argv) {
 
                     LiftedEntry le;
                     le.hash64 = info.bytecode_hash64;
-                    le.options_hash32 = do_sim_quantize_fp16 ? 0x100u : 0u;
+                    le.options_hash32 = shared_opt_hash32;
                     le.is_ps = static_cast<uint32_t>(is_ps);
                     le.input_mask = info.input_mask;
                     le.output_mask = info.output_mask;
@@ -565,13 +1126,15 @@ int main(int argc, char **argv) {
         }
         for (auto &w : workers) w.join();
 
-        std::printf("[verify-dir] %s: total=%zu ok=%u errors=%u | insns=%llu fp16_relaxed=%llu "
-                    "fp32_exempt=%llu op_type_float16=%llu\n",
+        std::printf("[verify-dir] %s: total=%zu ok=%u errors=%u | opt_hash=0x%08X insns=%llu fp16_relaxed=%llu "
+                    "fp32_exempt=%llu op_type_float16=%llu cube_ps=%u cube_ps_relaxed=%u\n",
                     verify_dir.c_str(), files.size(), ok_cnt.load(), err_cnt.load(),
+                    shared_opt_hash32,
                     static_cast<unsigned long long>(total_insns.load()),
                     static_cast<unsigned long long>(total_fp16.load()),
                     static_cast<unsigned long long>(total_exempt.load()),
-                    static_cast<unsigned long long>(total_f16_types.load()));
+                    static_cast<unsigned long long>(total_f16_types.load()),
+                    cube_ps_cnt.load(), cube_ps_relaxed_cnt.load());
         if (err_cnt.load() > 0) {
             return 4;
         }

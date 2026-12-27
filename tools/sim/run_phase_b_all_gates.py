@@ -17,12 +17,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import math
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -951,6 +955,36 @@ def _detect_extra_direct_call_wrappers(repo_root: Path) -> List[str]:
     return sorted(set(extra))
 
 
+def _python_code_references_symbol(py_text: str, symbol: str) -> bool:
+    """Return True iff `symbol` is referenced in executable Python code (ignoring `#` comments and docstrings)."""
+    try:
+        tree = ast.parse(py_text)
+    except SyntaxError:
+        cleaned = "\n".join(_strip_hash_comment(ln) for ln in py_text.splitlines())
+        cleaned = re.sub(r'(?s)"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'', "", cleaned)
+        return re.search(rf"\b{re.escape(symbol)}\b", cleaned) is not None
+
+    docstring_ids: Set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.body and isinstance(node.body[0], ast.Expr):
+                val = node.body[0].value
+                if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                    docstring_ids.add(id(val))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == symbol:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == symbol:
+            return True
+        if isinstance(node, ast.alias) and (node.name == symbol or node.asname == symbol):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_ids:
+            if re.search(rf"\b{re.escape(symbol)}\b", node.value):
+                return True
+    return False
+
+
 def check_m21_ir_chunk_packing_and_speedup(
     repo_root: Path,
     build_report_path: Optional[Path] = None,
@@ -964,10 +998,11 @@ def check_m21_ir_chunk_packing_and_speedup(
     if not cg_py.is_file():
         errs.append(f"missing {cg_py}")
     else:
-        cg_clean = "\n".join(_strip_hash_comment(ln) for ln in cg_py.read_text(encoding="utf-8", errors="replace").splitlines())
+        cg_raw = cg_py.read_text(encoding="utf-8", errors="replace")
+        cg_clean = "\n".join(_strip_hash_comment(ln) for ln in cg_raw.splitlines())
         if "def estimate_ir_function_bytes" not in cg_clean:
             errs.append("cg_cluster.py missing estimate_ir_function_bytes Pass-1 IR estimator")
-        if re.search(r"\bDIRECT_CALL_WRAPPERS\b", cg_clean) and '"""' not in cg_clean:
+        if _python_code_references_symbol(cg_raw, "DIRECT_CALL_WRAPPERS"):
             errs.append("cg_cluster.py depends on DIRECT_CALL_WRAPPERS")
 
     vce = _load_vce_module(repo_root)
@@ -1390,7 +1425,649 @@ def check_m21_mops_regex_and_double_blind(
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1 active; M2.2..M2.11 plug in here)
+# M2.2 Checks: Frozen .dw8spv v2 Dual-Key, m3.sh mtime & FP16 Taint Completeness
+# ---------------------------------------------------------------------------
+
+M22_SPV_MAGIC = 0x56505338  # "8SPV"
+M22_SPV_VERSION = 2
+M22_DRIVER_VERSION = 0x8034A01F
+M22_SPIRV_WORD_MAGIC = 0x07230203
+M22_HDR_STRUCT = struct.Struct("<IIII")
+M22_ENT_STRUCT = struct.Struct("<Q13I4x")
+M22_REQUIRED_M3_MTIME_DEPS = (
+    "tools/shader_lift/sm3_ir.cpp",
+    "tools/shader_lift/sm3_ir.h",
+    "tools/shader_lift/sm3_spv_emit.cpp",
+    "tools/shader_lift/sm3_spv_emit.h",
+    "tools/shader_lift/dw8_shader_lift_cli.cpp",
+)
+M22_REQUIRED_SELFTEST_MARKERS = (
+    "cat1_reverse_taint_precise: PASS",
+    "cat2_loop_rep_fixed_point: PASS",
+    "cat3_call_rel_addr_conservative_fp32: PASS",
+    "cat4_water_2d_samp_mask: PASS",
+    "cat5_tampered_options_hash32_jit_fallback: PASS",
+)
+
+
+def _scan_spv_words_f16_and_relaxed(spv_bytes: bytes) -> Tuple[int, int]:
+    """Return (op_type_float16_count, relaxed_precision_decorate_count) from raw SPIR-V bytes."""
+    if len(spv_bytes) < 20 or (len(spv_bytes) % 4) != 0:
+        return -1, -1
+    wc_total = len(spv_bytes) // 4
+    words = struct.unpack(f"<{wc_total}I", spv_bytes)
+    if words[0] != M22_SPIRV_WORD_MAGIC:
+        return -1, -1
+    f16_types = 0
+    relaxed_decs = 0
+    p = 5
+    while p < wc_total:
+        hdr = words[p]
+        wc = hdr >> 16
+        op = hdr & 0xFFFF
+        if wc == 0 or p + wc > wc_total:
+            break
+        if op == 22 and wc >= 3 and words[p + 2] == 16:  # OpTypeFloat 16
+            f16_types += 1
+        elif op == 71 and wc >= 3 and words[p + 2] == 0:  # OpDecorate %id RelaxedPrecision(0)
+            relaxed_decs += 1
+        elif op == 72 and wc >= 4 and words[p + 3] == 0:  # OpMemberDecorate %st %m RelaxedPrecision(0)
+            relaxed_decs += 1
+        p += wc
+    return f16_types, relaxed_decs
+
+
+def _load_merge_prewarm_module(repo_root: Path):
+    import importlib.util
+
+    mp_path = repo_root / "tools" / "sim" / "merge_prewarm_caches.py"
+    if not mp_path.is_file():
+        mp_path = SCRIPT_DIR / "merge_prewarm_caches.py"
+    if not mp_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("merge_prewarm_caches_m22", str(mp_path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_m22_m3_sh_mtime_and_apk_step5_guard(repo_root: Path) -> dict:
+    errs: List[str] = []
+    m3_sh = repo_root / "host_pc" / "modules.d" / "m3.sh"
+    apk_sh = repo_root / "tools" / "android" / "build_apk.sh"
+
+    if not m3_sh.is_file():
+        return make_check("M2.2", "m3_sh_mtime_and_apk_step5_guard", False, detail=f"missing {m3_sh}", scope_tier="core")
+    if not apk_sh.is_file():
+        return make_check("M2.2", "m3_sh_mtime_and_apk_step5_guard", False, detail=f"missing {apk_sh}", scope_tier="core")
+
+    m3_clean = "\n".join(_strip_hash_comment(ln) for ln in m3_sh.read_text(encoding="utf-8", errors="replace").splitlines())
+    if_m = re.search(r'if\s+\[\[\s*!\s+-x\s+"\$\{BUILD_DIR\}/dw8_shader_lift_cli"\s*\]\](.*?);\s*then', m3_clean, flags=re.DOTALL)
+    if not if_m:
+        errs.append("m3.sh missing dw8_shader_lift_cli rebuild condition block")
+    else:
+        cond_body = if_m.group(1)
+        for dep in M22_REQUIRED_M3_MTIME_DEPS:
+            pat = rf'\[\[\s*"\$\{{REPO_ROOT\}}/{re.escape(dep)}"\s+-nt\s+"\$\{{BUILD_DIR\}}/dw8_shader_lift_cli"\s*\]\]'
+            if not re.search(pat, cond_body):
+                errs.append(f"m3.sh missing -nt mtime check for {dep}")
+
+    apk_clean = "\n".join(_strip_hash_comment(ln) for ln in apk_sh.read_text(encoding="utf-8", errors="replace").splitlines())
+    step5_m = re.search(r'echo\s+"\[5/8\][^\n]*\n(.*?)(?:echo\s+"\[6/8\]|\Z)', apk_clean, flags=re.DOTALL)
+    if not step5_m:
+        errs.append("build_apk.sh missing Step [5/8] block")
+    else:
+        s5 = step5_m.group(1)
+        if "--check-cache" not in s5:
+            errs.append("build_apk.sh Step [5/8] does not validate existing shaders_v1.dw8spv via --check-cache")
+        for dep in ("tools/shader_lift/sm3_ir.cpp", "tools/shader_lift/sm3_spv_emit.h"):
+            if dep not in s5:
+                errs.append(f"build_apk.sh Step [5/8] missing CLI mtime dep {dep}")
+
+    ok = len(errs) == 0
+    detail = (
+        f"m3.sh_nt_deps={len(M22_REQUIRED_M3_MTIME_DEPS)} apk_step5_check_cache=OK"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.2", "m3_sh_mtime_and_apk_step5_guard", ok, detail=detail, scope_tier="core")
+
+
+def check_m22_frozen_dw8spv_v2_dual_key(
+    repo_root: Path,
+    spv_cache_path: Optional[Path] = None,
+    expected_min_cube_ps: int = 68,
+) -> dict:
+    errs: List[str] = []
+    hdr_file = repo_root / "tools" / "shader_lift" / "sm3_spv_emit.h"
+    if not hdr_file.is_file():
+        return make_check("M2.2", "frozen_dw8spv_v2_dual_key_and_corpus", False, detail=f"missing {hdr_file}", scope_tier="core")
+
+    htxt = hdr_file.read_text(encoding="utf-8", errors="replace")
+    # Strip C comments for strict ABI checks
+    hclean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", htxt)
+    if not re.search(r"#\s*define\s+DW8_SPV_CACHE_MAGIC\s+0x56505338u\b", hclean):
+        errs.append("sm3_spv_emit.h DW8_SPV_CACHE_MAGIC != 0x56505338u ('8SPV')")
+    if not re.search(r"#\s*define\s+DW8_SPV_CACHE_VERSION\s+2u\b", hclean):
+        errs.append("sm3_spv_emit.h DW8_SPV_CACHE_VERSION must stay frozen at 2u (RT-02)")
+    if not re.search(r"#\s*define\s+DW8_SM3_EMITTER_SCHEMA_VER\s+0x[0-9A-Fa-f]+u?\b", hclean):
+        errs.append("sm3_spv_emit.h missing DW8_SM3_EMITTER_SCHEMA_VER")
+    for req_fn in ("dw8_vk_default_prewarm_opts", "dw8_vk_compute_spv_options_hash32", "dw8_vk_spv_count_relaxed_precision"):
+        if req_fn not in hclean:
+            errs.append(f"sm3_spv_emit.h missing exported declaration {req_fn}")
+
+    # Forbid adding uuid to frozen dw8_spv_cache_header_t / dw8_spv_cache_entry_t
+    for st_name in ("dw8_spv_cache_header_t", "dw8_spv_cache_entry_t"):
+        sm = re.search(rf"typedef\s+struct\s*\{{(.*?)\}}\s*{st_name}\s*;", hclean, flags=re.DOTALL)
+        if not sm:
+            errs.append(f"sm3_spv_emit.h missing {st_name}")
+        elif re.search(r"\buuid\b", sm.group(1), flags=re.IGNORECASE):
+            errs.append(f"{st_name} illegally contains uuid field (violates RT-02 frozen v2 layout)")
+
+    eff_spv = spv_cache_path if spv_cache_path is not None else (repo_root / "build" / "android_arm64" / "prewarm" / "shaders_v1.dw8spv")
+    entry_count = 0
+    cube_ps_count = 0
+    opt_hashes_seen: Set[int] = set()
+    if not eff_spv.is_file():
+        errs.append(f"missing prewarm SPIR-V cache: {eff_spv}")
+    else:
+        raw = eff_spv.read_bytes()
+        if len(raw) < M22_HDR_STRUCT.size:
+            errs.append(f"{eff_spv.name} truncated (<16 B)")
+        else:
+            magic, ver, drv, entry_count = M22_HDR_STRUCT.unpack_from(raw, 0)
+            if magic != M22_SPV_MAGIC:
+                errs.append(f"{eff_spv.name} magic=0x{magic:08X} != 0x56505338 ('8SPV')")
+            if ver != M22_SPV_VERSION:
+                errs.append(f"{eff_spv.name} version={ver} != 2 (frozen v2 required)")
+            if drv != M22_DRIVER_VERSION:
+                errs.append(f"{eff_spv.name} driver_version=0x{drv:08X} != 0x8034A01F")
+            if entry_count <= 0:
+                errs.append(f"{eff_spv.name} entry_count={entry_count} <= 0")
+            tbl_end = M22_HDR_STRUCT.size + entry_count * M22_ENT_STRUCT.size
+            if tbl_end > len(raw):
+                errs.append(f"{eff_spv.name} truncated table ({tbl_end} > {len(raw)})")
+            else:
+                zero_opt_cnt = 0
+                f16_type_total = 0
+                cube_ps_relaxed_cnt = 0
+                prev_sort_key: Optional[Tuple[int, int, int]] = None
+                seen_keys: Set[Tuple[int, int, int]] = set()
+                for idx in range(entry_count):
+                    fields = M22_ENT_STRUCT.unpack_from(raw, M22_HDR_STRUCT.size + idx * M22_ENT_STRUCT.size)
+                    bhash, opt_h, is_ps = fields[0], fields[1], fields[2]
+                    cube_m = fields[6]
+                    spv_off, spv_wc = fields[12], fields[13]
+                    if opt_h == 0:
+                        zero_opt_cnt += 1
+                    else:
+                        opt_hashes_seen.add(opt_h)
+                    sk = (bhash, opt_h, is_ps)
+                    if sk in seen_keys:
+                        errs.append(f"duplicate (hash64, options_hash32, is_ps) entry in {eff_spv.name}: {sk}")
+                        break
+                    seen_keys.add(sk)
+                    if prev_sort_key is not None and sk < prev_sort_key:
+                        errs.append(f"{eff_spv.name} entries not deterministically sorted at index {idx}")
+                        break
+                    prev_sort_key = sk
+
+                    spv_len = spv_wc * 4
+                    if spv_wc < 5 or (spv_off & 3) != 0 or spv_off < tbl_end or spv_off + spv_len > len(raw):
+                        errs.append(f"{eff_spv.name} entry {idx} out-of-bounds SPIR-V slice")
+                        break
+                    f16_c, rel_c = _scan_spv_words_f16_and_relaxed(raw[spv_off:spv_off + spv_len])
+                    if f16_c < 0:
+                        errs.append(f"{eff_spv.name} entry {idx} invalid SPIR-V word magic")
+                        break
+                    f16_type_total += f16_c
+                    if is_ps != 0 and cube_m != 0:
+                        cube_ps_count += 1
+                        if rel_c != 0:
+                            cube_ps_relaxed_cnt += 1
+
+                if zero_opt_cnt != 0:
+                    errs.append(f"{eff_spv.name} has {zero_opt_cnt} entries with options_hash32 == 0")
+                if len(opt_hashes_seen) != 1 and entry_count > 0 and zero_opt_cnt == 0:
+                    # Single unified prewarm emission must share one canonical default options_hash32
+                    if spv_cache_path is None:
+                        errs.append(f"{eff_spv.name} has multiple options_hash32 values: {[hex(x) for x in sorted(opt_hashes_seen)]}")
+                if f16_type_total != 0:
+                    errs.append(f"{eff_spv.name} emitted {f16_type_total} OpTypeFloat 16 instructions (must be 0)")
+                if expected_min_cube_ps > 0 and cube_ps_count < expected_min_cube_ps:
+                    errs.append(f"{eff_spv.name} cube_ps_count={cube_ps_count} < {expected_min_cube_ps}")
+                if cube_ps_relaxed_cnt != 0:
+                    errs.append(f"{eff_spv.name} has {cube_ps_relaxed_cnt}/{cube_ps_count} cube PS with RelaxedPrecision != 0")
+
+    # Verify merge_prewarm_caches.py dual-key behavior & options_hash32==0 rejection
+    mp = _load_merge_prewarm_module(repo_root)
+    if mp is None:
+        errs.append("missing tools/sim/merge_prewarm_caches.py")
+    else:
+        if eff_spv.is_file() and not errs:
+            _drv, parsed_map, bad = mp.parse_spv_cache(str(eff_spv))
+            if bad != 0 or len(parsed_map) != entry_count:
+                errs.append(f"merge_prewarm_caches.parse_spv_cache failed on {eff_spv.name}: loaded={len(parsed_map)}/{entry_count} bad={bad}")
+        # Synthetic dual-key merge + zero-hash rejection probe
+        with tempfile.TemporaryDirectory(prefix="dw8_m22_merge_") as td:
+            tdp = Path(td)
+            min_spv = struct.pack("<5I", M22_SPIRV_WORD_MAGIC, 0x00010500, 0, 1, 0)
+            s1, s2, out_d = tdp / "s1", tdp / "s2", tdp / "out"
+            s1.mkdir()
+            s2.mkdir()
+            f_a = (0x1111222233334444, 0xA5A50001, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 80, 5)
+            f_b = (0x1111222233334444, 0xA5A50002, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 80, 5)
+            (s1 / "shaders_v1.dw8spv").write_bytes(
+                M22_HDR_STRUCT.pack(M22_SPV_MAGIC, 2, M22_DRIVER_VERSION, 1) + M22_ENT_STRUCT.pack(*f_a) + min_spv
+            )
+            (s2 / "shaders_v1.dw8spv").write_bytes(
+                M22_HDR_STRUCT.pack(M22_SPV_MAGIC, 2, M22_DRIVER_VERSION, 1) + M22_ENT_STRUCT.pack(*f_b) + min_spv
+            )
+            mres = mp.merge_prewarm_dirs([str(s1), str(s2)], str(out_d))
+            if mres.get("unique_spv") != 2 or mres.get("corrupt_entries") != 0:
+                errs.append(f"merge_prewarm_caches failed to keep distinct options_hash32 dual-keys: {mres}")
+            # Fault probe: options_hash32 == 0 MUST be flagged as corrupt
+            f_zero = (0x1111222233334444, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 80, 5)
+            bad_p = tdp / "zero_opt.dw8spv"
+            bad_p.write_bytes(
+                M22_HDR_STRUCT.pack(M22_SPV_MAGIC, 2, M22_DRIVER_VERSION, 1) + M22_ENT_STRUCT.pack(*f_zero) + min_spv
+            )
+            _zdrv, zmap, zbad = mp.parse_spv_cache(str(bad_p))
+            if zbad == 0 or len(zmap) != 0:
+                errs.append("merge_prewarm_caches failed to reject options_hash32 == 0 entry")
+
+    ok = len(errs) == 0
+    opt_hex = f"0x{next(iter(opt_hashes_seen)):08X}" if len(opt_hashes_seen) == 1 else f"{len(opt_hashes_seen)}_hashes"
+    detail = (
+        f"v2_frozen=16B+64B entries={entry_count} opt_hash={opt_hex} zero_opt=0 f16_types=0 cube_ps={cube_ps_count}(relaxed=0)"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.2", "frozen_dw8spv_v2_dual_key_and_corpus", ok, detail=detail, scope_tier="core")
+
+
+def check_m22_taint_5cat_selftest(
+    repo_root: Path,
+    cli_bin: Optional[Path] = None,
+    run_cli: bool = True,
+) -> dict:
+    errs: List[str] = []
+    ir_h = repo_root / "tools" / "shader_lift" / "sm3_ir.h"
+    ir_cpp = repo_root / "tools" / "shader_lift" / "sm3_ir.cpp"
+    emit_cpp = repo_root / "tools" / "shader_lift" / "sm3_spv_emit.cpp"
+
+    for p in (ir_h, ir_cpp, emit_cpp):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.2", "fp16_taint_completeness_5cat_selftest", False, detail="; ".join(errs), scope_tier="core")
+
+    ir_h_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", ir_h.read_text(encoding="utf-8", errors="replace"))
+    ir_cpp_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", ir_cpp.read_text(encoding="utf-8", errors="replace"))
+    emit_cpp_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", emit_cpp.read_text(encoding="utf-8", errors="replace"))
+
+    for tok in ("TAINT_PRECISE", "TAINT_CONSERVATIVE", "water_2d_samp_mask"):
+        if tok not in ir_h_clean or tok not in ir_cpp_clean:
+            errs.append(f"sm3_ir.{{h,cpp}} missing {tok}")
+    if "is_uv_dynamically_perturbed" not in ir_cpp_clean:
+        errs.append("sm3_ir.cpp missing dynamic UV perturbation detector for water_2d_samp_mask")
+    if "loop_back_env" not in ir_cpp_clean:
+        errs.append("sm3_ir.cpp missing LOOP/REP fixed-point reaching-definition back-edge propagation")
+    if "OP_CALL" not in emit_cpp_clean or "OP_CALLNZ" not in emit_cpp_clean:
+        errs.append("sm3_spv_emit.cpp missing OP_CALL / OP_CALLNZ SPIR-V lowering")
+
+    eff_cli = cli_bin if cli_bin is not None else (repo_root / "build" / "host_pc" / "dw8_shader_lift_cli")
+    cli_note = "static_only"
+    if run_cli:
+        if not eff_cli.is_file() and sys.platform != "win32":
+            cxx = shutil.which("clang++") or shutil.which("g++")
+            if cxx:
+                eff_cli.parent.mkdir(parents=True, exist_ok=True)
+                br = subprocess.run(
+                    [
+                        cxx, "-std=c++20", "-O2",
+                        f"-I{repo_root / 'tools' / 'shader_lift'}",
+                        str(ir_cpp), str(emit_cpp),
+                        str(repo_root / "tools" / "shader_lift" / "dw8_shader_lift_cli.cpp"),
+                        "-lpthread", "-o", str(eff_cli),
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                if br.returncode != 0:
+                    errs.append(f"failed to compile dw8_shader_lift_cli: {br.stderr.strip()[:200]}")
+
+        if not eff_cli.is_file():
+            if sys.platform != "win32" or cli_bin is not None:
+                errs.append(f"missing {eff_cli}")
+        else:
+            cmd = [str(eff_cli), "--self-test"]
+            has_spv_val = shutil.which("spirv-val") is not None
+            if has_spv_val:
+                cmd.append("--spirv-val")
+            sr = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+            combined = (sr.stdout or "") + "\n" + (sr.stderr or "")
+            if sr.returncode != 0:
+                errs.append(f"dw8_shader_lift_cli --self-test failed (rc={sr.returncode}): {combined.strip()[-240:]}")
+            else:
+                for marker in M22_REQUIRED_SELFTEST_MARKERS:
+                    if marker not in combined:
+                        errs.append(f"self-test output missing marker {marker!r}")
+                cli_note = f"5_of_5_PASS(spirv_val={has_spv_val})"
+
+            # Double-blind CLI --check-cache probe on tampered options_hash32
+            hr = subprocess.run([str(eff_cli), "--print-default-options-hash"], capture_output=True, text=True, timeout=15, check=False)
+            if hr.returncode != 0 or not re.match(r"^0x[0-9A-Fa-f]{8}$", hr.stdout.strip()):
+                errs.append(f"--print-default-options-hash invalid output: {hr.stdout!r}")
+            else:
+                opt_val = int(hr.stdout.strip(), 16)
+                if opt_val == 0:
+                    errs.append("--print-default-options-hash returned 0")
+                spv_file = repo_root / "build" / "android_arm64" / "prewarm" / "shaders_v1.dw8spv"
+                if spv_file.is_file() and not errs:
+                    ok_chk = subprocess.run([str(eff_cli), "--check-cache", str(spv_file)], capture_output=True, text=True, timeout=30, check=False)
+                    if ok_chk.returncode != 0:
+                        errs.append(f"--check-cache rejected valid shaders_v1.dw8spv: {ok_chk.stderr.strip()}")
+                    with tempfile.TemporaryDirectory(prefix="dw8_m22_tamper_") as td:
+                        bad_cache = Path(td) / "tampered.dw8spv"
+                        buf = bytearray(spv_file.read_bytes())
+                        # Tamper first entry options_hash32 (offset 16 + 8 = 24) to 0
+                        struct.pack_into("<I", buf, 24, 0)
+                        bad_cache.write_bytes(bytes(buf))
+                        bad_chk = subprocess.run([str(eff_cli), "--check-cache", str(bad_cache)], capture_output=True, text=True, timeout=30, check=False)
+                        if bad_chk.returncode == 0:
+                            errs.append("--check-cache FAILED to reject tampered options_hash32 == 0")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.2",
+        "fp16_taint_completeness_5cat_selftest",
+        ok,
+        detail=cli_note if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m22_vk_strict_options_and_vvl(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+    run_live_vk_probe: bool = True,
+) -> dict:
+    errs: List[str] = []
+    vk_h = repo_root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+    vk_core = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+
+    for p in (vk_h, vk_core, vk_ops):
+        if not p.is_file():
+            errs.append(f"missing {p}")
+    if errs:
+        return make_check("M2.2", "vk_strict_options_jit_fallback_vvl", False, detail="; ".join(errs), scope_tier="core")
+
+    h_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", vk_h.read_text(encoding="utf-8", errors="replace"))
+    c_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", vk_core.read_text(encoding="utf-8", errors="replace"))
+    o_clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", vk_ops.read_text(encoding="utf-8", errors="replace"))
+
+    if "struct SpvCacheKey" not in h_clean or "std::unordered_map<SpvCacheKey" not in h_clean:
+        errs.append("vk_adreno_internal.h prewarm_spv not upgraded to dual-key SpvCacheKey")
+    if '"DW8_SPV_STRICT_OPTIONS"' not in c_clean or "spv_strict_options_enabled" not in c_clean:
+        errs.append("vk_adreno_core.cpp missing DW8_SPV_STRICT_OPTIONS (default 1) enforcement")
+    if "dw8_vk_default_prewarm_opts" not in c_clean:
+        errs.append("vk_adreno_core.cpp not unified via dw8_vk_default_prewarm_opts()")
+    if "make_runtime_spv_options" not in o_clean or "find_prewarm_spv_entry" not in o_clean:
+        errs.append("vk_adreno_ops.cpp not unified via make_runtime_spv_options / find_prewarm_spv_entry")
+
+    # Check VVL summary if available
+    vvl_note = "no_vvl_summary"
+    cand_summaries: List[Path] = []
+    if vvl_summary_path is not None:
+        cand_summaries.append(vvl_summary_path)
+    else:
+        cand_summaries.extend([
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ])
+    for sp in cand_summaries:
+        if not sp.is_file():
+            continue
+        try:
+            sdata = json.loads(sp.read_text(encoding="utf-8"))
+            if "results" in sdata and isinstance(sdata["results"], list):
+                # y700_parallel_runner.py sim_run_summary.json
+                vvl_rows = [r for r in sdata["results"] if isinstance(r, dict) and "LavapipeVVL" in str(r.get("id", ""))]
+                if vvl_rows:
+                    r0 = vvl_rows[0]
+                    vuids = int(
+                        r0["vuid"] if "vuid" in r0 and r0["vuid"] is not None
+                        else (r0["vuid_errors"] if "vuid_errors" in r0 and r0["vuid_errors"] is not None else r0.get("max_vuid", 0))
+                    )
+                    viol = int(
+                        r0["sim_viol"] if "sim_viol" in r0 and r0["sim_viol"] is not None
+                        else (r0.get("sim_violations", 0) or 0)
+                    )
+                    rc_ok = (r0.get("rc", 0) == 0)
+                    pass_ok = (r0.get("pass", True) is not False) and (r0.get("status", "PASS") == "PASS")
+                    if not rc_ok or not pass_ok or sdata.get("overall_pass", True) is False or vuids != 0 or viol != 0:
+                        errs.append(f"VVL summary {sp} failed: status={r0.get('status')} vuids={vuids} sim_viol={viol}")
+                    else:
+                        vvl_note = f"vvl_summary=PASS(vuid={vuids},viol={viol})"
+                        break
+            elif "fast_track" in sdata:
+                fast = {r["id"]: r for r in sdata.get("fast_track", []) if isinstance(r, dict) and "id" in r}
+                ent = fast.get(EXPECTED_VVL_MATRIX_SCENARIO_ID)
+                if ent:
+                    mv = int((ent.get("parsed") or {}).get("max_vuid", 1))
+                    if ent.get("status") != "PASS" or mv != 0:
+                        errs.append(f"{EXPECTED_VVL_MATRIX_SCENARIO_ID} status={ent.get('status')} max_vuid={mv}")
+                    else:
+                        vvl_note = f"matrix_vvl=PASS(vuid=0)"
+                        break
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {sp}: {exc}")
+
+    # Live Lavapipe + Khronos VVL tampered options_hash32 -> clean JIT fallback VUID==0 probe
+    live_note = "probe_skipped"
+    rt_a = repo_root / "build" / "host_pc" / "libdw8_runtime.a"
+    dbg_a = repo_root / "build" / "host_pc" / "libdw8_debug_obs.a"
+    eff_sk = sim_kit if sim_kit is not None else DEFAULT_SIM_KIT
+    sk_a = eff_sk / "build" / "liby700_sim.a" if eff_sk is not None else None
+    lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+    if not lvp_icd.is_file():
+        lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+
+    if run_live_vk_probe and sys.platform.startswith("linux") and rt_a.is_file() and dbg_a.is_file() and lvp_icd.is_file():
+        cxx = shutil.which("clang++") or "/usr/bin/clang++"
+        if Path(cxx).is_file():
+            with tempfile.TemporaryDirectory(prefix="dw8_m22_vk_probe_") as td:
+                tdp = Path(td)
+                cpp_src = tdp / "probe_tampered_spv.cpp"
+                bin_out = tdp / "probe_tampered_spv"
+                pw_dir = tdp / "prewarm"
+                pw_dir.mkdir()
+                cpp_src.write_text(
+                    r'''
+#include "vk_adreno_internal.h"
+#include "sm3_ir.h"
+#include "sm3_spv_emit.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+static constexpr uint32_t d3d_op(uint16_t op, uint8_t len) { return (uint32_t(len) << 24) | uint32_t(op); }
+static constexpr uint32_t d3d_dst(uint8_t type, uint16_t num, uint8_t wmask = 0xFu) {
+    uint32_t hi = (uint32_t(type) >> 3) & 0x3u, lo = uint32_t(type) & 0x7u;
+    return 0x80000000u | (lo << 28) | (hi << 11) | (uint32_t(wmask) << 16) | (uint32_t(num) & 0x7FFu);
+}
+static constexpr uint32_t d3d_src(uint8_t type, uint16_t num, uint32_t swz = 0xE4u) {
+    uint32_t hi = (uint32_t(type) >> 3) & 0x3u, lo = uint32_t(type) & 0x7u;
+    return 0x80000000u | (lo << 28) | (hi << 11) | ((swz & 0xFFu) << 16) | (uint32_t(num) & 0x7FFu);
+}
+static constexpr uint32_t d3d_dcl(uint8_t usage, uint8_t idx) {
+    return 0x80000000u | (uint32_t(usage) & 0xFu) | ((uint32_t(idx) & 0xFu) << 16) | (2u << 27);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    const char *pw_dir = argv[1];
+
+    const std::vector<uint32_t> vs_bc = {
+        0xFFFE0300u,
+        d3d_op(0x001F, 2), d3d_dcl(0, 0), d3d_dst(1, 0),
+        d3d_op(0x001F, 2), d3d_dcl(0, 0), d3d_dst(6, 0),
+        d3d_op(0x0001, 2), d3d_dst(6, 0), d3d_src(1, 0),
+        0x0000FFFFu
+    };
+    const std::vector<uint32_t> ps_bc = {
+        0xFFFF0300u,
+        d3d_op(0x0051, 5), d3d_dst(2, 0), 0x3E800000u, 0x3F000000u, 0x3F400000u, 0x3F800000u,
+        d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(2, 0),
+        0x0000FFFFu
+    };
+
+    const uint64_t vs_h = dw8::sm3::hash_sm3_bytecode(vs_bc.data(), static_cast<uint32_t>(vs_bc.size()));
+    const uint64_t ps_h = dw8::sm3::hash_sm3_bytecode(ps_bc.data(), static_cast<uint32_t>(ps_bc.size()));
+    const uint32_t good_opt = dw8_vk_compute_spv_options_hash32(nullptr);
+
+    // Build tampered shaders_v1.dw8spv where entry 0 has options_hash32=0 and entry 1 has tampered options_hash32,
+    // AND both contain intentionally broken SPIR-V words after magic so using them would trigger VVL VUID errors!
+    const uint32_t poison_spv[6] = {0x07230203u, 0x00010500u, 0u, 2u, 0u, 0x0001FFFFu};
+    dw8_spv_cache_header_t hdr{DW8_SPV_CACHE_MAGIC, DW8_SPV_CACHE_VERSION, DW8_ADRENO840_DRIVER_VERSION, 2u};
+    dw8_spv_cache_entry_t e0{}, e1{};
+    e0.bytecode_hash64 = vs_h;
+    e0.options_hash32  = 0u; // tampered zero
+    e0.is_ps           = 0u;
+    e0.spv_byte_offset = sizeof(hdr) + 2u * sizeof(dw8_spv_cache_entry_t);
+    e0.spv_word_count  = 6u;
+    e1.bytecode_hash64 = ps_h;
+    e1.options_hash32  = good_opt ^ 0xBAD0BEEFu; // tampered mismatch
+    e1.is_ps           = 1u;
+    e1.spv_byte_offset = e0.spv_byte_offset + sizeof(poison_spv);
+    e1.spv_word_count  = 6u;
+
+    std::string spv_path = std::string(pw_dir) + "/shaders_v1.dw8spv";
+    FILE *f = std::fopen(spv_path.c_str(), "wb");
+    if (!f) return 3;
+    std::fwrite(&hdr, sizeof(hdr), 1, f);
+    std::fwrite(&e0, sizeof(e0), 1, f);
+    std::fwrite(&e1, sizeof(e1), 1, f);
+    std::fwrite(poison_spv, sizeof(poison_spv), 1, f);
+    std::fwrite(poison_spv, sizeof(poison_spv), 1, f);
+    std::fclose(f);
+
+    setenv("DW8_Y700_SIM", "1", 1);
+    setenv("DW8_VK_PREWARM_DIR", pw_dir, 1);
+    setenv("DW8_VK_VALIDATION", "1", 1);
+    setenv("DW8_SPV_STRICT_OPTIONS", "1", 1);
+
+    if (!dw8_vk_direct3d_create9(32u, 1u)) return 4;
+    dw8_vk_load_prewarm_caches(pw_dir);
+    uint32_t dev_h = 0u;
+    if (!dw8_vk_d3d9_create_device(0u, 1u, 0u, 0u, 640u, 480u, 21u, 75u, 1, &dev_h)) return 5;
+
+    auto &b = dw8::vk::backend();
+    if (b.telemetry.prewarm_spv_loaded != 0u || b.spv_strict_rejections < 2u) {
+        std::fprintf(stderr, "FAIL strict rejection: loaded=%llu rejected=%llu\n",
+                     (unsigned long long)b.telemetry.prewarm_spv_loaded,
+                     (unsigned long long)b.spv_strict_rejections);
+        return 6;
+    }
+
+    if (!dw8_vk_create_shader(101u, vs_bc.data(), static_cast<uint32_t>(vs_bc.size()), 0)) return 7;
+    if (!dw8_vk_create_shader(102u, ps_bc.data(), static_cast<uint32_t>(ps_bc.size()), 1)) return 8;
+    if (b.spv_jit_fallbacks < 2u) return 9;
+
+    // Issue actual draw + PSO build through Lavapipe + Khronos VVL
+    const uint8_t vdecl_elem[16] = {
+        0, 0, 0, 0, 3, 0, 0, 0,       // stream 0, offset 0, FLOAT4, POSITION0
+        0xFF, 0, 0, 0, 17, 0, 0, 0    // D3DDECL_END
+    };
+    dw8_vk_create_vertex_decl(1u, vdecl_elem, 1u);
+    dw8_vk_set_vertex_decl(1u);
+    dw8_vk_set_shader(101u, 0);
+    dw8_vk_set_shader(102u, 1);
+    const float tri[12] = {
+        0.0f,  0.5f, 0.5f, 1.0f,
+        0.5f, -0.5f, 0.5f, 1.0f,
+       -0.5f, -0.5f, 0.5f, 1.0f,
+    };
+    dw8_vk_begin_scene();
+    dw8_vk_clear(0u, nullptr, 1u, 0xFF102030u, 1.0f, 0u);
+    dw8_vk_draw_primitive_up(4u, 1u, tri, 16u);
+    dw8_vk_end_scene();
+    dw8_vk_present_frame(0u, 0u, 1u);
+
+    const uint64_t vuids = dw8_vk_get_vuid_count();
+    const uint64_t rejs  = b.spv_strict_rejections;
+    const uint64_t jits  = b.spv_jit_fallbacks;
+    dw8_vk_save_prewarm_caches(pw_dir);
+    dw8_vk_shutdown();
+
+    if (vuids != 0u) {
+        std::fprintf(stderr, "FAIL VUID count=%llu\n", (unsigned long long)vuids);
+        return 10;
+    }
+    std::printf("PASS tampered_rejected=%llu jit_fallbacks=%llu vuid=%llu opt_hash=0x%08X\n",
+                (unsigned long long)rejs, (unsigned long long)jits, (unsigned long long)vuids, good_opt);
+    return 0;
+}
+''',
+                    encoding="utf-8",
+                )
+                compile_cmd = [
+                    cxx, "-std=c++20", "-O2",
+                    f"-I{repo_root / 'runtime' / 'vk_adreno'}",
+                    f"-I{repo_root / 'runtime' / 'ktgl_hook'}",
+                    f"-I{repo_root / 'runtime' / 'core'}",
+                    f"-I{repo_root / 'runtime' / 'sim'}",
+                    f"-I{repo_root / 'runtime' / 'win32'}",
+                    f"-I{repo_root / 'runtime' / 'debug'}",
+                    f"-I{repo_root / 'tools' / 'shader_lift'}",
+                ]
+                if sk_a is not None and sk_a.is_file():
+                    compile_cmd.extend(["-DDW8_USE_Y700_SIM_KIT=1", f"-I{eff_sk / 'include'}"])
+                compile_cmd.extend([
+                    "-Wl,--gc-sections",
+                    "-Wl,-u,dw8_atomic_write_file",
+                    str(cpp_src),
+                    str(rt_a),
+                    str(dbg_a),
+                ])
+                if sk_a is not None and sk_a.is_file():
+                    compile_cmd.append(str(sk_a))
+                compile_cmd.extend(["-lstdc++", "-lpthread", "-lm", "-ldl", "-lz", "-o", str(bin_out)])
+
+                cr = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=60, check=False)
+                if cr.returncode != 0:
+                    errs.append(f"failed to build live vk_adreno tampered probe: {cr.stderr.strip()[-240:]}")
+                else:
+                    penv = os.environ.copy()
+                    penv["VK_ICD_FILENAMES"] = str(lvp_icd)
+                    penv["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+                    penv["DW8_VK_VALIDATION"] = "1"
+                    penv["DW8_SPV_STRICT_OPTIONS"] = "1"
+                    penv["DW8_Y700_SIM"] = "1"
+                    if eff_sk is not None and (eff_sk / "device_profile" / "y700_vk_allowlist.txt").is_file():
+                        penv["DW8_Y700_ALLOWLIST"] = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
+                    rr = subprocess.run([str(bin_out), str(pw_dir)], env=penv, capture_output=True, text=True, timeout=60, check=False)
+                    if rr.returncode != 0 or "PASS tampered_rejected=" not in rr.stdout:
+                        errs.append(
+                            f"live vk_adreno tampered-cache VVL probe failed (rc={rr.returncode}): "
+                            f"{(rr.stdout + ' ' + rr.stderr).strip()[-240:]}"
+                        )
+                    else:
+                        live_note = rr.stdout.strip()
+
+    ok = len(errs) == 0
+    detail = f"{vvl_note} | {live_note}" if ok else "; ".join(errs)
+    return make_check("M2.2", "vk_strict_options_jit_fallback_vvl", ok, detail=detail, scope_tier="core")
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2 active; M2.3..M2.11 plug in here)
 # ---------------------------------------------------------------------------
 
 def _run_m2_0_checks(ctx: dict) -> List[dict]:
@@ -1420,9 +2097,24 @@ def _run_m2_1_checks(ctx: dict) -> List[dict]:
     ]
 
 
+def _run_m2_2_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m22_m3_sh_mtime_and_apk_step5_guard(repo_root),
+        check_m22_frozen_dw8spv_v2_dual_key(repo_root),
+        check_m22_taint_5cat_selftest(repo_root),
+        check_m22_vk_strict_options_and_vvl(
+            repo_root,
+            sim_kit=ctx.get("sim_kit"),
+            vvl_summary_path=ctx.get("vvl_summary"),
+        ),
+    ]
+
+
 MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
+    "M2.2": _run_m2_2_checks,
 }
 
 

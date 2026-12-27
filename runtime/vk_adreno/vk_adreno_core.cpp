@@ -1019,6 +1019,8 @@ void destroy_device_objects(AdrenoBackend &b, bool keep_cpu_shadows) {
     if (!keep_cpu_shadows) {
         b.shaders.clear();
         b.prewarm_spv.clear();
+        b.spv_strict_rejections = 0;
+        b.spv_jit_fallbacks = 0;
     }
 
     auto destroy_mod = [&](VkShaderModule &m) {
@@ -2370,6 +2372,46 @@ void apply_drs_resize_now(AdrenoBackend &b, int target_level, int want_drs, bool
     if (dw8_watchdog_set_exempt) dw8_watchdog_set_exempt(DW8_WD_EXEMPT_DRS_RESIZE, 0);
 }
 
+bool spv_strict_options_enabled() {
+    const char *v = std::getenv("DW8_SPV_STRICT_OPTIONS");
+    if (!v || !v[0]) return true; /* Default 1 (enabled) per Phase B M2.2 spec */
+    if (std::strcmp(v, "0") == 0 ||
+        std::strcmp(v, "false") == 0 || std::strcmp(v, "FALSE") == 0 ||
+        std::strcmp(v, "off") == 0   || std::strcmp(v, "OFF") == 0 ||
+        std::strcmp(v, "no") == 0    || std::strcmp(v, "NO") == 0) {
+        return false;
+    }
+    return true;
+}
+
+dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32) {
+    dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
+    opts.sim_quantize_fp16 = sim_q16 ? 1u : 0u;
+    if (out_opt_hash32) {
+        *out_opt_hash32 = dw8_vk_compute_spv_options_hash32(&opts);
+    }
+    return opts;
+}
+
+CachedSpvEntry *find_prewarm_spv_entry(AdrenoBackend &b, uint64_t bytecode_hash64,
+                                       uint32_t expected_opt_hash32, bool strict_opts) {
+    auto it = b.prewarm_spv.find(SpvCacheKey{bytecode_hash64, expected_opt_hash32});
+    if (it != b.prewarm_spv.end() && !it->second.spv.empty()) {
+        if (!strict_opts || (it->second.options_hash32 != 0u &&
+                             it->second.options_hash32 == expected_opt_hash32)) {
+            return &it->second;
+        }
+    }
+    if (!strict_opts) {
+        for (auto &kv : b.prewarm_spv) {
+            if (kv.first.bytecode_hash64 == bytecode_hash64 && !kv.second.spv.empty()) {
+                return &kv.second;
+            }
+        }
+    }
+    return nullptr;
+}
+
 } /* namespace dw8::vk */
 
 extern "C" {
@@ -3135,7 +3177,7 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
 
     uint32_t drv_ver = b.phys_props.driverVersion ? b.phys_props.driverVersion : DW8_VK_DRIVER_VERSION;
 
-    /* 1. Load driver_version-keyed shaders_v1.dw8spv */
+    /* 1. Load driver_version-keyed shaders_v1.dw8spv (frozen v2 16B+64B, dual-keyed by (hash64, options_hash32)) */
     auto check_magic = [](const void *buf, size_t len, uint32_t expected) -> bool {
         if (dw8_validate_magic_u32) {
             uint32_t exp_local = expected;
@@ -3146,6 +3188,11 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
         std::memcpy(&got, buf, sizeof(uint32_t));
         return got == expected;
     };
+    const bool strict_spv_opts = spv_strict_options_enabled();
+    const bool sim_q16_load = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
+    uint32_t expected_opt_hash32 = 0u;
+    (void)make_runtime_spv_options(sim_q16_load, &expected_opt_hash32);
+
     fs::path spv_path = dir / "shaders_v1.dw8spv";
     if (fs::is_regular_file(spv_path)) {
         std::ifstream ifs(spv_path, std::ios::binary | std::ios::ate);
@@ -3162,27 +3209,59 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                 size_t tbl_end = sizeof(hdr) + hdr.entry_count * sizeof(dw8_spv_cache_entry_t);
                 if (tbl_end <= sz) {
                     const auto *tbl = reinterpret_cast<const dw8_spv_cache_entry_t *>(raw.data() + sizeof(hdr));
+                    uint32_t rejected_this_load = 0u;
                     for (uint32_t i = 0; i < hdr.entry_count; ++i) {
                         const auto &te = tbl[i];
-                        if (te.spv_byte_offset + te.spv_word_count * 4ULL <= sz) {
-                            CachedSpvEntry ce;
-                            ce.bytecode_hash64 = te.bytecode_hash64;
-                            ce.options_hash32 = te.options_hash32;
-                            ce.is_ps = te.is_ps;
-                            ce.input_mask = te.input_mask;
-                            ce.output_mask = te.output_mask;
-                            ce.sampler_mask = te.sampler_mask;
-                            ce.cube_sampler_mask = te.cube_sampler_mask;
-                            ce.vol_sampler_mask = te.vol_sampler_mask;
-                            ce.ubo_vec4_count = te.ubo_vec4_count;
-                            ce.vs_out_loc_mask = te.vs_out_loc_mask;
-                            ce.ps_in_loc_mask = te.ps_in_loc_mask;
-                            ce.flags = te.flags;
-                            ce.spv.resize(te.spv_word_count);
-                            std::memcpy(ce.spv.data(), raw.data() + te.spv_byte_offset, te.spv_word_count * 4u);
-                            b.prewarm_spv[ce.bytecode_hash64] = std::move(ce);
-                            b.telemetry.prewarm_spv_loaded++;
+                        if (te.spv_word_count < 5u || (te.spv_byte_offset & 3u) != 0u ||
+                            te.spv_byte_offset < tbl_end ||
+                            te.spv_byte_offset + te.spv_word_count * 4ULL > sz) {
+                            b.spv_strict_rejections++;
+                            rejected_this_load++;
+                            continue;
                         }
+                        uint32_t spv_magic = 0u;
+                        std::memcpy(&spv_magic, raw.data() + te.spv_byte_offset, sizeof(spv_magic));
+                        if (spv_magic != 0x07230203u) {
+                            b.spv_strict_rejections++;
+                            rejected_this_load++;
+                            continue;
+                        }
+                        if (strict_spv_opts &&
+                            (te.options_hash32 == 0u || te.options_hash32 != expected_opt_hash32)) {
+                            b.spv_strict_rejections++;
+                            rejected_this_load++;
+                            if (rejected_this_load <= 4u) {
+                                std::fprintf(stderr,
+                                             "[vk_adreno] DW8_SPV_STRICT_OPTIONS=1: rejected .dw8spv v2 entry "
+                                             "hash=0x%016llX opt_hash=0x%08X (expected 0x%08X); will fallback to JIT\n",
+                                             static_cast<unsigned long long>(te.bytecode_hash64),
+                                             te.options_hash32, expected_opt_hash32);
+                            }
+                            continue;
+                        }
+                        CachedSpvEntry ce;
+                        ce.bytecode_hash64 = te.bytecode_hash64;
+                        ce.options_hash32 = te.options_hash32;
+                        ce.is_ps = te.is_ps;
+                        ce.input_mask = te.input_mask;
+                        ce.output_mask = te.output_mask;
+                        ce.sampler_mask = te.sampler_mask;
+                        ce.cube_sampler_mask = te.cube_sampler_mask;
+                        ce.vol_sampler_mask = te.vol_sampler_mask;
+                        ce.ubo_vec4_count = te.ubo_vec4_count;
+                        ce.vs_out_loc_mask = te.vs_out_loc_mask;
+                        ce.ps_in_loc_mask = te.ps_in_loc_mask;
+                        ce.flags = te.flags;
+                        ce.spv.resize(te.spv_word_count);
+                        std::memcpy(ce.spv.data(), raw.data() + te.spv_byte_offset, te.spv_word_count * 4u);
+                        SpvCacheKey key{ce.bytecode_hash64, ce.options_hash32};
+                        b.prewarm_spv[key] = std::move(ce);
+                        b.telemetry.prewarm_spv_loaded++;
+                    }
+                    if (rejected_this_load > 4u) {
+                        std::fprintf(stderr,
+                                     "[vk_adreno] DW8_SPV_STRICT_OPTIONS=1: rejected %u total stale/tampered .dw8spv v2 entries\n",
+                                     rejected_this_load);
                     }
                 }
             }
@@ -3309,27 +3388,32 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
     const bool sim_q16_active = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
     const bool allow_save_q16 = (env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV") != 0);
     if (!b.prewarm_spv.empty() && (!sim_q16_active || allow_save_q16)) {
-        std::vector<uint64_t> hashes;
-        hashes.reserve(b.prewarm_spv.size());
+        uint32_t fallback_opt_hash32 = 0u;
+        (void)make_runtime_spv_options(sim_q16_active, &fallback_opt_hash32);
+        std::vector<SpvCacheKey> keys;
+        keys.reserve(b.prewarm_spv.size());
         for (const auto &kv : b.prewarm_spv) {
-            if (!kv.second.spv.empty()) hashes.push_back(kv.first);
+            if (!kv.second.spv.empty() && kv.second.options_hash32 != 0u) {
+                keys.push_back(kv.first);
+            }
         }
-        std::sort(hashes.begin(), hashes.end());
-        if (!hashes.empty()) {
+        std::sort(keys.begin(), keys.end());
+        if (!keys.empty()) {
             const uint32_t spv_drv_ver = b.sim_mode ? DW8_VK_DRIVER_VERSION : drv_ver;
             dw8_spv_cache_header_t hdr{};
             hdr.magic = DW8_SPV_CACHE_MAGIC;
             hdr.version = DW8_SPV_CACHE_VERSION;
             hdr.driver_version = spv_drv_ver;
-            hdr.entry_count = static_cast<uint32_t>(hashes.size());
+            hdr.entry_count = static_cast<uint32_t>(keys.size());
 
-            std::vector<dw8_spv_cache_entry_t> tbl(hashes.size());
+            std::vector<dw8_spv_cache_entry_t> tbl(keys.size());
             uint32_t cur_off = static_cast<uint32_t>(sizeof(hdr) + tbl.size() * sizeof(dw8_spv_cache_entry_t));
-            for (size_t i = 0; i < hashes.size(); ++i) {
-                const CachedSpvEntry &ce = b.prewarm_spv.at(hashes[i]);
+            for (size_t i = 0; i < keys.size(); ++i) {
+                const CachedSpvEntry &ce = b.prewarm_spv.at(keys[i]);
                 auto &te = tbl[i];
+                std::memset(&te, 0, sizeof(te));
                 te.bytecode_hash64 = ce.bytecode_hash64;
-                te.options_hash32 = ce.options_hash32;
+                te.options_hash32 = ce.options_hash32 ? ce.options_hash32 : fallback_opt_hash32;
                 te.is_ps = ce.is_ps;
                 te.input_mask = ce.input_mask;
                 te.output_mask = ce.output_mask;
@@ -3352,8 +3436,8 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
             };
             append_bytes(&hdr, sizeof(hdr));
             append_bytes(tbl.data(), tbl.size() * sizeof(dw8_spv_cache_entry_t));
-            for (uint64_t h : hashes) {
-                const CachedSpvEntry &ce = b.prewarm_spv.at(h);
+            for (const SpvCacheKey &k : keys) {
+                const CachedSpvEntry &ce = b.prewarm_spv.at(k);
                 append_bytes(ce.spv.data(), ce.spv.size() * 4u);
             }
             (void)atomic_write_cache(dir / "shaders_v1.dw8spv", spv_buf.data(), spv_buf.size(),

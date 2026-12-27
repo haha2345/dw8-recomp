@@ -48,8 +48,16 @@ def _atomic_write_bytes(path: str, data: bytes) -> None:
     os.replace(tmp_path, path)
 
 
-def parse_spv_cache(path: str) -> Tuple[int, Dict[int, Tuple[tuple, bytes]], int]:
-    """Return (driver_version, {bytecode_hash64: (entry_fields, spv_bytes)}, corrupt_count)."""
+SpvDualKey = Tuple[int, int]
+
+
+def parse_spv_cache(path: str) -> Tuple[int, Dict[SpvDualKey, Tuple[tuple, bytes]], int]:
+    """Return (driver_version, {(bytecode_hash64, options_hash32): (entry_fields, spv_bytes)}, corrupt_count).
+
+    Frozen .dw8spv v2 contract (RT-02 / NEW-B04):
+      - 16 B header: magic == 0x56505338 ('8SPV'), version == 2
+      - 64 B entry (<Q13I4x): options_hash32 MUST be non-zero; options_hash32 == 0 is flagged/rejected as corrupt.
+    """
     with open(path, "rb") as f:
         raw = f.read()
 
@@ -64,16 +72,20 @@ def parse_spv_cache(path: str) -> Tuple[int, Dict[int, Tuple[tuple, bytes]], int
     if tbl_end > len(raw):
         return driver_version, {}, 1
 
-    entries: Dict[int, Tuple[tuple, bytes]] = {}
+    entries: Dict[SpvDualKey, Tuple[tuple, bytes]] = {}
     corrupt = 0
     for i in range(entry_count):
         off = SPV_HDR_STRUCT.size + i * SPV_ENT_STRUCT.size
         fields = SPV_ENT_STRUCT.unpack_from(raw, off)
         bhash = fields[0]
+        opt_h = fields[1]
         spv_off = fields[12]
         spv_wc = fields[13]
         spv_len = spv_wc * 4
 
+        if opt_h == 0:
+            corrupt += 1
+            continue
         if spv_wc < 5 or (spv_off & 3) != 0 or spv_off < tbl_end or spv_off + spv_len > len(raw):
             corrupt += 1
             continue
@@ -81,23 +93,39 @@ def parse_spv_cache(path: str) -> Tuple[int, Dict[int, Tuple[tuple, bytes]], int
         if U32_STRUCT.unpack_from(spv_bytes, 0)[0] != SPIRV_WORD_MAGIC:
             corrupt += 1
             continue
-        entries[bhash] = (fields, spv_bytes)
+        entries[(bhash, opt_h)] = (fields, spv_bytes)
 
     return driver_version, entries, corrupt
 
 
-def build_spv_cache(driver_version: int, entries: Dict[int, Tuple[tuple, bytes]]) -> bytes:
-    """Serialize deduplicated SPIR-V entries deterministically sorted by bytecode_hash64."""
-    sorted_hashes = sorted(entries.keys())
-    tbl_offset = SPV_HDR_STRUCT.size + len(sorted_hashes) * SPV_ENT_STRUCT.size
+def build_spv_cache(driver_version: int, entries: Dict[SpvDualKey, Tuple[tuple, bytes]]) -> bytes:
+    """Serialize deduplicated SPIR-V entries deterministically sorted by (bytecode_hash64, options_hash32)."""
+    sorted_keys: List[SpvDualKey] = []
+    for raw_k, (fields, _spv_bytes) in entries.items():
+        if isinstance(raw_k, tuple):
+            bhash, opt_h = int(raw_k[0]), int(raw_k[1])
+        else:
+            bhash, opt_h = int(raw_k), int(fields[1])
+        if opt_h == 0:
+            raise ValueError(f"Refusing to serialize .dw8spv v2 entry with options_hash32 == 0 (hash=0x{bhash:016X})")
+        sorted_keys.append((bhash, opt_h))
+    sorted_keys.sort()
 
-    hdr = SPV_HDR_STRUCT.pack(SPV_CACHE_MAGIC, SPV_CACHE_VERSION, driver_version, len(sorted_hashes))
+    # Map normalized dual keys back to entries
+    norm_entries: Dict[SpvDualKey, Tuple[tuple, bytes]] = {}
+    for raw_k, val in entries.items():
+        k = (int(raw_k[0]), int(raw_k[1])) if isinstance(raw_k, tuple) else (int(raw_k), int(val[0][1]))
+        norm_entries[k] = val
+
+    tbl_offset = SPV_HDR_STRUCT.size + len(sorted_keys) * SPV_ENT_STRUCT.size
+
+    hdr = SPV_HDR_STRUCT.pack(SPV_CACHE_MAGIC, SPV_CACHE_VERSION, driver_version, len(sorted_keys))
     tbl_parts: List[bytes] = []
     blob_parts: List[bytes] = []
     cur_off = tbl_offset
 
-    for h in sorted_hashes:
-        fields, spv_bytes = entries[h]
+    for k in sorted_keys:
+        fields, spv_bytes = norm_entries[k]
         spv_wc = len(spv_bytes) // 4
         # fields = (bhash, opt_h, is_ps, in_m, out_m, samp_m, cube_m, vol_m,
         #           ubo_cnt, vs_out, ps_in, flags, old_off, old_wc)
@@ -231,7 +259,7 @@ def merge_prewarm_dirs(
     merge_all_drivers: bool = True,
 ) -> dict:
     """Merge N shard prewarm directories atomically into out_dir."""
-    merged_spv: Dict[int, Tuple[tuple, bytes]] = {}
+    merged_spv: Dict[SpvDualKey, Tuple[tuple, bytes]] = {}
     merged_pso_by_drv: Dict[int, Dict[bytes, bytes]] = {}
     spv_dups = 0
     pso_dups = 0

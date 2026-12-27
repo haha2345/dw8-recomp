@@ -286,15 +286,17 @@ struct SsaValue {
     SsaType  type      = SsaType::Vec4F32;
     PrecBank precision = BANK_FP32;
     uint32_t source_insn = 0u;
-    uint8_t  taint_flags = 0u; /* bit0=depth, bit1=coord, bit2=shadow, bit3=water_refl */
+    uint8_t  taint_flags = 0u; /* bit0=depth, bit1=coord, bit2=shadow, bit3=water_refl, bit4=precise, bit5=conservative */
 };
 
 enum TaintFlag : uint8_t {
-    TAINT_NONE       = 0u,
-    TAINT_DEPTH      = 1u << 0,
-    TAINT_COORD      = 1u << 1,
-    TAINT_SHADOW     = 1u << 2,
-    TAINT_WATER_REFL = 1u << 3
+    TAINT_NONE         = 0u,
+    TAINT_DEPTH        = 1u << 0,
+    TAINT_COORD        = 1u << 1,
+    TAINT_SHADOW       = 1u << 2,
+    TAINT_WATER_REFL   = 1u << 3,
+    TAINT_PRECISE      = 1u << 4,
+    TAINT_CONSERVATIVE = 1u << 5
 };
 
 struct SsaInst {
@@ -333,10 +335,16 @@ struct Fp16Options {
 };
 
 struct Fp16Analysis {
-    bool     enabled     = false;
-    uint32_t num_temps   = 0u;
-    bool     any_r_temp  = false;
-    bool     any_hr_temp = false;
+    bool     enabled                 = false;
+    uint32_t num_temps               = 0u;
+    bool     any_r_temp              = false;
+    bool     any_hr_temp             = false;
+    uint32_t water_2d_samp_mask      = 0u;
+    uint32_t cube_samp_mask          = 0u;
+    uint32_t rdef_fixed_point_iters  = 0u;
+    uint32_t taint_fixed_point_iters = 0u;
+    bool     has_conservative_cf_rel = false;
+    bool     is_water_cube_ps        = false;
 
     /* Indexed by [insn_idx][0..3] */
     std::vector<std::array<uint8_t, 4>> def_bank;

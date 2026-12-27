@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.1` ✅，`2/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.2` ✅，`3/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -48,9 +48,9 @@
   - **改动**：新 `tools/lift/verify_chunk_equivalence.py`；改 `cg_cluster.py`、`dw8_lift.py`、`build_lifted.sh`、`build_android_arm64.sh`、`build_apk.sh`（Gate 7）、`run_arm64_qemu_test.sh`、`run_phase_{a,b}_all_gates.py`、`check_arm64_isa.sh`、`check_y700_arm64_isa.sh`；重产 `generated/chunks/*` 并刷 `m164b`。
   - **实测 PASS**：`80` TU（`79` 块，最大 `2.76 MiB`），`25,901/25,901` SHA-256/`llvm-nm` 全等；编译 `82.06s` vs `270.23s`（**`3.293×`**）；BOLT `functions`/`cdsort` `74.21M<=74.45M`、`m164b` 7/7 齐 `e2a0e1ef`；MOPS `8/8×2` 双盲 PASS、`SVE=0 MOPS=0 CSSC=0`；`--phase-a` `32/32`、`M2.0–2.1` `11/11` PASS。
 
-- [ ] **`M2.2`：冻结 `.dw8spv v2` 双键、`m3.sh` mtime 与 FP16 污点完备（`WP-B2a` | `P1-06/08`, `NEW-B04`）**
-  - **改动**：改 `tools/shader_lift/{sm3_spv_emit.{h,cpp},sm3_ir.cpp,dw8_shader_lift_cli.cpp}`、[m3.sh:17-20](../host_pc/modules.d/m3.sh#L17-L20)、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`、`build_apk.sh`。
-  - **DoD**：`m3.sh:17-20` 补 `sm3_ir.cpp`/`sm3_spv_emit.h` mtime；冻结 `.dw8spv` v2 `16B`（`0x56505338` `"8SPV"`）+`64B` 布局（禁升 v3 或写 `uuid`），复用 `options_hash32` 写非零 `fnv1a32(canonical_opts||DW8_SM3_EMITTER_SCHEMA_VER)` 升 `(hash64,options_hash32)` 双键查表/合并（篡改拒收并 JIT `VUID==0`）；`dw8_vk_default_prewarm_opts()` 统一 CLI/JIT，补 `TAINT_PRECISE` 反向传播、循环不动点、`CALL`/相对寻址保守降级与 `water_2d_samp_mask`（5 类自测、`spirv-val` 100%、`OpTypeFloat 16==0`、`options_hash32==0` 为 `0`、68 cube PS `0` `RelaxedPrecision`）。
+- [x] **`M2.2`：冻结 `.dw8spv v2` 双键、`m3.sh` mtime 与 FP16 污点完备（`WP-B2a` | `P1-06/08`, `NEW-B04`）**
+  - **改动**：改 `tools/shader_lift/{sm3_spv_emit.{h,cpp},sm3_ir.{h,cpp},dw8_shader_lift_cli.cpp}`、[m3.sh:17-20](../host_pc/modules.d/m3.sh#L17-L20)、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`、`build_apk.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
+  - **实测 PASS**：冻结 v2 `16B+64B`（`0x56505338`，`opt_hash=0x35B791AB`）；5 类污点自测全绿，`950/950` `spirv-val` 100%、`OpTypeFloat 16=0`、`options_hash32==0` 为 `0`、`68/68` cube PS `0` `RelaxedPrecision`；篡改回退 JIT 与 `--mode vvl` 均 `VUID=0`；`--phase-a` `32/32`、`M2.0–2.2` `15/15`、`test_phase_b_gates.py` `26/26` PASS。
 
 - [ ] **`M2.3`：`LINKDATA` 大块流式与 `RES/DLC` / `DPK` 全量着色器提取（`WP-B2b` | `P1-06`）**
   - **改动**：新 `tools/shader_lift/test_extractor.py`；改 `extract_dw8_shaders.py`（复用 `tools/pack_dlc.py` `DW8DPK01` TOC）。

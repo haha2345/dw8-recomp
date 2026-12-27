@@ -611,6 +611,26 @@ struct ShaderObj {
     std::vector<uint32_t> bytecode;
 };
 
+struct SpvCacheKey {
+    uint64_t bytecode_hash64 = 0;
+    uint32_t options_hash32 = 0;
+    bool operator==(const SpvCacheKey &o) const {
+        return bytecode_hash64 == o.bytecode_hash64 && options_hash32 == o.options_hash32;
+    }
+    bool operator<(const SpvCacheKey &o) const {
+        if (bytecode_hash64 != o.bytecode_hash64) return bytecode_hash64 < o.bytecode_hash64;
+        return options_hash32 < o.options_hash32;
+    }
+};
+
+struct SpvCacheKeyHash {
+    size_t operator()(const SpvCacheKey &k) const {
+        uint64_t h = k.bytecode_hash64;
+        h ^= static_cast<uint64_t>(k.options_hash32) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return static_cast<size_t>(h);
+    }
+};
+
 struct CachedSpvEntry {
     uint64_t bytecode_hash64 = 0;
     uint32_t options_hash32 = 0;
@@ -784,7 +804,9 @@ struct AdrenoBackend {
     std::unordered_map<uint32_t, TextureObj> textures;
     std::unordered_map<uint32_t, ShaderObj> shaders;
     std::unordered_map<uint32_t, VertexDeclObj> vdecls;
-    std::unordered_map<uint64_t, CachedSpvEntry> prewarm_spv;
+    std::unordered_map<SpvCacheKey, CachedSpvEntry, SpvCacheKeyHash> prewarm_spv;
+    uint64_t spv_strict_rejections = 0;
+    uint64_t spv_jit_fallbacks = 0;
     std::unordered_map<PsoKey, VkPipeline, PsoKeyHash> pso_cache;
     std::vector<PsoKey> prewarm_pso_keys;
     std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> prewarm_pso_attrs;
@@ -911,6 +933,10 @@ void emit_breadcrumb_fill(AdrenoBackend &b, VkCommandBuffer cmd, uint32_t slot_i
 void dump_device_fault_and_breadcrumbs(AdrenoBackend &b, const char *reason);
 void reset_depth_copy_meta(TextureObj &t);
 void apply_drs_resize_now(AdrenoBackend &b, int target_level, int want_drs, bool force_recreate_rt);
+bool spv_strict_options_enabled();
+dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32 = nullptr);
+CachedSpvEntry *find_prewarm_spv_entry(AdrenoBackend &b, uint64_t bytecode_hash64,
+                                       uint32_t expected_opt_hash32, bool strict_opts);
 
 } /* namespace dw8::vk */
 
