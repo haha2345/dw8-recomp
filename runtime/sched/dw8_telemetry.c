@@ -41,6 +41,55 @@ static int             g_poll_stop = 0;
 static uint32_t        g_poll_interval_ms = DW8_TELEMETRY_DEFAULT_POLL_MS;
 static uint64_t        g_last_tel_log_ns = 0ull;
 
+/* Honest EACCES/EPERM degradation & Android BatteryManager fallback state */
+static int             g_sysfs_eacces_warned = 0;
+static int             g_force_eacces_test = 0;
+static int             g_android_bat_valid = 0;
+static float           g_android_bat_temp_c = -1.0f;
+static int             g_android_bat_charging = 0;
+static int             g_android_bat_bypass = 0;
+
+const char *dw8_telemetry_source_name(dw8_telemetry_source_t src) {
+    switch (src) {
+        case DW8_TEL_SRC_SIM:         return "SIM";
+        case DW8_TEL_SRC_SYSFS:       return "SYSFS";
+        case DW8_TEL_SRC_ANDROID_API: return "ANDROID_API";
+        case DW8_TEL_SRC_DEGRADED:    return "DEGRADED";
+        default:                      return "DEGRADED";
+    }
+}
+
+void dw8_telemetry_push_android_battery(int temp_decideg_c, int is_charging, int is_bypass) {
+    pthread_mutex_lock(&g_tel_mtx);
+    g_android_bat_valid    = 1;
+    g_android_bat_temp_c   = (float)((double)temp_decideg_c * 0.1);
+    g_android_bat_charging = is_charging ? 1 : 0;
+    g_android_bat_bypass   = is_bypass ? 1 : 0;
+    pthread_mutex_unlock(&g_tel_mtx);
+}
+
+void dw8_telemetry_set_force_eacces_for_test(int enable) {
+    __atomic_store_n(&g_force_eacces_test, enable ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void dw8_telemetry_reset_eacces_warn_for_test(void) {
+    __atomic_store_n(&g_sysfs_eacces_warned, 0, __ATOMIC_RELEASE);
+}
+
+static void warn_sysfs_eacces_once(const char *path, int err) {
+    int prev = __atomic_exchange_n(&g_sysfs_eacces_warned, 1, __ATOMIC_ACQ_REL);
+    if (prev != 0) return;
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_WARN, "DW8Telemetry",
+                        "WARN: sysfs EACCES/EPERM (%s, errno=%d) -> DEGRADED",
+                        path ? path : "(null)", err);
+#else
+    fprintf(stderr,
+            "[DW8Telemetry] WARN: sysfs EACCES/EPERM (%s, errno=%d) -> DEGRADED\n",
+            path ? path : "(null)", err);
+#endif
+}
+
 static uint64_t tel_monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -49,6 +98,11 @@ static uint64_t tel_monotonic_ns(void) {
 
 static int read_direct_sysfs_str(const char *path, char *out, size_t cap) {
     if (!path || !out || cap == 0u) return -1;
+    if (__atomic_load_n(&g_force_eacces_test, __ATOMIC_ACQUIRE)) {
+        errno = EACCES;
+        warn_sysfs_eacces_once(path, EACCES);
+        return -1;
+    }
     if (dw8_y700_sim_is_enabled()) {
         if (dw8_y700_sim_read_sysfs(path, out, cap) == 0) {
             size_t len = strlen(out);
@@ -61,8 +115,15 @@ static int read_direct_sysfs_str(const char *path, char *out, size_t cap) {
         return -1;
     }
 
+    errno = 0;
     FILE *fp = fopen(path, "r");
-    if (!fp) return -1;
+    if (!fp) {
+        int err = errno;
+        if (err == EACCES || err == EPERM) {
+            warn_sysfs_eacces_once(path, err);
+        }
+        return -1;
+    }
     if (!fgets(out, (int)cap, fp)) {
         fclose(fp);
         return -1;
@@ -92,7 +153,7 @@ static float read_tz_celsius(int zone, int *ok_flag) {
     int64_t mc = 0;
     if (read_direct_sysfs_i64(path, &mc) != 0) {
         if (ok_flag) *ok_flag = 0;
-        return 0.0f;
+        return -1.0f;
     }
     if (ok_flag) *ok_flag = 1;
     return (float)((double)mc * 0.001);
@@ -116,11 +177,20 @@ static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapsh
     dw8_governor_action_t next = g_gov_state;
     next.prefer_power_efficiency = 1; /* Default on Y700 */
 
-    int critical = (snap->battery_temp_c >= DW8_THERM_CRIT_BATTERY_C) ||
-                   (snap->skin_max_c     >= DW8_THERM_CRIT_SKIN_C);
-    int elevated = (snap->battery_temp_c >= DW8_THERM_WARN_BATTERY_C) ||
-                   (snap->skin_max_c     >= DW8_THERM_WARN_SKIN_C) ||
-                   (snap->power_w        >  DW8_POWER_LIMIT_WATTS);
+    /* Never falsely claim NORMAL or "cooled down" from missing/sentinel (-1.0f) telemetry */
+    if (!snap->telemetry_valid || snap->telemetry_source == DW8_TEL_SRC_DEGRADED) {
+        g_cooldown_streak = 0;
+        return next;
+    }
+
+    int bat_valid  = (snap->battery_temp_c >= 0.0f);
+    int skin_valid = (snap->skin_max_c >= 0.0f);
+
+    int critical = (bat_valid  && snap->battery_temp_c >= DW8_THERM_CRIT_BATTERY_C) ||
+                   (skin_valid && snap->skin_max_c     >= DW8_THERM_CRIT_SKIN_C);
+    int elevated = (bat_valid  && snap->battery_temp_c >= DW8_THERM_WARN_BATTERY_C) ||
+                   (skin_valid && snap->skin_max_c     >= DW8_THERM_WARN_SKIN_C) ||
+                   (snap->power_w > DW8_POWER_LIMIT_WATTS);
 
     if (critical) {
         g_cooldown_streak = 0;
@@ -131,8 +201,8 @@ static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapsh
         g_cooldown_streak = 0;
         /* Keep DRS+SGSR until critical band recovers below elevated hysteresis */
         if (g_gov_state.level == DW8_THERM_LEVEL_CRITICAL &&
-            (snap->battery_temp_c >= (DW8_THERM_CRIT_BATTERY_C - 0.5f) ||
-             snap->skin_max_c     >= (DW8_THERM_CRIT_SKIN_C - 0.5f))) {
+            ((bat_valid  && snap->battery_temp_c >= (DW8_THERM_CRIT_BATTERY_C - 0.5f)) ||
+             (skin_valid && snap->skin_max_c     >= (DW8_THERM_CRIT_SKIN_C - 0.5f)))) {
             next.level            = DW8_THERM_LEVEL_CRITICAL;
             next.enable_fdm_32x32 = 1;
             next.enable_drs_sgsr  = 1;
@@ -142,9 +212,13 @@ static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapsh
             next.enable_drs_sgsr  = 0;
         }
     } else {
-        int below_recover = (snap->battery_temp_c <= (DW8_THERM_WARN_BATTERY_C - 0.8f)) &&
-                            (snap->skin_max_c     <= (DW8_THERM_WARN_SKIN_C - 1.0f)) &&
-                            (snap->power_w        <= (DW8_POWER_LIMIT_WATTS - 0.5f));
+        int bat_cool  = bat_valid  && (snap->battery_temp_c <= (DW8_THERM_WARN_BATTERY_C - 0.8f));
+        int skin_cool = skin_valid && (snap->skin_max_c     <= (DW8_THERM_WARN_SKIN_C - 1.0f));
+        int pwr_cool  = (snap->power_w <= (DW8_POWER_LIMIT_WATTS - 0.5f));
+        int below_recover = (bat_valid || skin_valid) &&
+                            (!bat_valid || bat_cool) &&
+                            (!skin_valid || skin_cool) &&
+                            pwr_cool;
         if (g_gov_state.level == DW8_THERM_LEVEL_NORMAL) {
             next.level            = DW8_THERM_LEVEL_NORMAL;
             next.enable_fdm_32x32 = 0;
@@ -168,8 +242,22 @@ int dw8_telemetry_init(void) {
     pthread_mutex_lock(&g_tel_mtx);
     if (!g_tel_inited) {
         memset(&g_latest, 0, sizeof(g_latest));
+        g_latest.battery_temp_c  = -1.0f;
+        g_latest.skin_front_c    = -1.0f;
+        g_latest.skin_back_c     = -1.0f;
+        g_latest.skin_user_c     = -1.0f;
+        g_latest.skin_max_c      = -1.0f;
+        g_latest.soc_ap_c        = -1.0f;
+        g_latest.cpu_prime_max_c = -1.0f;
+        g_latest.gpu_max_c       = -1.0f;
+        g_latest.telemetry_valid = 0;
+        g_latest.telemetry_source = DW8_TEL_SRC_DEGRADED;
         snprintf(g_latest.gpu_model, sizeof(g_latest.gpu_model), "Adreno840v2");
         snprintf(g_latest.battery_status, sizeof(g_latest.battery_status), "Unknown");
+        g_android_bat_valid = 0;
+        g_android_bat_temp_c = -1.0f;
+        g_android_bat_charging = 0;
+        g_android_bat_bypass = 0;
         g_gov_state.prefer_power_efficiency = 1;
         g_gov_state.enable_fdm_32x32        = 0;
         g_gov_state.enable_drs_sgsr         = 0;
@@ -210,24 +298,50 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
             ok_bat = 1;
         }
     }
-    snap.battery_temp_c = ok_bat ? bat_c : 0.0f;
+    snap.battery_temp_c = ok_bat ? bat_c : -1.0f;
 
     /* Skin temperatures: tz60 (front), tz61 (back), tz65 (user) */
     int ok_f = 0, ok_b = 0, ok_u = 0;
     snap.skin_front_c = read_tz_celsius(60, &ok_f);
     snap.skin_back_c  = read_tz_celsius(61, &ok_b);
     snap.skin_user_c  = read_tz_celsius(65, &ok_u);
-    float smax = 0.0f;
-    if (ok_f && snap.skin_front_c > smax) smax = snap.skin_front_c;
-    if (ok_b && snap.skin_back_c  > smax) smax = snap.skin_back_c;
-    if (ok_u && snap.skin_user_c  > smax) smax = snap.skin_user_c;
-    snap.skin_max_c = smax;
+    int any_skin = 0;
+    float smax = -1.0f;
+    if (ok_f && (!any_skin || snap.skin_front_c > smax)) { smax = snap.skin_front_c; any_skin = 1; }
+    if (ok_b && (!any_skin || snap.skin_back_c  > smax)) { smax = snap.skin_back_c;  any_skin = 1; }
+    if (ok_u && (!any_skin || snap.skin_user_c  > smax)) { smax = snap.skin_user_c;  any_skin = 1; }
+    snap.skin_max_c = any_skin ? smax : -1.0f;
 
     /* SoC / Prime CPU / GPU thermal zones (skip non-temp zones like tz59/tz74/bcl) */
     int ok_ap = 0;
     snap.soc_ap_c        = read_tz_celsius(81, &ok_ap);
-    snap.cpu_prime_max_c = read_max_tz_range(24, 27, snap.soc_ap_c);
-    snap.gpu_max_c       = read_max_tz_range(36, 46, snap.soc_ap_c);
+    snap.cpu_prime_max_c = read_max_tz_range(24, 27, ok_ap ? snap.soc_ap_c : -1.0f);
+    snap.gpu_max_c       = read_max_tz_range(36, 46, ok_ap ? snap.soc_ap_c : -1.0f);
+
+    int any_sysfs_temp = (ok_bat || any_skin || ok_ap ||
+                          snap.cpu_prime_max_c >= 0.0f || snap.gpu_max_c >= 0.0f);
+    if (any_sysfs_temp) {
+        snap.telemetry_valid  = 1;
+        snap.telemetry_source = snap.simulated ? DW8_TEL_SRC_SIM : DW8_TEL_SRC_SYSFS;
+    } else {
+        pthread_mutex_lock(&g_tel_mtx);
+        int ab_valid = g_android_bat_valid;
+        float ab_temp = g_android_bat_temp_c;
+        int ab_chg = g_android_bat_charging;
+        int ab_bypass = g_android_bat_bypass;
+        pthread_mutex_unlock(&g_tel_mtx);
+        if (ab_valid) {
+            snap.battery_temp_c   = ab_temp;
+            snap.bypass_charging  = ab_bypass;
+            snprintf(snap.battery_status, sizeof(snap.battery_status), "%s",
+                     ab_bypass ? "Not charging" : (ab_chg ? "Charging" : "Discharging"));
+            snap.telemetry_valid  = 1;
+            snap.telemetry_source = DW8_TEL_SRC_ANDROID_API;
+        } else {
+            snap.telemetry_valid  = 0;
+            snap.telemetry_source = DW8_TEL_SRC_DEGRADED;
+        }
+    }
 
     /* Device power & bypass charging via /sys/class/power_supply/battery/ */
     int64_t volt_uv = 0, curr_ua = 0, pwr_uw = 0;
@@ -235,10 +349,12 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
     int has_curr = (read_direct_sysfs_i64("/sys/class/power_supply/battery/current_now", &curr_ua) == 0);
     int has_pwr  = (read_direct_sysfs_i64("/sys/class/power_supply/battery/power_now",   &pwr_uw)  == 0);
     if (read_direct_sysfs_str("/sys/class/power_supply/battery/status",
-                              snap.battery_status, sizeof(snap.battery_status)) != 0) {
+                              snap.battery_status, sizeof(snap.battery_status)) == 0) {
+        snap.bypass_charging = (strcasecmp(snap.battery_status, "Not charging") == 0) ? 1 : 0;
+    } else if (snap.telemetry_source != DW8_TEL_SRC_ANDROID_API) {
         snprintf(snap.battery_status, sizeof(snap.battery_status), "Unknown");
+        snap.bypass_charging = 0;
     }
-    snap.bypass_charging = (strcasecmp(snap.battery_status, "Not charging") == 0) ? 1 : 0;
     snap.voltage_v       = has_volt ? (float)((double)volt_uv / 1000000.0) : 0.0f;
     snap.current_ma      = has_curr ? (float)((double)curr_ua / 1000.0) : 0.0f;
 
@@ -311,12 +427,18 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
 
     if (should_log_tel) {
         const char *lvl = "NORMAL";
-        if (new_gov.level == DW8_THERM_LEVEL_ELEVATED) lvl = "ELEVATED";
-        else if (new_gov.level == DW8_THERM_LEVEL_CRITICAL) lvl = "CRITICAL";
+        if (!snap.telemetry_valid || snap.telemetry_source == DW8_TEL_SRC_DEGRADED) {
+            lvl = "DEGRADED/UNKNOWN";
+        } else if (new_gov.level == DW8_THERM_LEVEL_ELEVATED) {
+            lvl = "ELEVATED";
+        } else if (new_gov.level == DW8_THERM_LEVEL_CRITICAL) {
+            lvl = "CRITICAL";
+        }
+        const char *src_name = dw8_telemetry_source_name(snap.telemetry_source);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "DW8Telemetry",
-                            "Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f SoC=%.1fC gpu=%s busy=%d%% (%s) gov=%s pe=%d fdm=%d drs=%d",
-                            snap.power_w, snap.power_w,
+                            "src=%s Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f SoC=%.1fC gpu=%s busy=%d%% (%s) gov=%s pe=%d fdm=%d drs=%d",
+                            src_name, snap.power_w, snap.power_w,
                             snap.battery_temp_c, snap.battery_temp_c,
                             snap.skin_max_c, snap.skin_max_c,
                             snap.soc_ap_c, snap.gpu_model, snap.gpu_busy_pct,
@@ -326,8 +448,8 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
 #else
         if (snap.simulated) {
             fprintf(stderr,
-                    "[DW8Telemetry] Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f SoC=%.1fC gpu=%s busy=%d%% (%s) gov=%s pe=%d fdm=%d drs=%d\n",
-                    snap.power_w, snap.power_w,
+                    "[DW8Telemetry] src=%s Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f SoC=%.1fC gpu=%s busy=%d%% (%s) gov=%s pe=%d fdm=%d drs=%d\n",
+                    src_name, snap.power_w, snap.power_w,
                     snap.battery_temp_c, snap.battery_temp_c,
                     snap.skin_max_c, snap.skin_max_c,
                     snap.soc_ap_c, snap.gpu_model, snap.gpu_busy_pct,
@@ -371,10 +493,16 @@ void dw8_telemetry_register_governor_cb(dw8_telemetry_governor_cb_t cb, void *us
 void dw8_telemetry_format_summary(const dw8_telemetry_snapshot_t *snap, char *out_buf, size_t cap) {
     if (!snap || !out_buf || cap == 0u) return;
     const char *lvl = "NORMAL";
-    if (snap->governor.level == DW8_THERM_LEVEL_ELEVATED) lvl = "ELEVATED";
-    else if (snap->governor.level == DW8_THERM_LEVEL_CRITICAL) lvl = "CRITICAL";
+    if (!snap->telemetry_valid || snap->telemetry_source == DW8_TEL_SRC_DEGRADED) {
+        lvl = "DEGRADED/UNKNOWN";
+    } else if (snap->governor.level == DW8_THERM_LEVEL_ELEVATED) {
+        lvl = "ELEVATED";
+    } else if (snap->governor.level == DW8_THERM_LEVEL_CRITICAL) {
+        lvl = "CRITICAL";
+    }
     snprintf(out_buf, cap,
-             "Pwr=%.2fW (%s) | Bat=%.1fC Skin=%.1fC SoC=%.1fC | %s %d%% | Gov=%s (pe=%d fdm=%d drs=%d)",
+             "Src=%s | Pwr=%.2fW (%s) | Bat=%.1fC Skin=%.1fC SoC=%.1fC | %s %d%% | Gov=%s (pe=%d fdm=%d drs=%d)",
+             dw8_telemetry_source_name(snap->telemetry_source),
              snap->power_w,
              snap->bypass_charging ? "Bypass" : snap->battery_status,
              snap->battery_temp_c,

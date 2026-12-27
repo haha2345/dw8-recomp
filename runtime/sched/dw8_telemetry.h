@@ -38,6 +38,13 @@ typedef enum {
     DW8_THERM_LEVEL_CRITICAL
 } dw8_therm_level_t;
 
+typedef enum {
+    DW8_TEL_SRC_SIM = 0,
+    DW8_TEL_SRC_SYSFS = 1,
+    DW8_TEL_SRC_ANDROID_API = 2,
+    DW8_TEL_SRC_DEGRADED = 3
+} dw8_telemetry_source_t;
+
 typedef struct {
     int   prefer_power_efficiency;
     int   enable_fdm_32x32;
@@ -70,6 +77,8 @@ typedef struct {
     uint64_t kgsl_total_us;
 
     int      simulated;
+    int      telemetry_valid;
+    dw8_telemetry_source_t telemetry_source;
     dw8_governor_action_t governor;
 } dw8_telemetry_snapshot_t;
 
@@ -89,6 +98,13 @@ void dw8_telemetry_get_governor_state(dw8_governor_action_t *out_action);
 
 void dw8_telemetry_register_governor_cb(dw8_telemetry_governor_cb_t cb, void *user);
 void dw8_telemetry_format_summary(const dw8_telemetry_snapshot_t *snap, char *out_buf, size_t cap);
+
+void dw8_telemetry_push_android_battery(int temp_decideg_c, int is_charging, int is_bypass);
+const char *dw8_telemetry_source_name(dw8_telemetry_source_t src);
+
+/* Test seam for validating sysfs EACCES degradation without root chmod issues */
+void dw8_telemetry_set_force_eacces_for_test(int enable);
+void dw8_telemetry_reset_eacces_warn_for_test(void);
 
 #ifdef __cplusplus
 }
