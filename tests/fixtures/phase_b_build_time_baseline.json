@@ -1,0 +1,40 @@
+{
+  "schema": "dw8-phase-b-build-time-baseline/v1",
+  "baseline_tag": "y700-phase-b-base",
+  "git_commit": "a269d2254e49549742108e0919c8eb3bbec9503a",
+  "timestamp_utc": "2026-12-27T13:24:19Z",
+  "environment": {
+    "compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "opt_level": "-O3",
+    "std": "c11",
+    "jobs": 16,
+    "arch": "x86_64",
+    "ar_bin": "ar",
+    "isolated_build_dir": "/tmp/dw8_phase_b_build_baseline",
+    "note": "Exact host lifted compile flags matching tools/lift/build_lifted.sh (non-destructive isolated build dir; pre-M2.1 chunking)"
+  },
+  "chunks": {
+    "tu_count": 10769,
+    "chunk_file_count": 10768,
+    "total_tu_bytes": 219371242,
+    "max_tu_bytes": 21083575,
+    "max_tu_file": "dw8_chunk_000.c",
+    "min_tu_bytes": 380,
+    "decls_header_bytes": 829350
+  },
+  "timings_ms": {
+    "compile_ms": 257652.63,
+    "link_ms": 12575.98,
+    "total_ms": 270228.61,
+    "link_share_pct": 4.65
+  },
+  "archive": {
+    "size_bytes": 88995730,
+    "object_count": 10769
+  },
+  "targets": {
+    "min_speedup_x": 2.0,
+    "max_link_share_pct_before_thinlto_cache": 70.0,
+    "max_tu_bytes_target": 3145728
+  }
+}

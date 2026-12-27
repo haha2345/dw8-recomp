@@ -57,6 +57,15 @@ DZN_DEFAULT_ICD = os.path.join(DZN_DEFAULT_DIR, "dzn_icd.json")
 DZN_DEFAULT_LIB = os.path.join(DZN_DEFAULT_DIR, "lib")
 MATRIX_MIRROR_DIR = os.path.join(REPO_ROOT, "build", "host_pc", "y700_matrix_out")
 
+# Canonical VVL scenario mapping (ERR-B25 / NEW-B17):
+#   sim-kit profile (profiles/dw8_y700_matrix.json) <-> matrix fast-track ID
+VVL_SIM_KIT_PROFILE_ID = "S7_LavapipeVVL_StrictAudit"
+VVL_MATRIX_SCENARIO_ID = "S9_LavapipeVVL_StrictAudit"
+VVL_SCENARIO_MAPPING: Dict[str, str] = {
+    "sim_kit_profile_id": VVL_SIM_KIT_PROFILE_ID,
+    "matrix_scenario_id": VVL_MATRIX_SCENARIO_ID,
+}
+
 
 # ---------------------------------------------------------------------------
 # 13 Categories / 41 Sub-Scenarios (S0-S12) Matrix Catalog
@@ -1096,10 +1105,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "S0_Arm64QemuDifftest200",
                 "S1_ArchiveVFS_AtomicCrash",
                 "S3_PureCpu60FpsThroughput",
-                "S9_LavapipeVVL_StrictAudit",
+                VVL_MATRIX_SCENARIO_ID,
                 "S12_Y700TwinContract",
                 "S11_TouchGamepad_AudioLimiter",
             ],
+            "vvl_scenario_mapping": VVL_SCENARIO_MAPPING,
         }
         print(json.dumps(plan, indent=2))
         return 0
@@ -1222,6 +1232,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "lp_num_threads": existing.get("lp_num_threads", lp_threads),
             "total_elapsed_s": t_elapsed_prev,
             "phase_a_baseline": phase_a_baseline or None,
+            "vvl_scenario_mapping": VVL_SCENARIO_MAPPING,
             "fast_track": fast_results,
             "wave1": wave1_results,
             "merged_cache": merge_res,
@@ -1495,6 +1506,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "lp_num_threads": lp_threads,
         "total_elapsed_s": round(time.monotonic() - t_start, 2),
         "phase_a_baseline": phase_a_baseline or None,
+        "vvl_scenario_mapping": VVL_SCENARIO_MAPPING,
         "fast_track": fast_results,
         "wave1": wave1_results,
         "merged_cache": merge_res,

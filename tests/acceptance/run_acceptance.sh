@@ -37,10 +37,12 @@ if [[ "${MODE}" == "phase-a" ]]; then
     python3 "${REPO_ROOT}/tools/sim/run_phase_a_all_gates.py"
     exit $?
 fi
-GAME_DIR="${DW8_GAME_DIR:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8}"
+GAME_DIR="${DW8_GAME_DIR:-${HOME}/workspace/DW8_Canonical}"
 if [[ ! -d "${GAME_DIR}" ]]; then
     GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"
 fi
+HD_MOVIE_COUNT="$(find "${GAME_DIR}/RES" -maxdepth 1 -type f -name 'H*.bin' 2>/dev/null | wc -l | tr -d ' ')"
+echo "[assets] GAME_DIR=${GAME_DIR} (HD H*.bin count=${HD_MOVIE_COUNT})"
 
 OVERALL_RC=0
 

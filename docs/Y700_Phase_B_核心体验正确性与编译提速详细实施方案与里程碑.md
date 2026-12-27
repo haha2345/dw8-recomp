@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：v1.0 定稿（未改源码/脚本）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0` ✅，`1/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -40,9 +40,9 @@
 
 ## 4. Phase B 里程碑清单（13 个高价值父里程碑）
 
-- [ ] **`M2.0`：门禁基座、三方源码表守卫与 `DW8_Canonical` 默认化（`WP-B0` | `NEW-B13/16/17`）**
-  - **改动**：新 `tools/sim/{gate_common,run_phase_b_all_gates}.py`、`tests/fixtures/phase_b_{perf,build_time}_baseline.json`；改 `run_phase_a_all_gates.py`、[run_acceptance.sh:42](../tests/acceptance/run_acceptance.sh#L42)、`run_y700_{calibrated_sim.sh,parallel_matrix.py}`（废 `LD_PRELOAD` 伪造 `VK_GOOGLE_display_timing`；改 `y700-sim-kit` 必与 Phase A 补丁零重叠且 `-R --dry-run` PASS）。
-  - **DoD**：最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`）；`--phase-a` `32/32 PASS`；`phase_b_gate_verdict.json` 含三方源码表与 `SRC_FILES` 双盲守卫并对齐 `S7`/`S9` VVL；`run_acceptance.sh:42` 默认切 `DW8_Canonical` 实开 `H*.bin`。
+- [x] **`M2.0`：门禁基座、三方源码表守卫与 `DW8_Canonical` 默认化（`WP-B0` | `NEW-B13/16/17`）**
+  - **改动**：新 `tools/sim/{gate_common,run_phase_b_all_gates,test_phase_b_gates}.py`、`tests/fixtures/phase_b_{perf,build_time}_baseline.json`；改 `run_phase_a_all_gates.py`、[run_acceptance.sh:42](../tests/acceptance/run_acceptance.sh#L42)、`run_y700_{calibrated_sim.sh,parallel_matrix.py}`（零 `LD_PRELOAD` 伪造 `VK_GOOGLE_display_timing`；Phase A sim-kit 补丁 `-R --dry-run` PASS）。
+  - **实测 PASS**：`y700-phase-b`/`y700-phase-b-base` 切自 `a269d22`；`--phase-a` `32/32 PASS`；[phase_b_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_b_gate_verdict.json) `7/7 PASS`（`synced=32`、`src_files=4`、`test_phase_b_gates.py` `18/18`+`4/4` 独立故障注入）；`--mode vvl` `S7↔S9` `VUID=0`/`sim_viol=0`；`DW8_Canonical` 实开 `47/47` `H*.bin`；构建基线 `10769` TU（`compile=257.7s`、`link=12.6s`）。
 
 - [ ] **`M2.1`：IR 估算装箱、BOLT `cdsort`、`m164b` 刷新与 MOPS 锁死（`WP-B1` | `P1-14`, `D-18`, `NEW-B12/14`）**
   - **改动**：新 `tools/lift/verify_chunk_equivalence.py`；改 `cg_cluster.py`、`build_lifted.sh`、`build_android_arm64.sh:4`、`build_apk.sh:686-688`（Gate 7）、`run_phase_a_all_gates.py:482-511`、`check_arm64_isa.sh:57`、`y700-sim-kit/tools/check_y700_arm64_isa.sh`；重产 `generated/chunks/*` 并跑 [run_arm64_qemu_test.sh](../tools/android/run_arm64_qemu_test.sh)。

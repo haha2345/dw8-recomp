@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""
+tools/sim/test_phase_b_gates.py
+
+Double-blind D-08 unit test suite for Phase B M2.0 gate infrastructure:
+  - Fault Injection (100% caught -> FAIL)
+  - Positive Control (0 false positives -> PASS)
+for every M2.0 gate in `tools/sim/run_phase_b_all_gates.py`.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import run_phase_b_all_gates as pb  # noqa: E402
+
+
+def _copy_if_exists(src: Path, dst: Path) -> None:
+    if src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def _stage_source_table_fixture(root: Path) -> None:
+    """Copy real source-table registries and touch placeholder source files."""
+    files = [
+        "CMakeLists.txt",
+        "cmake/m1_sources.cmake",
+        "cmake/m2_sources.cmake",
+        "cmake/m3_sources.cmake",
+        "cmake/m4_sources.cmake",
+        "host_pc/build_host.sh",
+        "host_pc/modules.d/m1.sh",
+        "host_pc/modules.d/m2.sh",
+        "host_pc/modules.d/m3.sh",
+        "host_pc/modules.d/m4.sh",
+        "tools/android/build_apk.sh",
+    ]
+    for rel in files:
+        _copy_if_exists(REPO_ROOT / rel, root / rel)
+    # Create empty placeholder files for every source referenced by real registries
+    cm_srcs, _ = pb._extract_cmake_sources(
+        (root / "CMakeLists.txt").read_text(encoding="utf-8"),
+        {"DW8_RUNTIME_C_SOURCES", "DW8_RUNTIME_CXX_SOURCES", "DW8_DEBUG_C_SOURCES"},
+    )
+    for m_idx in (1, 2, 3, 4):
+        ms, _ = pb._extract_cmake_sources(
+            (root / "cmake" / f"m{m_idx}_sources.cmake").read_text(encoding="utf-8"),
+            {"DW8_MOD_RUNTIME_SOURCES"},
+        )
+        cm_srcs.extend(ms)
+    pgo_srcs, _ = pb._extract_bash_array_sources(
+        (root / "tools" / "android" / "build_apk.sh").read_text(encoding="utf-8"),
+        {"PGO_C_SRCS", "PGO_NO_X28_C_SRCS", "PGO_CXX_SRCS"},
+    )
+    for rel in set(cm_srcs) | set(pgo_srcs):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("/* stub */\n", encoding="utf-8")
+
+
+def _stage_kotlin_fixture(root: Path) -> None:
+    _copy_if_exists(REPO_ROOT / "tools" / "android" / "run_kotlin_jvm_tests.sh", root / "tools" / "android" / "run_kotlin_jvm_tests.sh")
+    src_dir = REPO_ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp"
+    dst_src = root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp"
+    dst_src.mkdir(parents=True, exist_ok=True)
+    for p in src_dir.glob("*.kt"):
+        shutil.copy2(p, dst_src / p.name)
+    test_dir = REPO_ROOT / "tests" / "kotlin"
+    dst_test = root / "tests" / "kotlin"
+    dst_test.mkdir(parents=True, exist_ok=True)
+    for p in test_dir.glob("*.kt"):
+        shutil.copy2(p, dst_test / p.name)
+
+
+def _valid_phase_a_verdict(passed: int = 32, total: int = 32, overall_pass: bool = True, mode: str = "full") -> dict:
+    checks = []
+    for i in range(total):
+        ok = i < passed
+        checks.append({
+            "milestone": "M1.0",
+            "name": f"chk_{i}",
+            "status": "PASS" if ok else "FAIL",
+            "rc": 0 if ok else 1,
+            "detail": "",
+        })
+    return {
+        "schema_version": "dw8-phase-a-gate-verdict/v1",
+        "timestamp_utc": "2026-12-27T00:00:00Z",
+        "mode": mode,
+        "overall_pass": overall_pass,
+        "milestones": {"M1.0": "PASS" if overall_pass else "FAIL"},
+        "blocking_reasons": [] if overall_pass else ["M1.0:chk_fail"],
+        "nav_warnings": [],
+        "power_warnings": [],
+        "checks": checks,
+    }
+
+
+def _valid_perf_baseline() -> dict:
+    return {
+        "schema": "dw8-phase-b-perf-baseline/v1",
+        "baseline_tag": "y700-phase-b-base",
+        "git_commit": "a269d22",
+        "source_verdict": "build/host_pc/y700_matrix_out/phase_a_gate_verdict.json",
+        "source_matrix_summary": "build/host_pc/y700_matrix_out/matrix_summary.json",
+        "s3_reference": {
+            "prod_cpu_ms": 40.0,
+            "enc_cpu_ms": 17.75,
+            "prod_plus_enc_cpu_ms": 57.75,
+            "active_draws": 1800,
+            "peak_draws": 2340,
+            "pred_y700_gpu_ms": 12.96,
+            "pred_y700_watts": 8.60,
+            "p99_ms": 14.96,
+            "rss_mb": 2048.0,
+            "vuid_errors": 0,
+            "sim_violations": 0,
+        },
+        "matrix_budget": {"overall_pass": True},
+        "scenarios": {
+            "fast_track": [{"id": "S9_LavapipeVVL_StrictAudit"}],
+            "wave1": [{"id": "S3_XLCombat_VCOMP4"}],
+            "wave2": [{"id": "S3_XLCombat_VCOMP4"}],
+        },
+        "regression_limits": {
+            "prod_plus_enc_cpu_max_pct": 3.0,
+            "pred_y700_gpu_ms_max_pct": 2.0,
+            "pred_y700_watts_max_pct": 2.0,
+            "battery_drs2_max_watts": 7.0,
+            "max_p99_ms": 17.5,
+            "wave2_min_peak_ratio": 0.70,
+        },
+        "d13_drs2_target": {"watts_estimate": 6.73, "resolution": "2280x1428"},
+    }
+
+
+def _valid_build_time_baseline() -> dict:
+    return {
+        "schema": "dw8-phase-b-build-time-baseline/v1",
+        "baseline_tag": "y700-phase-b-base",
+        "git_commit": "a269d22",
+        "timestamp_utc": "2026-12-27T13:20:00Z",
+        "environment": {
+            "compiler": "clang 18.1.3",
+            "opt_level": "-O2",
+            "std": "c11",
+            "jobs": 8,
+            "arch": "x86_64",
+            "ar_bin": "ar",
+            "isolated_build_dir": "/tmp/dw8_b0_build_baseline",
+        },
+        "chunks": {
+            "tu_count": 1000,
+            "chunk_file_count": 1000,
+            "total_tu_bytes": 169000000,
+            "max_tu_bytes": 22124953,
+            "max_tu_file": "dw8_chunk_000.c",
+            "min_tu_bytes": 512,
+            "decls_header_bytes": 8900000,
+        },
+        "timings_ms": {
+            "compile_ms": 100000,
+            "link_ms": 5000,
+            "total_ms": 105000,
+            "link_share_pct": 4.76,
+        },
+        "archive": {
+            "size_bytes": 123456789,
+            "object_count": 1000,
+        },
+        "targets": {
+            "min_speedup_x": 2.0,
+            "max_link_share_pct_before_thinlto_cache": 70.0,
+            "max_tu_bytes_target": 3145728,
+        },
+    }
+
+
+class TestThreeWaySourceTableGuard(unittest.TestCase):
+    def test_real_repo_passes(self) -> None:
+        res = pb.check_three_way_source_table(REPO_ROOT)
+        self.assertEqual(res["status"], "PASS", res["detail"])
+        self.assertEqual(res["scope_tier"], "core")
+
+    def test_drop_file_from_m1_sh_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            m1_sh = root / "host_pc" / "modules.d" / "m1.sh"
+            txt = m1_sh.read_text(encoding="utf-8").replace('"runtime/win32/save_backup.c"\n', "")
+            m1_sh.write_text(txt, encoding="utf-8")
+            res = pb.check_three_way_source_table(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("save_backup.c", res["detail"])
+
+    def test_drop_file_from_pgo_cxx_srcs_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            apk_sh = root / "tools" / "android" / "build_apk.sh"
+            txt = apk_sh.read_text(encoding="utf-8").replace('"tools/shader_lift/sm3_ir.cpp"\n', "")
+            apk_sh.write_text(txt, encoding="utf-8")
+            res = pb.check_three_way_source_table(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("sm3_ir.cpp", res["detail"])
+
+    def test_add_unsynced_file_to_cmake_m2_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            new_src = root / "runtime" / "d3d9_bridge" / "d3d9_fmt_table.c"
+            new_src.parent.mkdir(parents=True, exist_ok=True)
+            new_src.write_text("/* stub */\n", encoding="utf-8")
+            m2_cm = root / "cmake" / "m2_sources.cmake"
+            m2_cm.write_text(
+                m2_cm.read_text(encoding="utf-8")
+                + '\nlist(APPEND DW8_MOD_RUNTIME_SOURCES "${DW8_REPO_ROOT}/runtime/d3d9_bridge/d3d9_fmt_table.c")\n',
+                encoding="utf-8",
+            )
+            res = pb.check_three_way_source_table(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("d3d9_fmt_table.c", res["detail"])
+
+    def test_add_synced_file_across_all_three_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            rel = "runtime/d3d9_bridge/d3d9_fmt_table.c"
+            new_src = root / rel
+            new_src.parent.mkdir(parents=True, exist_ok=True)
+            new_src.write_text("/* stub */\n", encoding="utf-8")
+            m2_cm = root / "cmake" / "m2_sources.cmake"
+            m2_cm.write_text(
+                m2_cm.read_text(encoding="utf-8")
+                + f'\nlist(APPEND DW8_MOD_RUNTIME_SOURCES "${{DW8_REPO_ROOT}}/{rel}")\n',
+                encoding="utf-8",
+            )
+            m2_sh = root / "host_pc" / "modules.d" / "m2.sh"
+            m2_sh.write_text(
+                m2_sh.read_text(encoding="utf-8")
+                + f'\nMOD_C_SOURCES+=(\n    "{rel}"\n)\n',
+                encoding="utf-8",
+            )
+            apk_sh = root / "tools" / "android" / "build_apk.sh"
+            apk_sh.write_text(
+                apk_sh.read_text(encoding="utf-8").replace(
+                    '"runtime/d3d9_bridge/d3d9_ctab.c"',
+                    f'"runtime/d3d9_bridge/d3d9_ctab.c"\n        "{rel}"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            res = pb.check_three_way_source_table(root)
+            self.assertEqual(res["status"], "PASS", res["detail"])
+
+    def test_synced_but_missing_on_disk_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            (root / "runtime" / "win32" / "save_backup.c").unlink()
+            res = pb.check_three_way_source_table(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("missing on disk", res["detail"])
+
+
+class TestKotlinSrcFilesGuard(unittest.TestCase):
+    def test_real_repo_passes(self) -> None:
+        res = pb.check_kotlin_jvm_src_files(REPO_ROOT)
+        self.assertEqual(res["status"], "PASS", res["detail"])
+        self.assertEqual(res["scope_tier"], "core")
+
+    def test_imported_pure_kt_omitted_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_kotlin_fixture(root)
+            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "DisplayModePolicy.kt").write_text(
+                "package com.dw8recomp\nobject DisplayModePolicy { fun pick(): Int = 1 }\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "kotlin" / "DisplayModePolicyJvmTests.kt").write_text(
+                "package com.dw8recomp.tests\nimport com.dw8recomp.DisplayModePolicy\nfun main() { DisplayModePolicy.pick() }\n",
+                encoding="utf-8",
+            )
+            res = pb.check_kotlin_jvm_src_files(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("DisplayModePolicy.kt", res["detail"])
+
+    def test_imported_pure_kt_included_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_kotlin_fixture(root)
+            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "DisplayModePolicy.kt").write_text(
+                "package com.dw8recomp\nobject DisplayModePolicy { fun pick(): Int = 1 }\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "kotlin" / "DisplayModePolicyJvmTests.kt").write_text(
+                "package com.dw8recomp.tests\nimport com.dw8recomp.DisplayModePolicy\nfun main() { DisplayModePolicy.pick() }\n",
+                encoding="utf-8",
+            )
+            sh = root / "tools" / "android" / "run_kotlin_jvm_tests.sh"
+            sh.write_text(
+                sh.read_text(encoding="utf-8").replace(
+                    '"${SRC_DIR}/DiagnosticsExporter.kt"',
+                    '"${SRC_DIR}/DiagnosticsExporter.kt" \\\n    "${SRC_DIR}/DisplayModePolicy.kt"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            res = pb.check_kotlin_jvm_src_files(root)
+            self.assertEqual(res["status"], "PASS", res["detail"])
+
+    def test_same_package_reference_omitted_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_kotlin_fixture(root)
+            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "TrimPolicy.kt").write_text(
+                "package com.dw8recomp\nclass TrimPolicy\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "kotlin" / "TrimPolicyJvmTests.kt").write_text(
+                "package com.dw8recomp\nfun main() { val p = TrimPolicy() }\n",
+                encoding="utf-8",
+            )
+            res = pb.check_kotlin_jvm_src_files(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("TrimPolicy.kt", res["detail"])
+
+    def test_listed_missing_kt_file_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_kotlin_fixture(root)
+            sh = root / "tools" / "android" / "run_kotlin_jvm_tests.sh"
+            sh.write_text(
+                sh.read_text(encoding="utf-8").replace(
+                    '"${SRC_DIR}/DiagnosticsExporter.kt"',
+                    '"${SRC_DIR}/DiagnosticsExporter.kt" \\\n    "${SRC_DIR}/NonExistentPolicy.kt"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            res = pb.check_kotlin_jvm_src_files(root)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("NonExistentPolicy.kt", res["detail"])
+
+
+class TestPhaseAPrerequisiteGuard(unittest.TestCase):
+    def test_real_repo_phase_a_verdict_passes(self) -> None:
+        vp = REPO_ROOT / "build" / "host_pc" / "y700_matrix_out" / "phase_a_gate_verdict.json"
+        if not vp.is_file():
+            self.skipTest("real phase_a_gate_verdict.json not present")
+        res = pb.check_phase_a_prerequisite(vp)
+        self.assertEqual(res["status"], "PASS", res["detail"])
+
+    def test_mutations_and_positive_control(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td) / "phase_a_gate_verdict.json"
+            # Missing
+            self.assertEqual(pb.check_phase_a_prerequisite(vp)["status"], "FAIL")
+            # overall_pass False
+            vp.write_text(json.dumps(_valid_phase_a_verdict(overall_pass=False)), encoding="utf-8")
+            self.assertEqual(pb.check_phase_a_prerequisite(vp)["status"], "FAIL")
+            # 31/32
+            vp.write_text(json.dumps(_valid_phase_a_verdict(passed=31, total=32, overall_pass=True)), encoding="utf-8")
+            self.assertEqual(pb.check_phase_a_prerequisite(vp)["status"], "FAIL")
+            # sim-only mode rejected
+            vp.write_text(json.dumps(_valid_phase_a_verdict(mode="sim-only")), encoding="utf-8")
+            self.assertEqual(pb.check_phase_a_prerequisite(vp)["status"], "FAIL")
+            # Valid 32/32 full PASS
+            vp.write_text(json.dumps(_valid_phase_a_verdict()), encoding="utf-8")
+            self.assertEqual(pb.check_phase_a_prerequisite(vp)["status"], "PASS")
+
+
+class TestVvlAlignmentGuard(unittest.TestCase):
+    def _write_aligned_pair(self, root: Path) -> None:
+        sim_dir = root / "tools" / "sim"
+        sim_dir.mkdir(parents=True, exist_ok=True)
+        (sim_dir / "run_y700_calibrated_sim.sh").write_text(
+            'VVL_SIM_KIT_PROFILE_ID="S7_LavapipeVVL_StrictAudit"\n'
+            'VVL_MATRIX_SCENARIO_ID="S9_LavapipeVVL_StrictAudit"\n'
+            'case "${MODE}" in\n'
+            '    vvl)\n'
+            '        python3 runner.py --scenes "${VVL_SIM_KIT_PROFILE_ID}"\n'
+            '        ;;\n'
+            'esac\n',
+            encoding="utf-8",
+        )
+        (sim_dir / "run_y700_parallel_matrix.py").write_text(
+            'VVL_SIM_KIT_PROFILE_ID = "S7_LavapipeVVL_StrictAudit"\n'
+            'VVL_MATRIX_SCENARIO_ID = "S9_LavapipeVVL_StrictAudit"\n'
+            'vvl_scenario_mapping = {\n'
+            '    "sim_kit_profile_id": VVL_SIM_KIT_PROFILE_ID,\n'
+            '    "matrix_scenario_id": VVL_MATRIX_SCENARIO_ID,\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+    def test_aligned_and_broken_mappings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_aligned_pair(root)
+            sum_p = root / "matrix_summary.json"
+            sum_p.write_text(
+                json.dumps({
+                    "vvl_scenario_mapping": {
+                        "sim_kit_profile_id": "S7_LavapipeVVL_StrictAudit",
+                        "matrix_scenario_id": "S9_LavapipeVVL_StrictAudit",
+                    },
+                    "fast_track": [{
+                        "id": "S9_LavapipeVVL_StrictAudit",
+                        "status": "PASS",
+                        "parsed": {"max_vuid": 0},
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            # Positive control
+            self.assertEqual(pb.check_vvl_s7_s9_alignment(root, vvl_summary_path=sum_p)["status"], "PASS")
+
+            # Fault: non-zero VUID
+            sum_p.write_text(
+                json.dumps({
+                    "fast_track": [{
+                        "id": "S9_LavapipeVVL_StrictAudit",
+                        "status": "PASS",
+                        "parsed": {"max_vuid": 2},
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_vvl_s7_s9_alignment(root, vvl_summary_path=sum_p)["status"], "FAIL")
+
+            # Fault: break shell profile ID
+            sh = root / "tools" / "sim" / "run_y700_calibrated_sim.sh"
+            sh.write_text(sh.read_text(encoding="utf-8").replace("S7_LavapipeVVL_StrictAudit", "S99_BROKEN", 1), encoding="utf-8")
+            self.assertEqual(pb.check_vvl_s7_s9_alignment(root)["status"], "FAIL")
+
+            # Fault: break Python matrix ID
+            self._write_aligned_pair(root)
+            py = root / "tools" / "sim" / "run_y700_parallel_matrix.py"
+            py.write_text(py.read_text(encoding="utf-8").replace("S9_LavapipeVVL_StrictAudit", "S8_MISMATCH", 1), encoding="utf-8")
+            self.assertEqual(pb.check_vvl_s7_s9_alignment(root)["status"], "FAIL")
+
+
+class TestCanonicalDataPathGuard(unittest.TestCase):
+    def test_canonical_vs_legacy_dw8(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            acc = root / "tests" / "acceptance" / "run_acceptance.sh"
+            acc.parent.mkdir(parents=True, exist_ok=True)
+            # Fault: legacy DW8_RP6_Test/DW8
+            acc.write_text('GAME_DIR="${DW8_GAME_DIR:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8}"\n', encoding="utf-8")
+            self.assertEqual(pb.check_canonical_data_path(root)["status"], "FAIL")
+            # Positive control: DW8_Canonical
+            acc.write_text('GAME_DIR="${DW8_GAME_DIR:-${HOME}/workspace/DW8_Canonical}"\n', encoding="utf-8")
+            self.assertEqual(pb.check_canonical_data_path(root)["status"], "PASS")
+            # Fault: DW8_Canonical default but legacy fallback left behind
+            acc.write_text(
+                'GAME_DIR="${DW8_GAME_DIR:-${HOME}/workspace/DW8_Canonical}"\n'
+                'if [[ ! -d "${GAME_DIR}" ]]; then GAME_DIR="/mnt/d/wushuang7/DW8_RP6_Test/DW8"; fi\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_canonical_data_path(root)["status"], "FAIL")
+
+
+class TestNoFakeExtensionAndPatchGuard(unittest.TestCase):
+    def test_clean_and_injected_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sim_kit = root / "y700-sim-kit"
+            (root / "tools" / "sim" / "patches").mkdir(parents=True, exist_ok=True)
+            (sim_kit / "src").mkdir(parents=True, exist_ok=True)
+            (sim_kit / "src" / "y700_preload.c").write_text("int ok(void) { return 0; }\n", encoding="utf-8")
+
+            # Clean baseline (including static allowlist table in y700_sim.c)
+            (sim_kit / "src" / "y700_sim.c").write_text(
+                'static const char *const k_builtin_allow_183[183] = {\n'
+                '    "VK_GOOGLE_display_timing",\n'
+                '};\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=sim_kit)["status"], "PASS")
+
+            # Fault: VK_GOOGLE_display_timing AFTER closing }; of allowlist -> MUST FAIL
+            (sim_kit / "src" / "y700_sim.c").write_text(
+                'static const char *const k_builtin_allow_183[183] = {\n'
+                '    "VK_KHR_maintenance5",\n'
+                '};\n'
+                'const char *injected = "VK_GOOGLE_display_timing";\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=sim_kit)["status"], "FAIL")
+
+            # Fault: inject vkGetPastPresentationTimingGOOGLE inside y700_sim.c -> STILL caught
+            (sim_kit / "src" / "y700_sim.c").write_text(
+                'int vkGetPastPresentationTimingGOOGLE(void) { return 0; }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=sim_kit)["status"], "FAIL")
+            (sim_kit / "src" / "y700_sim.c").unlink()
+
+            # Inject VK_GOOGLE_display_timing fake into preload
+            (sim_kit / "src" / "y700_preload.c").write_text(
+                'const char *fake_ext = "VK_GOOGLE_display_timing";\n',
+                encoding="utf-8",
+            )
+            res = pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=sim_kit)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertIn("VK_GOOGLE_display_timing", res["detail"])
+
+            # Restore clean preload and inject into tools/sim/
+            (sim_kit / "src" / "y700_preload.c").write_text("int ok(void) { return 0; }\n", encoding="utf-8")
+            (root / "tools" / "sim" / "fake_hook.c").write_text("void vkGetPastPresentationTimingGOOGLE(void) {}\n", encoding="utf-8")
+            res2 = pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=sim_kit)
+            self.assertEqual(res2["status"], "FAIL")
+            self.assertIn("vkGetPastPresentationTimingGOOGLE", res2["detail"])
+            (root / "tools" / "sim" / "fake_hook.c").unlink()
+
+            # Overlapping vs non-overlapping Phase B patch against real Phase A patch
+            real_patch_a = REPO_ROOT / "tools" / "sim" / "patches" / "y700_sim_kit_phase_a.patch"
+            shutil.copy2(real_patch_a, root / "tools" / "sim" / "patches" / "y700_sim_kit_phase_a.patch")
+            pb_overlap = root / "overlap.patch"
+            pb_overlap.write_text(
+                "--- a/src/y700_preload.c\n"
+                "+++ b/src/y700_preload.c\n"
+                "@@ -1090,4 +1090,5 @@\n"
+                " line\n",
+                encoding="utf-8",
+            )
+            res3 = pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=None, phase_b_patch=pb_overlap)
+            self.assertEqual(res3["status"], "FAIL")
+            self.assertIn("overlaps", res3["detail"])
+
+            pb_clean = root / "clean.patch"
+            pb_clean.write_text(
+                "--- a/src/y700_preload.c\n"
+                "+++ b/src/y700_preload.c\n"
+                "@@ -50,2 +50,3 @@\n"
+                " line\n",
+                encoding="utf-8",
+            )
+            res4 = pb.check_no_fake_extension_and_sim_kit_patch(root, sim_kit=None, phase_b_patch=pb_clean)
+            self.assertEqual(res4["status"], "PASS", res4["detail"])
+
+
+class TestBaselineFixturesGuard(unittest.TestCase):
+    def test_valid_and_corrupted_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fx = root / "tests" / "fixtures"
+            fx.mkdir(parents=True, exist_ok=True)
+            perf_f = fx / "phase_b_perf_baseline.json"
+            build_f = fx / "phase_b_build_time_baseline.json"
+
+            perf_f.write_text(json.dumps(_valid_perf_baseline()), encoding="utf-8")
+            build_f.write_text(json.dumps(_valid_build_time_baseline()), encoding="utf-8")
+            self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "PASS")
+
+            # Fault: battery_drs2_max_watts > 7.0
+            bad_perf = _valid_perf_baseline()
+            bad_perf["regression_limits"]["battery_drs2_max_watts"] = 8.5
+            perf_f.write_text(json.dumps(bad_perf), encoding="utf-8")
+            self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "FAIL")
+
+            # Fault: vuid_errors != 0
+            bad_perf2 = _valid_perf_baseline()
+            bad_perf2["s3_reference"]["vuid_errors"] = 1
+            perf_f.write_text(json.dumps(bad_perf2), encoding="utf-8")
+            self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "FAIL")
+
+            # Restore perf, corrupt build_time
+            perf_f.write_text(json.dumps(_valid_perf_baseline()), encoding="utf-8")
+            bad_build = _valid_build_time_baseline()
+            del bad_build["timings_ms"]["compile_ms"]
+            build_f.write_text(json.dumps(bad_build), encoding="utf-8")
+            self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "FAIL")
+
+            bad_build2 = _valid_build_time_baseline()
+            bad_build2["targets"]["min_speedup_x"] = 1.2
+            build_f.write_text(json.dumps(bad_build2), encoding="utf-8")
+            self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "FAIL")
+
+
+class TestVerdictSchemaAndHooks(unittest.TestCase):
+    def test_unimplemented_milestone_fails_not_faked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_p = Path(td) / "verdict.json"
+            vp = Path(td) / "pa.json"
+            vp.write_text(json.dumps(_valid_phase_a_verdict()), encoding="utf-8")
+            verdict = pb.run_phase_b_gates(
+                repo_root=REPO_ROOT,
+                phase_a_verdict_path=vp,
+                out_path=out_p,
+                milestones_requested=["M2.99"],
+                sim_kit=None,
+            )
+            self.assertEqual(verdict["schema_version"], "dw8-phase-b-gate-verdict/v1")
+            self.assertIs(verdict["overall_pass"], False)
+            self.assertEqual(len(verdict["checks"]), 1)
+            self.assertIn(verdict["checks"][0]["scope_tier"], ("core", "rescoped", "stretch"))
+            self.assertEqual(verdict["checks"][0]["status"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()

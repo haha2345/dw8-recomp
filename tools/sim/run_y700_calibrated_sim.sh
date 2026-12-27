@@ -5,7 +5,7 @@
 # Lenovo Legion Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) simulation environment.
 #
 # Usage:
-#   ./tools/sim/run_y700_calibrated_sim.sh [--mode gates|quick|full|vvl]
+#   ./tools/sim/run_y700_calibrated_sim.sh [--mode gates|phase-b-gates|quick|full|vvl]
 #                                          [--workers 6]
 #                                          [--sync-from-win]
 #                                          [--sync-to-win]
@@ -27,6 +27,11 @@ WORKERS="${DW8_SIM_WORKERS:-6}"
 SYNC_FROM_WIN=0
 SYNC_TO_WIN=0
 SKIP_BUILD=0
+
+# Canonical VVL scenario mapping (ERR-B25 / NEW-B17):
+#   sim-kit profile (profiles/dw8_y700_matrix.json) <-> matrix fast-track ID
+VVL_SIM_KIT_PROFILE_ID="S7_LavapipeVVL_StrictAudit"
+VVL_MATRIX_SCENARIO_ID="S9_LavapipeVVL_StrictAudit"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -103,8 +108,13 @@ fi
 
 case "${MODE}" in
     gates)
-        python3 "${REPO_ROOT}/tools/sim/run_phase_a_all_gates.py" --sim-only
+        python3 "${REPO_ROOT}/tools/sim/run_phase_a_all_gates.py" --sim-only \
+            --out "${REPO_ROOT}/build/host_pc/y700_matrix_out/phase_a_gate_verdict_sim_only.json"
         echo "=== [done] Gates-only mode PASSED ==="
+        ;;
+    phase-b-gates)
+        python3 "${REPO_ROOT}/tools/sim/run_phase_b_all_gates.py" --phase-b
+        echo "=== [done] Phase B gates-only mode PASSED ==="
         ;;
     quick)
         echo "=== [quick] Running S3_XLCombat_VCOMP4 via y700_parallel_runner.py ==="
@@ -119,12 +129,13 @@ case "${MODE}" in
         ;;
     vvl)
         echo "=== [vvl] Running strict Lavapipe + Khronos VVL audit (VUID == 0) ==="
+        echo "    [vvl-map] sim-kit profile '${VVL_SIM_KIT_PROFILE_ID}' <-> matrix scenario '${VVL_MATRIX_SCENARIO_ID}'"
         python3 "${SIM_KIT_ROOT}/tools/y700_parallel_runner.py" \
             --profile "${SIM_KIT_ROOT}/profiles/dw8_y700_matrix.json" \
             --host-bin "${REPO_ROOT}/build/host_pc/dw8_host_y700" \
             --game-dir "${GAME_DIR}" \
             --out-dir "${WORK_DIR}_vvl" \
-            --scenes "S7_LavapipeVVL_StrictAudit" \
+            --scenes "${VVL_SIM_KIT_PROFILE_ID}" \
             --workers 1 \
             --force-lavapipe \
             --display ":99"
@@ -138,7 +149,7 @@ case "${MODE}" in
             --display ":99"
         ;;
     *)
-        echo "[ERR] Unknown --mode '${MODE}' (expected gates|quick|full|vvl)" >&2
+        echo "[ERR] Unknown --mode '${MODE}' (expected gates|phase-b-gates|quick|full|vvl)" >&2
         exit 1
         ;;
 esac
