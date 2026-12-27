@@ -53,6 +53,7 @@ void dw8_dshow_register_frame_upload_cb(dw8_dshow_frame_upload_fn cb) {
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +200,8 @@ typedef struct {
     AVFormatContext   *v_fmt;
     AVCodecContext    *v_dec;
     struct SwsContext *sws;
+    int                sws_colorspace;
+    int                sws_color_range;
     int                v_stream_idx;
     AVFrame           *v_avframe;
     AVPacket          *v_pkt;
@@ -670,8 +673,49 @@ static int64_t av_pts_to_100ns(int64_t pts, AVRational tb) {
     return av_rescale_q(pts, tb, (AVRational){1, 10000000});
 }
 
+/* M2.9 / P1-23 (D-15): Configure swscale colorspace matrix per DW8_FMV_COLORSPACE=auto|601|709.
+ * Default "auto": honor explicit stream BT.709/BT.601 tag, else fall back to PC original BT.601. */
+int dw8_dshow_resolve_fmv_colorspace(int src_colorspace, const char *env_override) {
+    const char *mode = env_override ? env_override : getenv("DW8_FMV_COLORSPACE");
+    if (mode && mode[0] != '\0') {
+        if (strcasecmp(mode, "709") == 0 || strcasecmp(mode, "bt709") == 0) {
+            return SWS_CS_ITU709;
+        }
+        if (strcasecmp(mode, "601") == 0 || strcasecmp(mode, "bt601") == 0) {
+            return SWS_CS_ITU601;
+        }
+    }
+    if (src_colorspace == AVCOL_SPC_BT709) {
+        return SWS_CS_ITU709;
+    }
+    if (src_colorspace == AVCOL_SPC_BT470BG || src_colorspace == AVCOL_SPC_SMPTE170M) {
+        return SWS_CS_ITU601;
+    }
+    return SWS_CS_ITU601;
+}
+
+int dw8_dshow_configure_sws_colorspace(struct SwsContext *sws, int src_colorspace,
+                                       int src_color_range, const char *env_override) {
+    if (!sws) return -1;
+    int cs_id = dw8_dshow_resolve_fmv_colorspace(src_colorspace, env_override);
+    int src_range = (src_color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+    int dst_range = 1; /* full-range BGRA 0..255 */
+    const int *inv_table = sws_getCoefficients(cs_id);
+    const int *table = sws_getCoefficients(SWS_CS_DEFAULT);
+    return sws_setColorspaceDetails(sws, inv_table, src_range, table, dst_range,
+                                    0, 1 << 16, 1 << 16);
+}
+
 static int push_video_frame_to_ring(dshow_graph_t *g, AVFrame *src_frame) {
     if (!g->sws || g->vid_w == 0u || g->vid_h == 0u) return -1;
+
+    if ((int)src_frame->colorspace != g->sws_colorspace ||
+        (int)src_frame->color_range != g->sws_color_range) {
+        (void)dw8_dshow_configure_sws_colorspace(g->sws, src_frame->colorspace,
+                                                 src_frame->color_range, NULL);
+        g->sws_colorspace = src_frame->colorspace;
+        g->sws_color_range = src_frame->color_range;
+    }
 
     uint32_t w = g->vid_w;
     uint32_t h = g->vid_h;
@@ -1192,12 +1236,15 @@ static int open_video_file(dshow_graph_t *g, const char *host_path) {
         close_avformat_and_avio(&fmt, &avio);
         return -1;
     }
+    (void)dw8_dshow_configure_sws_colorspace(sws, vdec->colorspace, vdec->color_range, NULL);
 
-    g->v_avio       = avio;
-    g->v_fmt        = fmt;
-    g->v_dec        = vdec;
-    g->sws          = sws;
-    g->v_stream_idx = v_idx;
+    g->v_avio          = avio;
+    g->v_fmt           = fmt;
+    g->v_dec           = vdec;
+    g->sws             = sws;
+    g->sws_colorspace  = vdec->colorspace;
+    g->sws_color_range = vdec->color_range;
+    g->v_stream_idx    = v_idx;
     g->v_avframe    = av_frame_alloc();
     g->v_pkt        = av_packet_alloc();
     g->vid_w        = w;
@@ -1752,13 +1799,18 @@ static void mseek_SetRate(CPU *c) {
     uint64_t bits = DW8_ARG64(c, 1);
     double r = 1.0;
     memcpy(&r, &bits, sizeof(r));
+    /* M2.9 / P2-12 (ERR-B17): reject NaN/Inf/non-positive rates cleanly. */
+    if (!isfinite(r) || r <= 0.0) {
+        DW8_RET_STDCALL(c, 3, DW8_E_INVALIDARG);
+        return;
+    }
     if (r < 0.1) r = 0.1;
     if (r > 4.0) r = 4.0;
     if (g) {
         pthread_mutex_lock(&g->lock);
         if (g->state == 2u) {
             g->base_pos_100ns = graph_current_pos_100ns_locked(g);
-            g->play_start_ns  = dshow_now_ns();
+            graph_reset_clock_anchor_locked(g);
         }
         g->rate = r;
         pthread_mutex_unlock(&g->lock);

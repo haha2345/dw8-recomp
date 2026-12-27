@@ -7,6 +7,7 @@
 #ifndef DW8_FAUDIO_BACKEND_H
 #define DW8_FAUDIO_BACKEND_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -47,6 +48,18 @@ void     dw8_faudio_set_app_paused(int paused);
 void     dw8_faudio_on_audio_focus_event(int focus_event);
 int      dw8_faudio_is_duck_requested(void);
 void     dw8_faudio_set_paused(int paused); /* backward compat: maps to DW8_PAUSE_APP only */
+
+/* Dynamic audio device ID table (replaces hardcoded 16-device bitmask, M2.9 / P1-22). */
+typedef struct dw8_audio_dev_table {
+    uint32_t *ids;
+    size_t    count;
+    size_t    cap;
+} dw8_audio_dev_table_t;
+
+int  dw8_audio_dev_table_add(dw8_audio_dev_table_t *tbl, uint32_t dev_id);
+int  dw8_audio_dev_table_contains(const dw8_audio_dev_table_t *tbl, uint32_t dev_id);
+void dw8_audio_dev_table_clear(dw8_audio_dev_table_t *tbl);
+void dw8_audio_dev_table_free(dw8_audio_dev_table_t *tbl);
 
 void     dw8_faudio_duck_state_init(dw8_faudio_duck_state_t *st, uint32_t sample_rate);
 void     dw8_faudio_duck_state_set_ducked(dw8_faudio_duck_state_t *st, int ducked);

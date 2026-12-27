@@ -161,6 +161,42 @@ void dw8_faudio_dsp_apply_duck_test_block(dw8_faudio_duck_state_t *st, float *sa
     __atomic_store_n(&st->duck_pos, duck_pos, __ATOMIC_RELEASE);
 }
 
+int dw8_audio_dev_table_contains(const dw8_audio_dev_table_t *tbl, uint32_t dev_id) {
+    if (!tbl || !tbl->ids) return 0;
+    for (size_t i = 0; i < tbl->count; ++i) {
+        if (tbl->ids[i] == dev_id) return 1;
+    }
+    return 0;
+}
+
+int dw8_audio_dev_table_add(dw8_audio_dev_table_t *tbl, uint32_t dev_id) {
+    if (!tbl || dev_id == 0u) return -1;
+    if (dw8_audio_dev_table_contains(tbl, dev_id)) return 0;
+    if (tbl->count == tbl->cap) {
+        size_t new_cap = (tbl->cap == 0u) ? 16u : (tbl->cap * 2u);
+        if (new_cap <= tbl->cap || new_cap > (size_t)0x10000u) return -1;
+        uint32_t *next = (uint32_t *)realloc(tbl->ids, new_cap * sizeof(uint32_t));
+        if (!next) return -1;
+        tbl->ids = next;
+        tbl->cap = new_cap;
+    }
+    tbl->ids[tbl->count++] = dev_id;
+    return 0;
+}
+
+void dw8_audio_dev_table_clear(dw8_audio_dev_table_t *tbl) {
+    if (!tbl) return;
+    tbl->count = 0u;
+}
+
+void dw8_audio_dev_table_free(dw8_audio_dev_table_t *tbl) {
+    if (!tbl) return;
+    free(tbl->ids);
+    tbl->ids = NULL;
+    tbl->count = 0u;
+    tbl->cap = 0u;
+}
+
 #ifndef DW8_ENABLE_FAUDIO
 static void faudio_set_engine_duck_targets(int ducked) { (void)ducked; }
 static void faudio_apply_pause_state(void) {}
@@ -343,7 +379,8 @@ static faudio_eng_cb_bridge_t g_eng_cbs[DW8_MAX_ENG_CBS];
 static dw8_faudio_stream_t   *g_movie_streams[DW8_MAX_MOVIE_STREAMS];
 static int                    g_engine_paused_applied = 0;
 static void                 (*g_faudio_pause_cb)(int paused) = NULL;
-static uint32_t               g_sdl_paused_mask = 0u;
+static dw8_audio_dev_table_t  g_sdl_paused_devs = { NULL, 0u, 0u };
+static uint32_t               g_sdl_max_dev_id_seen = 16u;
 
 static uint64_t g_stat_master_voices = 0;
 static uint64_t g_stat_submix_voices = 0;
@@ -2435,16 +2472,27 @@ static void faudio_apply_pause_state(void) {
                 FAudio_StopEngine(engs[i]);
             }
 #ifdef DW8_ENABLE_SDL2
-            uint32_t mask = 0u;
-            for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
+            int sdl_out_cnt = SDL_GetNumAudioDevices(0);
+            pthread_mutex_lock(&g_faudio_lock);
+            uint32_t upper = (sdl_out_cnt > 0) ? ((uint32_t)sdl_out_cnt + 64u) : 64u;
+            if (upper < g_sdl_max_dev_id_seen + 32u) {
+                upper = g_sdl_max_dev_id_seen + 32u;
+            }
+            pthread_mutex_unlock(&g_faudio_lock);
+            for (SDL_AudioDeviceID dev_id = 2u; dev_id <= upper; ++dev_id) {
                 if (SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PLAYING) {
                     SDL_PauseAudioDevice(dev_id, 1);
-                    mask |= (1u << dev_id);
+                    pthread_mutex_lock(&g_faudio_lock);
+                    (void)dw8_audio_dev_table_add(&g_sdl_paused_devs, (uint32_t)dev_id);
+                    if ((uint32_t)dev_id > g_sdl_max_dev_id_seen) {
+                        g_sdl_max_dev_id_seen = (uint32_t)dev_id;
+                    }
+                    pthread_mutex_unlock(&g_faudio_lock);
+                    if ((uint32_t)dev_id + 32u > upper && upper < 4096u) {
+                        upper = (uint32_t)dev_id + 32u;
+                    }
                 }
             }
-            pthread_mutex_lock(&g_faudio_lock);
-            g_sdl_paused_mask |= mask;
-            pthread_mutex_unlock(&g_faudio_lock);
 #endif
         } else {
             /* Prime 5 ms click-free cosine fade-in from silence before resuming output */
@@ -2456,16 +2504,25 @@ static void faudio_apply_pause_state(void) {
                 }
             }
 #ifdef DW8_ENABLE_SDL2
+            dw8_audio_dev_table_t snap = { NULL, 0u, 0u };
             pthread_mutex_lock(&g_faudio_lock);
-            uint32_t mask = g_sdl_paused_mask;
-            g_sdl_paused_mask = 0u;
+            if (g_sdl_paused_devs.count > 0u) {
+                snap.ids = (uint32_t *)malloc(g_sdl_paused_devs.count * sizeof(uint32_t));
+                if (snap.ids) {
+                    memcpy(snap.ids, g_sdl_paused_devs.ids, g_sdl_paused_devs.count * sizeof(uint32_t));
+                    snap.count = g_sdl_paused_devs.count;
+                    snap.cap   = g_sdl_paused_devs.count;
+                }
+                dw8_audio_dev_table_clear(&g_sdl_paused_devs);
+            }
             pthread_mutex_unlock(&g_faudio_lock);
-            for (SDL_AudioDeviceID dev_id = 2u; dev_id <= 16u; ++dev_id) {
-                if ((mask & (1u << dev_id)) != 0u &&
-                    SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PAUSED) {
+            for (size_t i = 0u; i < snap.count; ++i) {
+                SDL_AudioDeviceID dev_id = (SDL_AudioDeviceID)snap.ids[i];
+                if (SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PAUSED) {
                     SDL_PauseAudioDevice(dev_id, 0);
                 }
             }
+            dw8_audio_dev_table_free(&snap);
 #endif
             for (int i = 0; i < count; ++i) {
                 FAudio_StartEngine(engs[i]);
@@ -2599,7 +2656,8 @@ void dw8_faudio_shutdown(void) {
     atomic_store_explicit(&g_pause_reasons, 0u, memory_order_release);
     atomic_store_explicit(&g_duck_requested, 0, memory_order_release);
     g_engine_paused_applied = 0;
-    g_sdl_paused_mask = 0u;
+    dw8_audio_dev_table_free(&g_sdl_paused_devs);
+    g_sdl_max_dev_id_seen = 16u;
     pthread_mutex_unlock(&g_faudio_lock);
 
     for (int i = 0; i < eng_count; ++i) {

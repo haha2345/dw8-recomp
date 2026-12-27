@@ -3574,7 +3574,162 @@ def _run_m2_8_checks(ctx: dict) -> List[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7, M2.8 active)
+# M2.9 Checks: Dual libFAudio.a DW8_AUDIO_QUANTUM, Dynamic Dev Table,
+#              BS.1770-4 4x True-Peak, libSDL2.so Guard, SetRate & FMV Colorspace
+# ---------------------------------------------------------------------------
+
+def check_m29_faudio_quantum_and_dev_table(repo_root: Path) -> dict:
+    errs: List[str] = []
+    fa_src = repo_root / "third_party" / "FAudio" / "src" / "FAudio_platform_sdl2.c"
+    bh_sh = repo_root / "host_pc" / "build_host.sh"
+    ba_sh = repo_root / "tools" / "android" / "build_apk.sh"
+    fb_c = repo_root / "runtime" / "audio" / "faudio_backend.c"
+    xa_c = repo_root / "runtime" / "audio" / "xaudio2_shim.c"
+
+    for req in (fa_src, bh_sh, ba_sh, fb_c, xa_c):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.9", "faudio_dual_quantum_and_dynamic_dev_table", False, detail="; ".join(errs), scope_tier="core")
+
+    fa_txt = fa_src.read_text(encoding="utf-8", errors="replace")
+    if "DW8_AUDIO_QUANTUM" not in fa_txt:
+        errs.append("FAudio_platform_sdl2.c missing DW8_AUDIO_QUANTUM env read")
+    if "q_override >= 128 && q_override <= 2048" not in fa_txt:
+        errs.append("FAudio_platform_sdl2.c missing [128, 2048] quantum bounds")
+    if "return 480;" not in fa_txt:
+        errs.append("FAudio_platform_sdl2.c missing D-16 default 480")
+
+    bh_txt = bh_sh.read_text(encoding="utf-8", errors="replace")
+    if "-nt \"${FAUDIO_LIB}\"" not in bh_txt:
+        errs.append("build_host.sh missing FAudio_platform_sdl2.c -nt libFAudio.a auto-rebuild")
+    if 'strings "${FAUDIO_LIB}" | grep -q "DW8_AUDIO_QUANTUM"' not in bh_txt:
+        errs.append("build_host.sh missing strings DW8_AUDIO_QUANTUM guard")
+
+    ba_txt = ba_sh.read_text(encoding="utf-8", errors="replace")
+    if '-nt "$FAUDIO_ARM64_LIB"' not in ba_txt:
+        errs.append("build_apk.sh missing FAudio_platform_sdl2.c -nt libFAudio.a auto-rebuild")
+    if 'strings "$FAUDIO_ARM64_LIB" | grep -q "DW8_AUDIO_QUANTUM"' not in ba_txt:
+        errs.append("build_apk.sh missing strings DW8_AUDIO_QUANTUM guard")
+
+    # Verify compiled dual libFAudio.a archives contain DW8_AUDIO_QUANTUM when present
+    checked_libs = 0
+    for lib_rel in ("build/faudio_x64/libFAudio.a", "build/android_arm64/faudio/libFAudio.a"):
+        lib_p = repo_root / lib_rel
+        if lib_p.is_file():
+            checked_libs += 1
+            if b"DW8_AUDIO_QUANTUM" not in lib_p.read_bytes():
+                errs.append(f"{lib_rel} missing DW8_AUDIO_QUANTUM byte string (stale archive)")
+
+    fb_txt = fb_c.read_text(encoding="utf-8", errors="replace")
+    if "g_sdl_paused_mask" in fb_txt:
+        errs.append("faudio_backend.c still uses hardcoded 32-bit g_sdl_paused_mask")
+    if "dev_id <= 16u" in fb_txt:
+        errs.append("faudio_backend.c still has hardcoded dev_id <= 16u cap")
+    if "dw8_audio_dev_table_add" not in fb_txt or "dw8_audio_dev_table_free" not in fb_txt:
+        errs.append("faudio_backend.c missing dynamic dw8_audio_dev_table_*")
+
+    xa_txt = xa_c.read_text(encoding="utf-8", errors="replace")
+    if "dw8_heap_alloc(1060u, 1)" not in xa_txt:
+        errs.append("xaudio2_shim.c broke CoTaskMemFree heap contract in xapo_GetRegistrationProperties (ERR-B15)")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.9",
+        "faudio_dual_quantum_and_dynamic_dev_table",
+        ok,
+        detail=f"quantum_env=DW8_AUDIO_QUANTUM dual_nt_rebuild=1 libs_verified={checked_libs} dynamic_dev_table=1 err_b15_heap=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m29_bs1770_and_sdl2_aaudio_guard(repo_root: Path) -> dict:
+    errs: List[str] = []
+    audit_py = repo_root / "tools" / "sim" / "audit_sim_quality.py"
+    if not audit_py.is_file():
+        return make_check("M2.9", "bs1770_4x_true_peak_and_sdl2_guard", False, detail="missing tools/sim/audit_sim_quality.py", scope_tier="core")
+
+    atxt = audit_py.read_text(encoding="utf-8", errors="replace")
+    for marker in ("_BS1770_4X_POLYPHASE_TAPS", "compute_true_peak_4x", "true_peak_dbtp", "audit_sdl2_no_aaudio_play_log"):
+        if marker not in atxt:
+            errs.append(f"audit_sim_quality.py missing {marker}")
+
+    sdl_hits: Optional[int] = None
+    sdl_so = repo_root / "build" / "android_arm64" / "sdl2" / "lib" / "libSDL2.so"
+    if sdl_so.is_file():
+        sdl_hits = sdl_so.read_bytes().count(b"SDL AAudio play")
+        if sdl_hits != 0:
+            errs.append(f"libSDL2.so contains {sdl_hits} 'SDL AAudio play' strings (ERR-B14)")
+
+    if not errs:
+        sr = subprocess.run([sys.executable, str(audit_py), "--self-test"], cwd=str(repo_root), capture_output=True, text=True, check=False)
+        if sr.returncode != 0:
+            errs.append(f"audit_sim_quality.py --self-test failed (rc={sr.returncode}): {(sr.stdout + sr.stderr)[-200:]}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.9",
+        "bs1770_4x_true_peak_and_sdl2_guard",
+        ok,
+        detail=f"bs1770_4x_selftest=PASS sdl2_aaudio_play_hits={sdl_hits}" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m29_dshow_setrate_and_fmv_colorspace(repo_root: Path) -> dict:
+    errs: List[str] = []
+    ds_c = repo_root / "runtime" / "video" / "dshow_shim.c"
+    t_sr = repo_root / "tests" / "host_dshow_setrate_test.c"
+    t_cs = repo_root / "tests" / "host_fmv_colorspace_test.c"
+    de_py = repo_root / "tools" / "sim" / "eval_delta_e2000.py"
+
+    for req in (ds_c, t_sr, t_cs, de_py):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.9", "dshow_setrate_and_fmv_colorspace", False, detail="; ".join(errs), scope_tier="core")
+
+    ds_txt = ds_c.read_text(encoding="utf-8", errors="replace")
+    ms_m = re.search(r"static void mseek_SetRate\(CPU \*c\)\s*\{(.*?)\n\}", ds_txt, flags=re.DOTALL)
+    if not ms_m:
+        errs.append("dshow_shim.c missing mseek_SetRate")
+    else:
+        body = ms_m.group(1)
+        if "!isfinite(r) || r <= 0.0" not in body or "DW8_E_INVALIDARG" not in body:
+            errs.append("mseek_SetRate missing NaN/<=0 DW8_E_INVALIDARG guard")
+        if "graph_reset_clock_anchor_locked(g)" not in body:
+            errs.append("mseek_SetRate missing graph_reset_clock_anchor_locked(g) call (ERR-B17)")
+
+    for marker in ("DW8_FMV_COLORSPACE", "sws_setColorspaceDetails", "SWS_CS_ITU709", "SWS_CS_ITU601"):
+        if marker not in ds_txt:
+            errs.append(f"dshow_shim.c missing {marker}")
+
+    if not errs:
+        sr = subprocess.run([sys.executable, str(de_py), "--self-test"], cwd=str(repo_root), capture_output=True, text=True, check=False)
+        if sr.returncode != 0:
+            errs.append(f"eval_delta_e2000.py --self-test failed (rc={sr.returncode}): {(sr.stdout + sr.stderr)[-200:]}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.9",
+        "dshow_setrate_and_fmv_colorspace",
+        ok,
+        detail="mseek_SetRate=nan_reject+anchor_reset sws_setColorspaceDetails=auto|601|709 de2000_selftest=PASS" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def _run_m2_9_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m29_faudio_quantum_and_dev_table(repo_root),
+        check_m29_bs1770_and_sdl2_aaudio_guard(repo_root),
+        check_m29_dshow_setrate_and_fmv_colorspace(repo_root),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7, M2.8, M2.9 active)
 # ---------------------------------------------------------------------------
 
 def _run_m2_3_checks(ctx: dict) -> List[dict]:
@@ -3661,6 +3816,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.6b": _run_m2_6b_checks,
     "M2.7": _run_m2_7_checks,
     "M2.8": _run_m2_8_checks,
+    "M2.9": _run_m2_9_checks,
 }
 
 

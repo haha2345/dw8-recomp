@@ -393,14 +393,96 @@ def audit_png(
 
 # ---------------------------------------------------------------------------
 # Pure-Python WAV Auditor (IEEE float32 format=3 & PCM16 format=1)
+# + 48-tap BS.1770-4-style 4x polyphase FIR true-peak (dBTP) meter
+# + libSDL2.so "SDL AAudio play" log guard (M2.9 / P1-22, ERR-B14)
 # ---------------------------------------------------------------------------
+
+# 48-tap linear-phase 4x oversampling interpolating FIR (4 phases x 12 taps).
+# Kaiser window (beta=6.5), fc=0.125 (original Nyquist in 4x domain).
+# Each phase is normalized to exact unit DC gain (sum == 1.0).
+_BS1770_4X_POLYPHASE_TAPS: Tuple[Tuple[float, ...], ...] = (
+    (-0.0001950746, 0.0019317245, -0.0072751863, 0.0198247559, -0.0475677529, 0.1302477244, 0.9732292981, -0.0969546948, 0.0382993412, -0.0157171995, 0.0054390425, -0.0012619784),
+    (-0.0010295769, 0.0068089733, -0.0230454971, 0.0598768976, -0.1433899939, 0.4548243332, 0.7746859456, -0.1811969807, 0.0745023668, -0.0297640903, 0.0095909792, -0.0018633567),
+    (-0.0018633567, 0.0095909792, -0.0297640903, 0.0745023668, -0.1811969807, 0.7746859456, 0.4548243332, -0.1433899939, 0.0598768976, -0.0230454971, 0.0068089733, -0.0010295769),
+    (-0.0012619784, 0.0054390425, -0.0157171995, 0.0382993412, -0.0969546948, 0.9732292981, 0.1302477244, -0.0475677529, 0.0198247559, -0.0072751863, 0.0019317245, -0.0001950746),
+)
+_BS1770_4X_MAX_L1 = max(sum(abs(c) for c in ph) for ph in _BS1770_4X_POLYPHASE_TAPS)
+
+
+def compute_true_peak_4x(samples_interleaved: List[float], channels: int) -> float:
+    """Compute exact 48-tap 4x oversampled inter-sample true peak across all channels."""
+    if not samples_interleaved or channels <= 0:
+        return 0.0
+    total_frames = len(samples_interleaved) // channels
+    if total_frames == 0:
+        return 0.0
+
+    p0, p1, p2, p3 = _BS1770_4X_POLYPHASE_TAPS
+    true_peak = 0.0
+    max_l1 = _BS1770_4X_MAX_L1
+
+    for ch in range(channels):
+        # Pad 11 zeros on each side so every tap window aligns cleanly
+        if channels == 1:
+            sig = samples_interleaved[:total_frames]
+        else:
+            sig = samples_interleaved[ch:total_frames * channels:channels]
+        if not sig:
+            continue
+        # Start with raw sample peak as exact lower bound to accelerate Hölder pruning
+        ch_raw_max = max(abs(x) for x in sig if math.isfinite(x)) if sig else 0.0
+        if ch_raw_max > true_peak:
+            true_peak = ch_raw_max
+        if ch_raw_max * max_l1 <= true_peak:
+            continue
+
+        padded = [0.0] * 11 + sig + [0.0] * 11
+        limit = total_frames + 11
+        for i in range(limit):
+            seg = padded[i:i + 12]
+            # Exact Hölder upper bound: |sum h[k]*x[k]| <= L1(h) * max(|x|)
+            win_max = 0.0
+            for v in seg:
+                av = abs(v)
+                if av > win_max:
+                    win_max = av
+            if win_max * max_l1 <= true_peak:
+                continue
+            s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11 = seg
+            for ph in (p0, p1, p2, p3):
+                acc = (
+                    s0 * ph[0] + s1 * ph[1] + s2 * ph[2] + s3 * ph[3]
+                    + s4 * ph[4] + s5 * ph[5] + s6 * ph[6] + s7 * ph[7]
+                    + s8 * ph[8] + s9 * ph[9] + s10 * ph[10] + s11 * ph[11]
+                )
+                a = abs(acc)
+                if a > true_peak:
+                    true_peak = a
+    return true_peak
+
+
+def audit_sdl2_no_aaudio_play_log(path: str) -> dict:
+    """Guard ensuring Android libSDL2.so contains zero 'SDL AAudio play' log strings (ERR-B14)."""
+    needle = b"SDL AAudio play"
+    with open(path, "rb") as f:
+        blob = f.read()
+    hits = blob.count(needle)
+    reasons = [f"found {hits} occurrence(s) of 'SDL AAudio play' in {path}"] if hits > 0 else []
+    return {
+        "file": path,
+        "aaudio_play_log_hits": hits,
+        "pass": hits == 0,
+        "reasons": reasons,
+    }
+
 
 def audit_wav(
     path: str,
     max_dc_offset: float = 0.005,
     require_audio_energy: bool = False,
+    max_true_peak_dbtp: float = -1.0,
 ) -> dict:
-    """Parse WAV RIFF chunks and check RMS energy, clipping == 0, and DC offset."""
+    """Parse WAV RIFF chunks and check RMS energy, 48-tap BS.1770-4 4x true peak, clipping == 0, and DC offset."""
     with open(path, "rb") as f:
         data = f.read()
 
@@ -437,6 +519,7 @@ def audit_wav(
     sum_s = 0.0
     sum_sq = 0.0
     peak = 0.0
+    samples_f: List[float] = []
 
     if audio_fmt == 3 and bits_per_sample == 32:
         n = len(pcm_bytes) // 4
@@ -444,6 +527,7 @@ def audit_wav(
         for (s,) in struct.iter_unpack("<f", pcm_bytes[:n * 4]):
             if not math.isfinite(s):
                 clipped += 1
+                samples_f.append(0.0)
                 continue
             as_ = abs(s)
             if as_ >= 0.999:
@@ -452,6 +536,7 @@ def audit_wav(
                 peak = as_
             sum_s += s
             sum_sq += s * s
+            samples_f.append(s)
     elif audio_fmt == 1 and bits_per_sample == 16:
         n = len(pcm_bytes) // 2
         total_samples = n
@@ -465,6 +550,7 @@ def audit_wav(
                 peak = as_
             sum_s += s
             sum_sq += s * s
+            samples_f.append(s)
     else:
         raise ValueError(f"Unsupported WAV encoding fmt={audio_fmt} bits={bits_per_sample} in {path}")
 
@@ -472,12 +558,16 @@ def audit_wav(
     rms_dbfs = 20.0 * math.log10(max(rms, 1e-12))
     dc_offset = sum_s / max(1, total_samples)
     duration_s = total_samples / max(1, sample_rate * max(1, channels))
+    true_peak = compute_true_peak_4x(samples_f, max(1, channels))
+    true_peak_dbtp = 20.0 * math.log10(max(true_peak, 1e-12))
 
     reasons = []
     if total_samples == 0:
         reasons.append("empty audio payload (0 samples)")
     if clipped > 0:
         reasons.append(f"clipped_samples={clipped} > 0")
+    if true_peak_dbtp > max_true_peak_dbtp:
+        reasons.append(f"true_peak_dbtp={true_peak_dbtp:.2f} > {max_true_peak_dbtp:.2f} dBTP")
     if abs(dc_offset) >= max_dc_offset:
         reasons.append(f"dc_offset={dc_offset:.6f} >= {max_dc_offset}")
     if require_audio_energy and rms < 1e-5:
@@ -494,6 +584,8 @@ def audit_wav(
         "rms": round(rms, 6),
         "rms_dbfs": round(rms_dbfs, 2),
         "peak": round(peak, 6),
+        "true_peak": round(true_peak, 6),
+        "true_peak_dbtp": round(true_peak_dbtp, 2),
         "dc_offset": round(dc_offset, 6),
         "clipped_samples": clipped,
         "pass": len(reasons) == 0,
@@ -1093,14 +1185,15 @@ def format_markdown_report(report: dict) -> str:
         lines += [
             "### Audio WAV Audit",
             "",
-            "| File | Format | Dur | RMS | DC Offset | Clipped | Status |",
-            "|---|---|---|---|---|---|---|",
+            "| File | Format | Dur | RMS | True Peak | DC Offset | Clipped | Status |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for w in wavs:
             st = "PASS" if w["pass"] else "FAIL"
+            tp_str = f"{w.get('true_peak_dbtp', 0.0)} dBTP"
             lines.append(
                 f"| `{os.path.basename(w['file'])}` | `{w['format']} {w['sample_rate']}Hz {w['channels']}ch` | "
-                f"`{w['duration_s']}s` | `{w['rms_dbfs']} dBFS` | `{w['dc_offset']}` | "
+                f"`{w['duration_s']}s` | `{w['rms_dbfs']} dBFS` | `{tp_str}` | `{w['dc_offset']}` | "
                 f"`{w['clipped_samples']}` | **{st}** |"
             )
         lines.append("")
@@ -1188,6 +1281,53 @@ def _run_self_test() -> int:
         wrep16 = audit_wav(wav_i16, require_audio_energy=True)
         assert wrep16["pass"] and wrep16["clipped_samples"] == 0, f"WAV PCM16 failed: {wrep16}"
 
+        # 3b. M2.9 double-blind BS.1770-4 4x true-peak tests:
+        # Clean -4.4 dBFS sine MUST PASS (<= -1.0 dBTP, clipped == 0)
+        wav_clean44 = os.path.join(td, "test_clean_4p4dbfs.wav")
+        amp_clean = 10.0 ** (-4.4 / 20.0)
+        clean_samples = [amp_clean * math.sin(2.0 * math.pi * n / 4.0 + math.pi / 4.0) for n in range(960)]
+        clean_payload = b"".join(struct.pack("<f", s) for s in clean_samples)
+        clean_hdr = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + len(clean_payload), b"WAVE",
+            b"fmt ", 16, 3, 1, sr, sr * 4, 4, 32,
+            b"data", len(clean_payload),
+        )
+        with open(wav_clean44, "wb") as f:
+            f.write(clean_hdr + clean_payload)
+        wc = audit_wav(wav_clean44, require_audio_energy=True)
+        assert wc["pass"] and wc["clipped_samples"] == 0 and wc["true_peak_dbtp"] <= -1.0, f"Clean -4.4 dBFS failed: {wc}"
+
+        # Inter-sample true-peak clipping fault injection:
+        # fs/4 sine shifted by pi/4 at amp=0.95 -> raw sample peak ~0.6718 (< 0.999, clipped==0),
+        # true peak ~0.9435 (-0.50 dBTP > -1.0 dBTP) -> MUST FAIL!
+        wav_isp = os.path.join(td, "test_isp_clip.wav")
+        isp_samples = [0.95 * math.sin(2.0 * math.pi * n / 4.0 + math.pi / 4.0) for n in range(960)]
+        isp_payload = b"".join(struct.pack("<f", s) for s in isp_samples)
+        isp_hdr = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + len(isp_payload), b"WAVE",
+            b"fmt ", 16, 3, 1, sr, sr * 4, 4, 32,
+            b"data", len(isp_payload),
+        )
+        with open(wav_isp, "wb") as f:
+            f.write(isp_hdr + isp_payload)
+        wi = audit_wav(wav_isp, require_audio_energy=True)
+        assert wi["clipped_samples"] == 0 and wi["peak"] < 0.70, f"Expected raw peak < 0.70: {wi}"
+        assert (not wi["pass"]) and wi["true_peak_dbtp"] > -1.0, f"Inter-sample clipping NOT caught: {wi}"
+        assert any("true_peak_dbtp" in r for r in wi["reasons"]), f"Missing true_peak_dbtp reason: {wi}"
+
+        # 3c. libSDL2.so zero 'SDL AAudio play' guard double-blind test (ERR-B14)
+        sdl_ok = os.path.join(td, "libSDL2_clean.so")
+        sdl_bad = os.path.join(td, "libSDL2_bad.so")
+        with open(sdl_ok, "wb") as f:
+            f.write(b"\x7fELF...clean aaudio backend...")
+        with open(sdl_bad, "wb") as f:
+            f.write(b"\x7fELF...SDL AAudio play noisy log...")
+        assert audit_sdl2_no_aaudio_play_log(sdl_ok)["pass"] is True
+        bad_sdl_rep = audit_sdl2_no_aaudio_play_log(sdl_bad)
+        assert bad_sdl_rep["pass"] is False and bad_sdl_rep["aaudio_play_log_hits"] == 1
+
         # 4. Log & Y700 calibrated v2 budget model test (with actual rt3d= DRS dimensions)
         log_path = os.path.join(td, "warm.log")
         with open(log_path, "w") as f:
@@ -1233,7 +1373,7 @@ def _run_self_test() -> int:
         b_s2_fail = compute_y700_budget_model([_mk_shard("S2_StoryFactions_Camp", 40)])
         assert not b_s2_fail["pass"] and any("min_peak_draws=80" in r for r in b_s2_fail["verdict"]["blocking_reasons"])
 
-    print("[audit_sim_quality] SELF-TEST PASSED (PNG filters 0..4, WAV float32/PCM16, calibrated v2 Y700 budget model & shard gates)")
+    print("[audit_sim_quality] SELF-TEST PASSED (PNG filters 0..4, WAV float32/PCM16, 48-tap BS.1770-4 4x true-peak, libSDL2 guard, calibrated v2 Y700 budget model & shard gates)")
     return 0
 
 
@@ -1244,6 +1384,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--reference", default="", help="Optional reference PNG applied to all --png inputs")
     ap.add_argument("--reference-map", action="append", default=[], help="Optional TEST_PNG=REF_PNG parity mapping")
     ap.add_argument("--wav", nargs="*", default=[], help="WAV audio dump files to audit")
+    ap.add_argument("--sdl2-so", default="", help="Optional Android libSDL2.so path to verify zero 'SDL AAudio play' strings")
     ap.add_argument("--log", nargs="*", action="extend", default=[], help="Cold/general shard log files")
     ap.add_argument("--warm-log", nargs="*", action="extend", default=[], help="Warm verification log files (pso_misses==0)")
     ap.add_argument("--expect-width", type=int, default=3040)
@@ -1284,6 +1425,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         for w in args.wav
         if os.path.isfile(w)
     ]
+    sdl2_guard = audit_sdl2_no_aaudio_play_log(args.sdl2_so) if (args.sdl2_so and os.path.isfile(args.sdl2_so)) else None
     cold_logs = [parse_sim_log(p) for p in args.log if os.path.isfile(p)]
     warm_logs = [parse_sim_log(p) for p in args.warm_log if os.path.isfile(p)]
 
@@ -1308,6 +1450,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     for w in wav_reports:
         if not w["pass"]:
             blocking_reasons.append(f"wav:{os.path.basename(w['file'])}: " + "; ".join(w.get("reasons", ["failed"])))
+    if sdl2_guard is not None and not sdl2_guard["pass"]:
+        blocking_reasons.append("sdl2_guard: " + "; ".join(sdl2_guard.get("reasons", ["failed"])))
     if budget is not None:
         blocking_reasons.extend(budget.get("verdict", {}).get("blocking_reasons", []))
         nav_warnings.extend(budget.get("verdict", {}).get("nav_warnings", []))
@@ -1326,6 +1470,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "verdict": verdict,
         "pngs": png_reports,
         "wavs": wav_reports,
+        "sdl2_guard": sdl2_guard,
         "budget": budget,
     }
     md = format_markdown_report(report)

@@ -211,8 +211,19 @@ fi
 
 # Optional offline x86-64 pixel-reference baseline (dxvk-native + FAudio + SDL2 + FFmpeg)
 DXVK_DIR="${REPO_ROOT}/build/dxvk_native_x64"
+FAUDIO_SRC="${REPO_ROOT}/third_party/FAudio/src/FAudio_platform_sdl2.c"
 FAUDIO_LIB="${REPO_ROOT}/build/faudio_x64/libFAudio.a"
 FFMPEG_DIR="${REPO_ROOT}/build/ffmpeg_x64"
+if [[ -f "${FAUDIO_SRC}" && ( ! -f "${FAUDIO_LIB}" || "${FAUDIO_SRC}" -nt "${FAUDIO_LIB}" ) ]]; then
+    echo "[build_host] FAudio x64 missing or older than ${FAUDIO_SRC}; running tools/build_faudio.sh..."
+    bash "${REPO_ROOT}/tools/build_faudio.sh"
+fi
+if [[ -f "${FAUDIO_LIB}" ]]; then
+    if ! strings "${FAUDIO_LIB}" | grep -q "DW8_AUDIO_QUANTUM"; then
+        echo "[build_host] ERROR: ${FAUDIO_LIB} missing DW8_AUDIO_QUANTUM (stale libFAudio.a)!" >&2
+        exit 1
+    fi
+fi
 if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO_LIB}" ]]; then
     if [[ ! -f "${FFMPEG_DIR}/lib/libavcodec.a" ]]; then
         echo "[build_host] FFmpeg x64 not built yet; running tools/build_ffmpeg_x64.sh..."

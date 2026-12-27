@@ -1904,6 +1904,75 @@ class TestM28MemVfsDlcGates(unittest.TestCase):
             self.assertEqual(pb.check_m28_steam_21_dlc_zero_pipe(root)["status"], "FAIL")
 
 
+class TestM29AvFaudioGates(unittest.TestCase):
+    def _stage_m29_fixture(self, root: Path) -> None:
+        rels = [
+            "third_party/FAudio/src/FAudio_platform_sdl2.c",
+            "host_pc/build_host.sh",
+            "tools/android/build_apk.sh",
+            "runtime/audio/faudio_backend.c",
+            "runtime/audio/xaudio2_shim.c",
+            "runtime/video/dshow_shim.c",
+            "tools/sim/audit_sim_quality.py",
+            "tools/sim/eval_delta_e2000.py",
+            "tests/host_dshow_setrate_test.c",
+            "tests/host_fmv_colorspace_test.c",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def test_m29_faudio_quantum_and_dev_table_double_blind(self) -> None:
+        self.assertEqual(pb.check_m29_faudio_quantum_and_dev_table(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m29_fixture(root)
+            self.assertEqual(pb.check_m29_faudio_quantum_and_dev_table(root)["status"], "PASS")
+
+            # Fault 1: stale libFAudio.a missing DW8_AUDIO_QUANTUM string -> MUST FAIL
+            fake_lib = root / "build/faudio_x64/libFAudio.a"
+            fake_lib.parent.mkdir(parents=True, exist_ok=True)
+            fake_lib.write_bytes(b"!<arch>\nstale faudio binary\n")
+            self.assertEqual(pb.check_m29_faudio_quantum_and_dev_table(root)["status"], "FAIL")
+            fake_lib.write_bytes(b"!<arch>\nDW8_AUDIO_QUANTUM\n")
+            self.assertEqual(pb.check_m29_faudio_quantum_and_dev_table(root)["status"], "PASS")
+
+            # Fault 2: re-introduce hardcoded dev_id <= 16u -> MUST FAIL
+            fb = root / "runtime/audio/faudio_backend.c"
+            fb.write_text(fb.read_text(encoding="utf-8") + "\n// dev_id <= 16u\n", encoding="utf-8")
+            self.assertEqual(pb.check_m29_faudio_quantum_and_dev_table(root)["status"], "FAIL")
+
+    def test_m29_bs1770_and_sdl2_aaudio_guard_double_blind(self) -> None:
+        self.assertEqual(pb.check_m29_bs1770_and_sdl2_aaudio_guard(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m29_fixture(root)
+            self.assertEqual(pb.check_m29_bs1770_and_sdl2_aaudio_guard(root)["status"], "PASS")
+
+            # Fault: Android libSDL2.so contains "SDL AAudio play" -> MUST FAIL
+            sdl_p = root / "build/android_arm64/sdl2/lib/libSDL2.so"
+            sdl_p.parent.mkdir(parents=True, exist_ok=True)
+            sdl_p.write_bytes(b"\x7fELF...SDL AAudio play...\n")
+            self.assertEqual(pb.check_m29_bs1770_and_sdl2_aaudio_guard(root)["status"], "FAIL")
+
+    def test_m29_dshow_setrate_and_fmv_colorspace_double_blind(self) -> None:
+        self.assertEqual(pb.check_m29_dshow_setrate_and_fmv_colorspace(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m29_fixture(root)
+            self.assertEqual(pb.check_m29_dshow_setrate_and_fmv_colorspace(root)["status"], "PASS")
+
+            # Fault: remove graph_reset_clock_anchor_locked(g) from mseek_SetRate -> MUST FAIL
+            ds = root / "runtime/video/dshow_shim.c"
+            ds.write_text(
+                ds.read_text(encoding="utf-8").replace(
+                    "graph_reset_clock_anchor_locked(g);",
+                    "g->play_start_ns = dshow_now_ns();",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_m29_dshow_setrate_and_fmv_colorspace(root)["status"], "FAIL")
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:

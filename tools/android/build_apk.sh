@@ -273,8 +273,14 @@ fi
 if [[ ! -f "$BUILD_ROOT/sdl2/lib/libSDL2.so" ]]; then
     "$SCRIPT_DIR/build_sdl2_arm64.sh"
 fi
-if [[ ! -f "$BUILD_ROOT/faudio/libFAudio.a" ]]; then
+FAUDIO_SRC="$REPO_ROOT/third_party/FAudio/src/FAudio_platform_sdl2.c"
+FAUDIO_ARM64_LIB="$BUILD_ROOT/faudio/libFAudio.a"
+if [[ ! -f "$FAUDIO_ARM64_LIB" || ( -f "$FAUDIO_SRC" && "$FAUDIO_SRC" -nt "$FAUDIO_ARM64_LIB" ) ]]; then
     "$SCRIPT_DIR/build_faudio_arm64.sh"
+fi
+if ! strings "$FAUDIO_ARM64_LIB" | grep -q "DW8_AUDIO_QUANTUM"; then
+    echo "[ERR] $FAUDIO_ARM64_LIB missing DW8_AUDIO_QUANTUM (stale libFAudio.a)!" >&2
+    exit 1
 fi
 if [[ ! -f "$BUILD_ROOT/ffmpeg/lib/libavcodec.a" ]]; then
     "$SCRIPT_DIR/build_ffmpeg_arm64.sh"
