@@ -50,8 +50,162 @@ static dw8_free_stack_t g_stack_freelist[DW8_STACK_FREELIST_CAP];
 static uint32_t         g_stack_free_cnt = 0u;
 static dw8_heap_stack_t g_heap_stacks[DW8_STACK_FREELIST_CAP];
 static uint32_t         g_heap_stack_cnt = 0u;
+static pthread_mutex_t  g_com_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t         g_com_cursor   = DW8_COM_ARENA_BASE;
 static uint32_t         g_com_committed = DW8_COM_ARENA_BASE;
+
+#define DW8_COM_SLAB_CLASSES      3u /* 16 B, 32 B, 64 B */
+#define DW8_COM_FALLBACK_INIT_CAP 256u
+typedef struct dw8_com_slab_node {
+    uint32_t next_va;
+} dw8_com_slab_node_t;
+
+typedef struct {
+    uint32_t va;   /* 0 = empty, 0xFFFFFFFFu = tombstone */
+    uint32_t size; /* aligned allocation size */
+} dw8_com_fb_entry_t;
+
+static uint32_t            g_com_slab_free[DW8_COM_SLAB_CLASSES] = { 0u, 0u, 0u };
+static uint64_t            g_com_slab_allocs[DW8_COM_SLAB_CLASSES] = { 0u, 0u, 0u };
+static uint64_t            g_com_slab_reused[DW8_COM_SLAB_CLASSES] = { 0u, 0u, 0u };
+static uint64_t            g_com_slab_frees[DW8_COM_SLAB_CLASSES] = { 0u, 0u, 0u };
+static uint64_t            g_com_arena_allocs = 0u;
+static uint64_t            g_com_fb_allocs = 0u;
+static uint64_t            g_com_fb_frees = 0u;
+static dw8_com_fb_entry_t *g_com_fb_tab = NULL;
+static uint32_t            g_com_fb_cap = 0u;
+static uint32_t            g_com_fb_count = 0u;
+static uint32_t            g_com_fb_used = 0u; /* count + tombstones */
+static int                 g_com_force_fallback_test = 0;
+
+static inline int com_size_to_class(uint32_t size) {
+    if (size <= 16u) return 0;
+    if (size <= 32u) return 1;
+    if (size <= 64u) return 2;
+    return -1;
+}
+
+static inline uint32_t com_class_size(int cls) {
+    return (cls == 0) ? 16u : ((cls == 1) ? 32u : 64u);
+}
+
+static inline uint32_t com_fb_hash(uint32_t va) {
+    va ^= va >> 16;
+    va *= 0x7FEB352Du;
+    va ^= va >> 15;
+    va *= 0x846CA68Bu;
+    va ^= va >> 16;
+    return va;
+}
+
+static int com_fb_rehash_locked(uint32_t new_cap) {
+    dw8_com_fb_entry_t *ntab = (dw8_com_fb_entry_t *)calloc(new_cap, sizeof(*ntab));
+    if (!ntab) return -1;
+    uint32_t mask = new_cap - 1u;
+    uint32_t ncount = 0u;
+    if (g_com_fb_tab) {
+        for (uint32_t i = 0u; i < g_com_fb_cap; ++i) {
+            uint32_t va = g_com_fb_tab[i].va;
+            if (va != 0u && va != 0xFFFFFFFFu) {
+                uint32_t idx = com_fb_hash(va) & mask;
+                while (ntab[idx].va != 0u) idx = (idx + 1u) & mask;
+                ntab[idx] = g_com_fb_tab[i];
+                ncount++;
+            }
+        }
+        free(g_com_fb_tab);
+    }
+    g_com_fb_tab = ntab;
+    g_com_fb_cap = new_cap;
+    g_com_fb_count = ncount;
+    g_com_fb_used = ncount;
+    return 0;
+}
+
+static int com_fb_insert_locked(uint32_t va, uint32_t size) {
+    if (va == 0u || va == 0xFFFFFFFFu) return -1;
+    if (!g_com_fb_tab || (g_com_fb_used + 1u) * 4u >= g_com_fb_cap * 3u) {
+        uint32_t ncap = g_com_fb_cap ? g_com_fb_cap : DW8_COM_FALLBACK_INIT_CAP;
+        if (g_com_fb_count * 2u >= ncap) ncap *= 2u;
+        if (com_fb_rehash_locked(ncap) != 0) return -1;
+    }
+    uint32_t mask = g_com_fb_cap - 1u;
+    uint32_t idx = com_fb_hash(va) & mask;
+    uint32_t first_tomb = g_com_fb_cap;
+    for (;;) {
+        uint32_t cur = g_com_fb_tab[idx].va;
+        if (cur == va) {
+            g_com_fb_tab[idx].size = size;
+            return 0;
+        }
+        if (cur == 0xFFFFFFFFu) {
+            if (first_tomb == g_com_fb_cap) first_tomb = idx;
+        } else if (cur == 0u) {
+            uint32_t dst = (first_tomb != g_com_fb_cap) ? first_tomb : idx;
+            if (first_tomb == g_com_fb_cap) g_com_fb_used++;
+            g_com_fb_tab[dst].va = va;
+            g_com_fb_tab[dst].size = size;
+            g_com_fb_count++;
+            return 0;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+static int com_fb_find_locked(uint32_t va, uint32_t *out_size) {
+    if (!g_com_fb_tab || g_com_fb_count == 0u || va == 0u || va == 0xFFFFFFFFu) return 0;
+    uint32_t mask = g_com_fb_cap - 1u;
+    uint32_t idx = com_fb_hash(va) & mask;
+    for (uint32_t probe = 0u; probe < g_com_fb_cap; ++probe) {
+        uint32_t cur = g_com_fb_tab[idx].va;
+        if (cur == va) {
+            if (out_size) *out_size = g_com_fb_tab[idx].size;
+            return 1;
+        }
+        if (cur == 0u) return 0;
+        idx = (idx + 1u) & mask;
+    }
+    return 0;
+}
+
+static int com_fb_remove_locked(uint32_t va, uint32_t *out_size) {
+    if (!g_com_fb_tab || g_com_fb_count == 0u || va == 0u || va == 0xFFFFFFFFu) return 0;
+    uint32_t mask = g_com_fb_cap - 1u;
+    uint32_t idx = com_fb_hash(va) & mask;
+    for (uint32_t probe = 0u; probe < g_com_fb_cap; ++probe) {
+        uint32_t cur = g_com_fb_tab[idx].va;
+        if (cur == va) {
+            if (out_size) *out_size = g_com_fb_tab[idx].size;
+            g_com_fb_tab[idx].va = 0xFFFFFFFFu;
+            g_com_fb_tab[idx].size = 0u;
+            g_com_fb_count--;
+            return 1;
+        }
+        if (cur == 0u) return 0;
+        idx = (idx + 1u) & mask;
+    }
+    return 0;
+}
+
+static void com_state_reset_locked(void) {
+    g_com_cursor = DW8_COM_ARENA_BASE;
+    g_com_committed = DW8_COM_ARENA_BASE;
+    for (uint32_t i = 0u; i < DW8_COM_SLAB_CLASSES; ++i) {
+        g_com_slab_free[i] = 0u;
+        g_com_slab_allocs[i] = 0u;
+        g_com_slab_reused[i] = 0u;
+        g_com_slab_frees[i] = 0u;
+    }
+    g_com_arena_allocs = 0u;
+    g_com_fb_allocs = 0u;
+    g_com_fb_frees = 0u;
+    free(g_com_fb_tab);
+    g_com_fb_tab = NULL;
+    g_com_fb_cap = 0u;
+    g_com_fb_count = 0u;
+    g_com_fb_used = 0u;
+    g_com_force_fallback_test = 0;
+}
 
 /*
  * O(1) Two-Level Segregated Fit (TLSF) allocator with boundary-tag coalescing,
@@ -364,8 +518,9 @@ int dw8_mem_init(void) {
     g_stack_cursor   = DW8_STACK_END;
     g_stack_free_cnt = 0u;
     g_heap_stack_cnt = 0u;
-    g_com_cursor     = DW8_COM_ARENA_BASE;
-    g_com_committed  = DW8_COM_ARENA_BASE;
+    pthread_mutex_lock(&g_com_lock);
+    com_state_reset_locked();
+    pthread_mutex_unlock(&g_com_lock);
     memset(g_commit_bitmap, 0, sizeof(g_commit_bitmap));
     tlsf_arena_reset(&g_general_arena, DW8_TLSF_BASE, DW8_TLSF_END);
     tlsf_arena_reset(&g_stream_arena, DW8_STREAM_POOL_BASE, DW8_STREAM_POOL_END);
@@ -378,6 +533,9 @@ void dw8_mem_shutdown(void) {
     g_stack_free_cnt = 0u;
     g_heap_stack_cnt = 0u;
     pthread_mutex_unlock(&g_mem_lock);
+    pthread_mutex_lock(&g_com_lock);
+    com_state_reset_locked();
+    pthread_mutex_unlock(&g_com_lock);
     if (g_dw8_mem_base != NULL) {
         munmap(g_dw8_mem_base, (size_t)DW8_MEM_WINDOW_SIZE);
         g_dw8_mem_base = NULL;
@@ -531,30 +689,138 @@ void dw8_stack_free(uint32_t stack_bottom, uint32_t size) {
 }
 
 uint32_t dw8_com_alloc(uint32_t size) {
-    if (size == 0) size = 16;
-    size = align_up_u32(size, 16u);
+    if (size == 0u) size = 16u;
+    int cls = com_size_to_class(size);
+    uint32_t alloc_sz = (cls >= 0) ? com_class_size(cls) : align_up_u32(size, 16u);
 
-    pthread_mutex_lock(&g_mem_lock);
-    if (g_com_cursor + size > DW8_COM_ARENA_END) {
-        pthread_mutex_unlock(&g_mem_lock);
-        /* Fallback to guest heap if COM arena ever fills */
-        return dw8_heap_alloc(size, 1);
+    pthread_mutex_lock(&g_com_lock);
+    if (__builtin_expect(g_com_force_fallback_test, 0)) {
+        pthread_mutex_unlock(&g_com_lock);
+        uint32_t fb_va = dw8_heap_alloc(alloc_sz, 1);
+        if (fb_va != 0u) {
+            pthread_mutex_lock(&g_com_lock);
+            if (com_fb_insert_locked(fb_va, alloc_sz) != 0) {
+                pthread_mutex_unlock(&g_com_lock);
+                dw8_heap_free(fb_va);
+                return 0u;
+            }
+            if (cls >= 0) g_com_slab_allocs[cls]++;
+            g_com_fb_allocs++;
+            pthread_mutex_unlock(&g_com_lock);
+        }
+        return fb_va;
+    }
+
+    if (cls >= 0 && g_com_slab_free[cls] != 0u) {
+        uint32_t va = g_com_slab_free[cls];
+        dw8_com_slab_node_t *node = (dw8_com_slab_node_t *)DW8_PTR(va);
+        g_com_slab_free[cls] = node->next_va;
+        g_com_slab_allocs[cls]++;
+        g_com_slab_reused[cls]++;
+        pthread_mutex_unlock(&g_com_lock);
+        memset(DW8_PTR(va), 0, alloc_sz);
+        return va;
+    }
+
+    if (g_com_cursor + alloc_sz > DW8_COM_ARENA_END ||
+        g_com_cursor + alloc_sz < g_com_cursor) {
+        pthread_mutex_unlock(&g_com_lock);
+        /* Fallback to guest heap if COM arena ever fills, registered in g_com_fb_tab */
+        uint32_t fb_va = dw8_heap_alloc(alloc_sz, 1);
+        if (fb_va != 0u) {
+            pthread_mutex_lock(&g_com_lock);
+            if (com_fb_insert_locked(fb_va, alloc_sz) != 0) {
+                pthread_mutex_unlock(&g_com_lock);
+                dw8_heap_free(fb_va);
+                return 0u;
+            }
+            if (cls >= 0) g_com_slab_allocs[cls]++;
+            g_com_fb_allocs++;
+            pthread_mutex_unlock(&g_com_lock);
+        }
+        return fb_va;
     }
     uint32_t va = g_com_cursor;
-    g_com_cursor += size;
+    g_com_cursor += alloc_sz;
     if (g_com_cursor > g_com_committed) {
         uint32_t new_end = align_up_u32(g_com_cursor, 0x10000u);
         if (new_end > DW8_COM_ARENA_END) new_end = DW8_COM_ARENA_END;
         if (dw8_mem_commit(g_com_committed, new_end - g_com_committed, DW8_PROT_RW) != 0) {
-            pthread_mutex_unlock(&g_mem_lock);
-            return 0;
+            g_com_cursor = va;
+            pthread_mutex_unlock(&g_com_lock);
+            return 0u;
         }
         g_com_committed = new_end;
     }
-    pthread_mutex_unlock(&g_mem_lock);
+    if (cls >= 0) g_com_slab_allocs[cls]++;
+    g_com_arena_allocs++;
+    pthread_mutex_unlock(&g_com_lock);
 
-    memset(DW8_PTR(va), 0, size);
+    memset(DW8_PTR(va), 0, alloc_sz);
     return va;
+}
+
+void dw8_com_free(uint32_t va, uint32_t size) {
+    if (va == 0u || (va & 15u) != 0u) return;
+    if (va >= DW8_COM_ARENA_BASE && va < DW8_COM_ARENA_END) {
+        int cls = com_size_to_class(size ? size : 16u);
+        if (cls < 0) return;
+        uint32_t sz = com_class_size(cls);
+        if ((uint64_t)va + sz > DW8_COM_ARENA_END) return;
+        pthread_mutex_lock(&g_com_lock);
+        dw8_com_slab_node_t *node = (dw8_com_slab_node_t *)DW8_PTR(va);
+        node->next_va = g_com_slab_free[cls];
+        g_com_slab_free[cls] = va;
+        g_com_slab_frees[cls]++;
+        pthread_mutex_unlock(&g_com_lock);
+        return;
+    }
+    uint32_t fb_sz = 0u;
+    int removed = 0;
+    pthread_mutex_lock(&g_com_lock);
+    removed = com_fb_remove_locked(va, &fb_sz);
+    if (removed) g_com_fb_frees++;
+    pthread_mutex_unlock(&g_com_lock);
+    if (removed) {
+        (void)fb_sz;
+        dw8_heap_free(va);
+    }
+}
+
+int dw8_com_is_valid_ptr(uint32_t va, uint32_t min_bytes) {
+    if (va == 0u || (va & 15u) != 0u) return 0;
+    if (va >= DW8_COM_ARENA_BASE && (uint64_t)va + min_bytes <= DW8_COM_ARENA_END) {
+        return 1;
+    }
+    if (va >= DW8_HEAP_BASE && va < DW8_HEAP_END) {
+        uint32_t fb_sz = 0u;
+        pthread_mutex_lock(&g_com_lock);
+        int ok = com_fb_find_locked(va, &fb_sz);
+        pthread_mutex_unlock(&g_com_lock);
+        return (ok && fb_sz >= min_bytes) ? 1 : 0;
+    }
+    return 0;
+}
+
+void dw8_com_get_stats(dw8_com_stats_t *out) {
+    if (!out) return;
+    pthread_mutex_lock(&g_com_lock);
+    for (uint32_t i = 0u; i < DW8_COM_SLAB_CLASSES; ++i) {
+        out->slab_allocs[i] = g_com_slab_allocs[i];
+        out->slab_reused[i] = g_com_slab_reused[i];
+        out->slab_frees[i] = g_com_slab_frees[i];
+    }
+    out->arena_allocs = g_com_arena_allocs;
+    out->fallback_allocs = g_com_fb_allocs;
+    out->fallback_frees = g_com_fb_frees;
+    out->fallback_active = g_com_fb_count;
+    pthread_mutex_unlock(&g_com_lock);
+}
+
+void dw8_com_set_force_fallback_for_test(int enable) {
+    pthread_mutex_lock(&g_com_lock);
+    g_com_force_fallback_test = enable ? 1 : 0;
+    pthread_mutex_unlock(&g_com_lock);
 }
 
 static uint32_t tlsf_arena_alloc(dw8_tlsf_arena_t *a, uint32_t size, int zero_init) {

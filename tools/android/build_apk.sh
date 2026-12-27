@@ -339,6 +339,7 @@ else
 
     PGO_C_SRCS=(
         "runtime/core/mem.c"
+        "runtime/core/dw8_level_watch.c"
         "runtime/core/dispatch.c"
         "runtime/core/pe_loader.c"
         "runtime/hooks/dw8_hooks.c"
@@ -346,6 +347,7 @@ else
         "runtime/win32/seh_unwinder.c"
         "runtime/win32/atomic_file.c"
         "runtime/win32/save_backup.c"
+        "runtime/win32/steam_dlc_table.c"
         "runtime/win32/kernel32_shim.c"
         "runtime/win32/archive_vfs.c"
         "runtime/win32/user32_gdi32_shim.c"

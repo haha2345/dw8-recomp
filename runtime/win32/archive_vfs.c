@@ -98,6 +98,47 @@ typedef struct {
 /* Global mounted VFS */
 static pthread_rwlock_t g_arc_rwlock = PTHREAD_RWLOCK_INITIALIZER;
 static dw8_archive_t   *g_mounted_arc = NULL;
+static int              g_arc_open_fds = 0;
+
+/* Lazy 32,768-slot normalized path lookup cache (zero static 16 MiB BSS) */
+#define DW8_PATH_CACHE_SLOTS 32768u
+typedef struct {
+    uint64_t hash;
+    uint64_t size;
+    uint32_t entry_idx;
+    uint32_t mtime;
+    uint8_t  valid;
+    uint8_t  hit_found;
+    uint8_t  pad[6];
+    char     key[DW8_ARC_REL_CAP];
+} dw8_path_cache_slot_t;
+
+static pthread_mutex_t        g_path_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+static dw8_path_cache_slot_t *g_path_cache = NULL; /* lazily calloc()'d on first lookup */
+static uint64_t               g_path_cache_hits = 0u;
+static uint64_t               g_path_cache_misses = 0u;
+static uint64_t               g_path_cache_evictions = 0u;
+
+static inline uint64_t path_cache_fnv1a64(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        h ^= (uint64_t)*p;
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+static void path_cache_clear_locked(int free_mem) {
+    if (free_mem) {
+        free(g_path_cache);
+        g_path_cache = NULL;
+    } else if (g_path_cache) {
+        memset(g_path_cache, 0, (size_t)DW8_PATH_CACHE_SLOTS * sizeof(*g_path_cache));
+    }
+    g_path_cache_hits = 0u;
+    g_path_cache_misses = 0u;
+    g_path_cache_evictions = 0u;
+}
 
 /* Background extraction state */
 static pthread_mutex_t g_ext_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -417,6 +458,7 @@ static void archive_free(dw8_archive_t *arc) {
         if (arc->vols[i].fd >= 0) {
             close(arc->vols[i].fd);
             arc->vols[i].fd = -1;
+            __atomic_fetch_sub(&g_arc_open_fds, 1, __ATOMIC_RELAXED);
         }
     }
     free(arc->vols);
@@ -455,6 +497,7 @@ static int archive_add_volume(dw8_archive_t *arc, const char *path, int *out_eno
     }
     dw8_arc_volume_t *v = &arc->vols[arc->num_vols++];
     v->fd = fd;
+    __atomic_fetch_add(&g_arc_open_fds, 1, __ATOMIC_RELAXED);
     v->size = (uint64_t)st.st_size;
     v->cum_start = arc->total_vol_bytes;
     v->mapped_ptr = NULL;
@@ -1493,6 +1536,9 @@ int dw8_archive_mount(const char *archive_path, char *err_buf, size_t err_cap) {
     pthread_rwlock_wrlock(&g_arc_rwlock);
     dw8_archive_t *old = g_mounted_arc;
     g_mounted_arc = arc;
+    pthread_mutex_lock(&g_path_cache_mtx);
+    path_cache_clear_locked(0);
+    pthread_mutex_unlock(&g_path_cache_mtx);
     pthread_rwlock_unlock(&g_arc_rwlock);
 
     if (old) archive_free(old);
@@ -1506,6 +1552,9 @@ void dw8_archive_unmount(void) {
     pthread_rwlock_wrlock(&g_arc_rwlock);
     dw8_archive_t *old = g_mounted_arc;
     g_mounted_arc = NULL;
+    pthread_mutex_lock(&g_path_cache_mtx);
+    path_cache_clear_locked(1);
+    pthread_mutex_unlock(&g_path_cache_mtx);
     pthread_rwlock_unlock(&g_arc_rwlock);
     if (old) archive_free(old);
 }
@@ -1529,12 +1578,60 @@ int dw8_archive_lookup(const char *win_or_rel_path, uint32_t *out_entry_idx,
         pthread_rwlock_unlock(&g_arc_rwlock);
         return 0;
     }
+
+    const uint64_t h = path_cache_fnv1a64(key);
+    const uint32_t slot_idx = (uint32_t)(h & (DW8_PATH_CACHE_SLOTS - 1u));
+    pthread_mutex_lock(&g_path_cache_mtx);
+    if (g_path_cache) {
+        const dw8_path_cache_slot_t *s = &g_path_cache[slot_idx];
+        if (s->valid && s->hash == h && strcmp(s->key, key) == 0) {
+            g_path_cache_hits++;
+            int hit = (int)s->hit_found;
+            uint32_t eidx = s->entry_idx;
+            uint64_t esz = s->size;
+            uint32_t emt = s->mtime;
+            pthread_mutex_unlock(&g_path_cache_mtx);
+            pthread_rwlock_unlock(&g_arc_rwlock);
+            if (hit) {
+                if (out_entry_idx) *out_entry_idx = eidx;
+                if (out_size)      *out_size = esz;
+                if (out_mtime)     *out_mtime = emt;
+            }
+            return hit;
+        }
+    }
+    pthread_mutex_unlock(&g_path_cache_mtx);
+
     uint32_t idx = 0u;
     int hit = archive_bsearch_exact(g_mounted_arc, key, &idx);
+    uint64_t esz = hit ? g_mounted_arc->entries[idx].unpacked_size : 0u;
+    uint32_t emt = hit ? g_mounted_arc->entries[idx].mtime : 0u;
+
+    pthread_mutex_lock(&g_path_cache_mtx);
+    if (!g_path_cache) {
+        g_path_cache = (dw8_path_cache_slot_t *)calloc(
+            DW8_PATH_CACHE_SLOTS, sizeof(*g_path_cache));
+    }
+    g_path_cache_misses++;
+    if (g_path_cache) {
+        dw8_path_cache_slot_t *s = &g_path_cache[slot_idx];
+        if (s->valid) {
+            g_path_cache_evictions++;
+        }
+        s->hash = h;
+        s->size = esz;
+        s->entry_idx = idx;
+        s->mtime = emt;
+        s->valid = 1u;
+        s->hit_found = hit ? 1u : 0u;
+        snprintf(s->key, sizeof(s->key), "%s", key);
+    }
+    pthread_mutex_unlock(&g_path_cache_mtx);
+
     if (hit) {
         if (out_entry_idx) *out_entry_idx = idx;
-        if (out_size)      *out_size = g_mounted_arc->entries[idx].unpacked_size;
-        if (out_mtime)     *out_mtime = g_mounted_arc->entries[idx].mtime;
+        if (out_size)      *out_size = esz;
+        if (out_mtime)     *out_mtime = emt;
     }
     pthread_rwlock_unlock(&g_arc_rwlock);
     return hit;
@@ -2078,4 +2175,51 @@ void dw8_archive_extract_cancel(void) {
     pthread_mutex_lock(&g_ext_lock);
     g_ext_cancel = 1;
     pthread_mutex_unlock(&g_ext_lock);
+}
+
+void dw8_archive_extract_shutdown(void) {
+    pthread_mutex_lock(&g_ext_lock);
+    g_ext_cancel = 1;
+    int started = g_ext_thread_started;
+    pthread_t th = g_ext_thread;
+    g_ext_thread_started = 0;
+    pthread_mutex_unlock(&g_ext_lock);
+
+    if (started) {
+        pthread_join(th, NULL);
+    }
+
+    pthread_mutex_lock(&g_ext_lock);
+    if (g_ext_state == DW8_EXTRACT_RUNNING) {
+        g_ext_state = DW8_EXTRACT_CANCELLED;
+    }
+    g_ext_cancel = 0;
+    pthread_mutex_unlock(&g_ext_lock);
+}
+
+void dw8_archive_path_cache_reset(void) {
+    pthread_mutex_lock(&g_path_cache_mtx);
+    path_cache_clear_locked(1);
+    pthread_mutex_unlock(&g_path_cache_mtx);
+}
+
+void dw8_archive_path_cache_get_stats(uint64_t *out_hits, uint64_t *out_misses,
+                                      uint64_t *out_evictions, uint32_t *out_allocated) {
+    pthread_mutex_lock(&g_path_cache_mtx);
+    if (out_hits)      *out_hits = g_path_cache_hits;
+    if (out_misses)    *out_misses = g_path_cache_misses;
+    if (out_evictions) *out_evictions = g_path_cache_evictions;
+    if (out_allocated) *out_allocated = (g_path_cache != NULL) ? 1u : 0u;
+    pthread_mutex_unlock(&g_path_cache_mtx);
+}
+
+int dw8_archive_get_open_fd_count(void) {
+    return __atomic_load_n(&g_arc_open_fds, __ATOMIC_ACQUIRE);
+}
+
+int dw8_archive_is_extract_thread_alive(void) {
+    pthread_mutex_lock(&g_ext_lock);
+    int alive = (g_ext_thread_started && g_ext_state == DW8_EXTRACT_RUNNING) ? 1 : 0;
+    pthread_mutex_unlock(&g_ext_lock);
+    return alive;
 }

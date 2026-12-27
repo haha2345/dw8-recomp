@@ -3389,7 +3389,192 @@ def _run_m2_7_checks(ctx: dict) -> List[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7 active)
+# M2.8 (WP-B7): Watchdog bit 7 + Level Reclaim + TrimPolicy, COM Slab &
+#               Heap-Fallback + dinput8 Lock, VFS extract_shutdown + Lazy
+#               32,768-slot g_path_cache, Steam 21-DLC (uint64_t mask, 0 pipe)
+# ---------------------------------------------------------------------------
+
+def check_m28_watchdog_level_reclaim_and_trim_guards(repo_root: Path) -> dict:
+    errs: List[str] = []
+    wd_h = repo_root / "runtime" / "debug" / "dw8_crash_handler.h"
+    wd_c = repo_root / "runtime" / "debug" / "dw8_crash_handler.c"
+    lw_h = repo_root / "runtime" / "core" / "dw8_level_watch.h"
+    lw_c = repo_root / "runtime" / "core" / "dw8_level_watch.c"
+    tp_kt = repo_root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "TrimPolicy.kt"
+    tp_test = repo_root / "tests" / "kotlin" / "TrimPolicyJvmTests.kt"
+    ma_kt = repo_root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "MainActivity.kt"
+    jni_p = repo_root / "android" / "app" / "src" / "main" / "cpp" / "jni_bridge.cpp"
+
+    for p in (wd_h, wd_c, lw_h, lw_c, tp_kt, tp_test, ma_kt, jni_p):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.8", "watchdog_level_reclaim_and_trim_guards", False, detail="; ".join(errs), scope_tier="core")
+
+    wd_h_txt = wd_h.read_text(encoding="utf-8", errors="replace")
+    if "DW8_WD_EXEMPT_MEM_RECLAIM" not in wd_h_txt or "1u << 7" not in wd_h_txt:
+        errs.append("dw8_crash_handler.h missing DW8_WD_EXEMPT_MEM_RECLAIM = 1u << 7")
+
+    wd_c_txt = wd_c.read_text(encoding="utf-8", errors="replace")
+    if "g_wd_exempt_cap_ns[8]" not in wd_c_txt or "g_wd_exempt_enter_ns[8]" not in wd_c_txt:
+        errs.append("dw8_crash_handler.c exempt arrays not expanded to [8]")
+    if "DW8_WD_CAP_MEM_RECLAIM_NS" not in wd_c_txt or "0xFFu" not in wd_c_txt:
+        errs.append("dw8_crash_handler.c missing 5s bit-7 cap or 0xFFu mask")
+    if "g_wd_exempt_cap_ns[7]" in wd_c_txt and "g_wd_exempt_cap_ns[8]" not in wd_c_txt:
+        errs.append("dw8_crash_handler.c still uses [7] cap array")
+
+    lw_c_txt = lw_c.read_text(encoding="utf-8", errors="replace")
+    if "DW8_LEVEL_RECLAIM" not in lw_c_txt or "dw8_mem_on_level_transition" not in lw_c_txt:
+        errs.append("dw8_level_watch.c missing DW8_LEVEL_RECLAIM or dw8_mem_on_level_transition hook")
+    if "DW8_WD_EXEMPT_MEM_RECLAIM" not in lw_c_txt:
+        errs.append("dw8_level_watch.c missing DW8_WD_EXEMPT_MEM_RECLAIM guard")
+
+    ma_txt = ma_kt.read_text(encoding="utf-8", errors="replace")
+    if "override fun onTrimMemory(" not in ma_txt or "TrimPolicy.evaluate(" not in ma_txt or "nativeOnTrimMemory(" not in ma_txt:
+        errs.append("MainActivity.kt missing onTrimMemory -> TrimPolicy -> nativeOnTrimMemory wiring")
+
+    jni_txt = jni_p.read_text(encoding="utf-8", errors="replace")
+    if "Java_com_dw8recomp_MainActivity_nativeOnTrimMemory" not in jni_txt or "DW8_TRIM_MEMORY" not in jni_txt:
+        errs.append("jni_bridge.cpp missing nativeOnTrimMemory or DW8_TRIM_MEMORY guard")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.8",
+        "watchdog_level_reclaim_and_trim_guards",
+        ok,
+        detail="wd_bit7_cap5s=1 level_watch_async=1 TrimPolicy_wired=1 jni_trim_ok=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m28_com_slab_and_dinput8_lock(repo_root: Path) -> dict:
+    errs: List[str] = []
+    mem_h = repo_root / "runtime" / "core" / "mem.h"
+    mem_c = repo_root / "runtime" / "core" / "mem.c"
+    di_c = repo_root / "runtime" / "input" / "dinput8_shim.c"
+
+    for p in (mem_h, mem_c, di_c):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.8", "com_slab_and_dinput8_lock", False, detail="; ".join(errs), scope_tier="core")
+
+    mem_c_txt = mem_c.read_text(encoding="utf-8", errors="replace")
+    if "DW8_COM_SLAB_CLASSES" not in mem_c_txt or "g_com_slab_free" not in mem_c_txt:
+        errs.append("mem.c missing locked 16/32/64B COM slab freelist")
+    if "dw8_com_is_valid_ptr" not in mem_c_txt or "g_com_fb_tab" not in mem_c_txt:
+        errs.append("mem.c missing heap-fallback tracking or dw8_com_is_valid_ptr")
+
+    di_txt = di_c.read_text(encoding="utf-8", errors="replace")
+    if "g_di_lock" not in di_txt:
+        errs.append("dinput8_shim.c missing g_di_lock mutex protecting freelist")
+    if "dw8_com_is_valid_ptr" not in di_txt:
+        errs.append("dinput8_shim.c does not validate heap-fallback COM pointers via dw8_com_is_valid_ptr")
+    if re.search(r"di_addref_va[\s\S]{0,200}obj\s*<\s*DW8_COM_ARENA_BASE", di_txt):
+        errs.append("dinput8_shim.c di_addref_va still rejects pointers outside fixed COM arena (NEW-B09)")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.8",
+        "com_slab_and_dinput8_lock",
+        ok,
+        detail="com_slab_16_32_64=1 fallback_tracking=1 dinput8_lock_and_fallback_ok=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m28_vfs_shutdown_and_lazy_path_cache(repo_root: Path) -> dict:
+    errs: List[str] = []
+    vfs_h = repo_root / "runtime" / "win32" / "archive_vfs.h"
+    vfs_c = repo_root / "runtime" / "win32" / "archive_vfs.c"
+    k32_c = repo_root / "runtime" / "win32" / "kernel32_shim.c"
+    jni_p = repo_root / "android" / "app" / "src" / "main" / "cpp" / "jni_bridge.cpp"
+
+    for p in (vfs_h, vfs_c, k32_c, jni_p):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.8", "vfs_shutdown_and_lazy_path_cache", False, detail="; ".join(errs), scope_tier="core")
+
+    vfs_txt = vfs_c.read_text(encoding="utf-8", errors="replace")
+    if "void dw8_archive_extract_shutdown(void)" not in vfs_txt:
+        errs.append("archive_vfs.c missing dw8_archive_extract_shutdown()")
+    if "DW8_PATH_CACHE_SLOTS 32768u" not in vfs_txt:
+        errs.append("archive_vfs.c missing 32,768-slot DW8_PATH_CACHE_SLOTS")
+    if re.search(r"static\s+dw8_path_cache_slot_t\s+g_path_cache\s*\[", vfs_txt):
+        errs.append("archive_vfs.c allocates g_path_cache statically in BSS (must be lazy calloc)")
+    if "calloc(\n            DW8_PATH_CACHE_SLOTS" not in vfs_txt and "calloc(DW8_PATH_CACHE_SLOTS" not in vfs_txt:
+        errs.append("archive_vfs.c missing lazy calloc for g_path_cache")
+
+    k32_txt = k32_c.read_text(encoding="utf-8", errors="replace")
+    if "dw8_archive_extract_shutdown();" not in k32_txt:
+        errs.append("kernel32_shim.c missing dw8_archive_extract_shutdown() before unmount")
+
+    jni_txt = jni_p.read_text(encoding="utf-8", errors="replace")
+    if "dw8_archive_extract_shutdown" not in jni_txt or "dw8_archive_unmount" not in jni_txt:
+        errs.append("jni_bridge.cpp missing dw8_archive_extract_shutdown / dw8_archive_unmount cleanup (NEW-B08)")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.8",
+        "vfs_shutdown_and_lazy_path_cache",
+        ok,
+        detail="extract_shutdown=1 jni_unmount=1 lazy_path_cache_32768=1 zero_static_bss=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m28_steam_21_dlc_zero_pipe(repo_root: Path) -> dict:
+    errs: List[str] = []
+    tbl_h = repo_root / "runtime" / "win32" / "steam_dlc_table.h"
+    tbl_c = repo_root / "runtime" / "win32" / "steam_dlc_table.c"
+    sh_c = repo_root / "runtime" / "win32" / "steam_api_shim.c"
+    tst_c = repo_root / "tests" / "host_mem_vfs_dlc_test.c"
+
+    for p in (tbl_h, tbl_c, sh_c, tst_c):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.8", "steam_21_dlc_zero_pipe", False, detail="; ".join(errs), scope_tier="core")
+
+    sh_txt = sh_c.read_text(encoding="utf-8", errors="replace")
+    sh_code = re.sub(r"/\*.*?\*/", "", sh_txt, flags=re.S)
+    sh_code = re.sub(r"//[^\n]*", "", sh_code)
+    if '#include "steam_dlc_table.h"' not in sh_txt:
+        errs.append("steam_api_shim.c not wired to steam_dlc_table.h")
+    if re.search(r"\bpipe\s*\(", sh_code):
+        errs.append("steam_api_shim.c still calls forbidden pipe() (ERR-B13)")
+    if "dw8_mem_is_committed" not in sh_code:
+        errs.append("steam_api_shim.c missing dw8_mem_is_committed replacement")
+    if not re.search(r"static\s+uint64_t\s+g_dlc_logged_mask", sh_txt):
+        errs.append("steam_api_shim.c g_dlc_logged_mask must be uint64_t")
+    if "g_dlc_mtx" not in sh_txt:
+        errs.append("steam_api_shim.c missing g_dlc_mtx lock around g_dyn_dlc_scanned")
+    if "wr32(p_appid, e->appid)" not in sh_txt:
+        errs.append("steam_api_shim.c missing e->appid fix in BGetDLCDataByIndex")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.8",
+        "steam_21_dlc_zero_pipe",
+        ok,
+        detail="steam_dlc_table=wired rows=21 uint64_mask=1 dlc_mtx=1 zero_pipe=1 test_present=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def _run_m2_8_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m28_watchdog_level_reclaim_and_trim_guards(repo_root),
+        check_m28_com_slab_and_dinput8_lock(repo_root),
+        check_m28_vfs_shutdown_and_lazy_path_cache(repo_root),
+        check_m28_steam_21_dlc_zero_pipe(repo_root),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7, M2.8 active)
 # ---------------------------------------------------------------------------
 
 def _run_m2_3_checks(ctx: dict) -> List[dict]:
@@ -3475,6 +3660,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.6a": _run_m2_6a_checks,
     "M2.6b": _run_m2_6b_checks,
     "M2.7": _run_m2_7_checks,
+    "M2.8": _run_m2_8_checks,
 }
 
 

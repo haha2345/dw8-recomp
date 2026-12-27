@@ -12,9 +12,15 @@
 #include "../win32/win32_common.h"
 #include "sdl_input_backend.h"
 
+/* Optional weak hooks into runtime/core/dw8_level_watch.c (keeps standalone
+ * Phase A harness linking mem.c + dinput8_shim.c green without extra TU). */
+__attribute__((weak)) extern int  dw8_level_watch_on_frame(int is_loading_or_prep, uint32_t world_va);
+__attribute__((weak)) extern void dw8_level_watch_global_reset(void);
+
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,12 +39,22 @@ static uint32_t g_vtbl_didev8 = 0;
 static uint32_t g_vtbl_dieff  = 0;
 
 #define DW8_DI_FREELIST_CAP 64u
+static pthread_mutex_t g_di_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_di_freelist[DW8_DI_FREELIST_CAP];
 static uint32_t g_di_free_count = 0;
 static int      g_script_has_pad = 0;
 
 static uint32_t alloc_di_com_obj(uint32_t vtbl) {
-    uint32_t obj = (g_di_free_count > 0u) ? g_di_freelist[--g_di_free_count] : dw8_com_alloc(16u);
+    uint32_t obj = 0u;
+    pthread_mutex_lock(&g_di_lock);
+    if (g_di_free_count > 0u) {
+        obj = g_di_freelist[--g_di_free_count];
+    }
+    pthread_mutex_unlock(&g_di_lock);
+    if (obj == 0u) {
+        obj = dw8_com_alloc(16u);
+    }
+    if (obj == 0u) return 0u;
     wr32(obj + 0u, vtbl);
     wr32(obj + 4u, 1u);
     wr32(obj + 8u, 0u);
@@ -47,9 +63,11 @@ static uint32_t alloc_di_com_obj(uint32_t vtbl) {
 }
 
 static uint32_t di_addref_va(uint32_t obj) {
-    if (obj < DW8_COM_ARENA_BASE || obj + 8u > DW8_COM_ARENA_END) return 2u;
+    if (!dw8_com_is_valid_ptr(obj, 8u)) return 2u;
+    pthread_mutex_lock(&g_di_lock);
     uint32_t rc = rd32(obj + 4u) + 1u;
     wr32(obj + 4u, rc);
+    pthread_mutex_unlock(&g_di_lock);
     return rc;
 }
 
@@ -193,7 +211,11 @@ static void di_addref(CPU *c) {
 static void di_release(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
     uint32_t rc = 0u;
-    if (self >= DW8_COM_ARENA_BASE && self + 8u <= DW8_COM_ARENA_END) {
+    if (dw8_com_is_valid_ptr(self, 8u)) {
+        int recycle_to_com = 0;
+        int stop_rumble = 0;
+        int stop_pad_idx = 0;
+        pthread_mutex_lock(&g_di_lock);
         uint32_t cur = rd32(self + 4u);
         if (cur > 0u) {
             rc = cur - 1u;
@@ -209,17 +231,34 @@ static void di_release(CPU *c) {
                 for (int i = 0; i < DW8_MAX_DI_EFFECTS; ++i) {
                     if (g_di_effects[i].used && g_di_effects[i].guest_obj == self) {
                         if (g_di_effects[i].playing) {
-                            dw8_sdl_set_gamepad_rumble(g_di_effects[i].pad_idx, 0u, 0u, 0u);
+                            stop_rumble = 1;
+                            stop_pad_idx = g_di_effects[i].pad_idx;
                         }
                         memset(&g_di_effects[i], 0, sizeof(g_di_effects[i]));
                         break;
                     }
                 }
 #endif
-                if (g_di_free_count < DW8_DI_FREELIST_CAP) {
-                    g_di_freelist[g_di_free_count++] = self;
+                if (dw8_com_is_valid_ptr(self, 16u)) {
+                    if (g_di_free_count < DW8_DI_FREELIST_CAP) {
+                        g_di_freelist[g_di_free_count++] = self;
+                    } else {
+                        recycle_to_com = 1;
+                    }
                 }
             }
+        }
+        pthread_mutex_unlock(&g_di_lock);
+#ifdef DW8_ENABLE_SDL2
+        if (stop_rumble) {
+            dw8_sdl_set_gamepad_rumble(stop_pad_idx, 0u, 0u, 0u);
+        }
+#else
+        (void)stop_rumble;
+        (void)stop_pad_idx;
+#endif
+        if (recycle_to_com) {
+            dw8_com_free(self, 16u);
         }
     }
     DW8_RET_STDCALL(c, 1, rc);
@@ -1843,6 +1882,14 @@ void dw8_input_script_tick(uint32_t frame) {
         }
     }
 
+    if (dw8_level_watch_on_frame) {
+        uint32_t lw_draws = 0u;
+        dw8_probe_state_t lw_state = (dw8_probe_state_t)dw8_probe_current_state(&lw_draws);
+        uint32_t lw_world_va = 0u;
+        (void)dw8_probe_safe_rd32(DW8_PROBE_WORLD_MGR_VA, &lw_world_va);
+        (void)dw8_level_watch_on_frame(lw_state == DW8_STATE_LOADING_OR_PREP, lw_world_va);
+    }
+
     if (g_state_rule_count > 0u) {
         uint32_t draws = 0u;
         dw8_probe_state_t cur_state = (dw8_probe_state_t)dw8_probe_current_state(&draws);
@@ -1913,11 +1960,16 @@ void dw8_input_script_tick(uint32_t frame) {
 }
 
 void dw8_dinput8_shutdown(void) {
+    if (dw8_level_watch_global_reset) {
+        dw8_level_watch_global_reset();
+    }
     g_vtbl_di8        = 0u;
     g_vtbl_didev8     = 0u;
     g_vtbl_dieff      = 0u;
+    pthread_mutex_lock(&g_di_lock);
     g_di_free_count   = 0u;
     memset(g_di_freelist, 0, sizeof(g_di_freelist));
+    pthread_mutex_unlock(&g_di_lock);
     g_script_ev_count = 0u;
     g_script_has_pad  = 0;
     memset(g_script_evs, 0, sizeof(g_script_evs));

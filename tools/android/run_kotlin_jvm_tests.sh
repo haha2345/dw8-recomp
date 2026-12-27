@@ -42,7 +42,8 @@ for candidate in \
     "${SRC_DIR}/SaveBackupManager.kt" \
     "${SRC_DIR}/DiagnosticsExporter.kt" \
     "${SRC_DIR}/DisplayModePolicy.kt" \
-    "${SRC_DIR}/PowerPolicy.kt"; do
+    "${SRC_DIR}/PowerPolicy.kt" \
+    "${SRC_DIR}/TrimPolicy.kt"; do
     if [[ -f "${candidate}" ]]; then
         SRC_FILES+=("${candidate}")
     fi

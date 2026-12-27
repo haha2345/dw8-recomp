@@ -2,7 +2,7 @@
  * runtime/debug/dw8_crash_handler.h
  *
  * -ffixed-x28-safe async-signal-safe crash handler, SIGRTMIN+2 watchdog with
- * 7 exemption classes, and crash/hang injection helpers.
+ * 8 exemption classes, and crash/hang injection helpers.
  *
  * ABI NOTE: Must be compiled WITHOUT -ffixed-x28 (belongs to dw8recomp,
  * never dw8_runtime). Never dereferences dw8_x28_base or calls SEH.
@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-/* Watchdog exemption bitmask (all 7 classes per SPEC §9.2.2) */
+/* Watchdog exemption bitmask (all 8 classes per SPEC §9.2.2 + M2.8 RT-10) */
 typedef enum {
     DW8_WD_EXEMPT_NONE         = 0u,
     DW8_WD_EXEMPT_PAUSED       = 1u << 0, /* App backgrounded / user pause (no cap) */
@@ -26,7 +26,8 @@ typedef enum {
     DW8_WD_EXEMPT_PSO_PREWARM  = 1u << 3, /* PSO prewarm compile (hard cap <= 60 s) */
     DW8_WD_EXEMPT_FMV_PLAYING  = 1u << 4, /* HD FMV playback active (no cap) */
     DW8_WD_EXEMPT_SAVE_IO      = 1u << 5, /* Atomic save / backup mirror (hard cap <= 10 s) */
-    DW8_WD_EXEMPT_DRS_RESIZE   = 1u << 6  /* DRS RT resize / drain (hard cap <= 5 s) */
+    DW8_WD_EXEMPT_DRS_RESIZE   = 1u << 6, /* DRS RT resize / drain (hard cap <= 5 s) */
+    DW8_WD_EXEMPT_MEM_RECLAIM  = 1u << 7  /* Level-transition memory reclaim (hard cap <= 5 s) */
 } dw8_wd_exempt_t;
 
 #define DW8_WD_SLOT_MAIN    0

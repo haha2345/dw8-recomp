@@ -216,6 +216,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         isCharging: Boolean,
         isBypass: Boolean
     )
+    private external fun nativeOnTrimMemory(level: Int)
 
     // UI references
     private lateinit var rootFrame: FrameLayout
@@ -698,6 +699,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             touchOverlay.releaseAllActiveTouches()
         } else if (gameRunning && !launcherOverlayVisible) {
             setGameFullscreenMode(true)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val decision = TrimPolicy.evaluate(level, System.getenv("DW8_TRIM_MEMORY"))
+        if (decision.shouldInvokeNativeReclaim) {
+            nativeOnTrimMemory(level)
         }
     }
 

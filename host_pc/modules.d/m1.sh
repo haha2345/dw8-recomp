@@ -4,6 +4,8 @@
 # it is applied PRIVATE to -ffixed-x28 runtime targets only.
 
 MOD_C_SOURCES+=(
+    "runtime/core/dw8_level_watch.c"
+    "runtime/win32/steam_dlc_table.c"
     "runtime/win32/seh_unwinder.c"
     "runtime/win32/atomic_file.c"
     "runtime/win32/save_backup.c"

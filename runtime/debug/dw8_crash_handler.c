@@ -47,6 +47,7 @@
 #define DW8_WD_CAP_PSO_PREWARM_NS (60ull * 1000000000ull)
 #define DW8_WD_CAP_SAVE_IO_NS     (10ull * 1000000000ull)
 #define DW8_WD_CAP_DRS_RESIZE_NS  (5ull  * 1000000000ull)
+#define DW8_WD_CAP_MEM_RECLAIM_NS (5ull  * 1000000000ull)
 
 /* Plain CPU view matching runtime/core/cpu.h prefix (verified by _Static_assert in test) */
 typedef struct {
@@ -126,15 +127,16 @@ static int                   g_installed_wd_sig = -1;
 static uint64_t              g_wd_hb_ns[DW8_WD_SLOT_COUNT];
 static long                  g_wd_slot_tid[DW8_WD_SLOT_COUNT];
 static uint32_t              g_wd_exempt_mask = 0u;
-static uint64_t              g_wd_exempt_enter_ns[7];
-static uint64_t              g_wd_exempt_cap_ns[7] = {
+static uint64_t              g_wd_exempt_enter_ns[8];
+static uint64_t              g_wd_exempt_cap_ns[8] = {
     0ull,
     0ull,
     0ull,
     DW8_WD_CAP_PSO_PREWARM_NS,
     0ull,
     DW8_WD_CAP_SAVE_IO_NS,
-    DW8_WD_CAP_DRS_RESIZE_NS
+    DW8_WD_CAP_DRS_RESIZE_NS,
+    DW8_WD_CAP_MEM_RECLAIM_NS
 };
 static uint32_t              g_wd_poll_ms = DW8_WD_DEFAULT_POLL_MS;
 static uint32_t              g_wd_stall_ms = DW8_WD_DEFAULT_STALL_MS;
@@ -598,19 +600,20 @@ void dw8_watchdog_heartbeat(int thread_slot) {
 }
 
 static int exempt_bit_to_idx(uint32_t bit) {
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (bit == (1u << i)) return i;
     }
     return -1;
 }
 
 static void init_default_exempt_caps(void) {
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         __atomic_store_n(&g_wd_exempt_cap_ns[i], 0ull, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&g_wd_exempt_cap_ns[3], DW8_WD_CAP_PSO_PREWARM_NS, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wd_exempt_cap_ns[5], DW8_WD_CAP_SAVE_IO_NS, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wd_exempt_cap_ns[6], DW8_WD_CAP_DRS_RESIZE_NS, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_wd_exempt_cap_ns[7], DW8_WD_CAP_MEM_RECLAIM_NS, __ATOMIC_RELAXED);
 }
 
 void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_ms) {
@@ -620,6 +623,7 @@ void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_m
         if (idx == 3) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_PSO_PREWARM_NS, __ATOMIC_RELEASE);
         else if (idx == 5) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_SAVE_IO_NS, __ATOMIC_RELEASE);
         else if (idx == 6) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_DRS_RESIZE_NS, __ATOMIC_RELEASE);
+        else if (idx == 7) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_MEM_RECLAIM_NS, __ATOMIC_RELEASE);
         else __atomic_store_n(&g_wd_exempt_cap_ns[idx], 0ull, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&g_wd_exempt_cap_ns[idx], cap_ms * 1000000ull, __ATOMIC_RELEASE);
@@ -629,7 +633,7 @@ void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_m
 void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
     uint64_t now = crash_mono_ns();
     if (enable) {
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             uint32_t bit = (1u << i);
             if (mask & bit) {
                 uint32_t cur = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_RELAXED);
@@ -638,10 +642,10 @@ void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
                 }
             }
         }
-        __atomic_fetch_or(&g_wd_exempt_mask, mask & 0x7Fu, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&g_wd_exempt_mask, mask & 0xFFu, __ATOMIC_RELEASE);
     } else {
-        __atomic_fetch_and(&g_wd_exempt_mask, ~(mask & 0x7Fu), __ATOMIC_RELEASE);
-        for (int i = 0; i < 7; ++i) {
+        __atomic_fetch_and(&g_wd_exempt_mask, ~(mask & 0xFFu), __ATOMIC_RELEASE);
+        for (int i = 0; i < 8; ++i) {
             if (mask & (1u << i)) {
                 __atomic_store_n(&g_wd_exempt_enter_ns[i], 0ull, __ATOMIC_RELEASE);
             }
@@ -650,11 +654,11 @@ void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
 }
 
 uint32_t dw8_watchdog_get_effective_exempt(void) {
-    uint32_t raw = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_ACQUIRE) & 0x7Fu;
+    uint32_t raw = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_ACQUIRE) & 0xFFu;
     if (raw == 0u) return 0u;
     uint64_t now = crash_mono_ns();
     uint32_t eff = 0u;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         uint32_t bit = (1u << i);
         if (!(raw & bit)) continue;
         uint64_t cap = __atomic_load_n(&g_wd_exempt_cap_ns[i], __ATOMIC_ACQUIRE);

@@ -66,8 +66,23 @@ void     dw8_tib_free(uint32_t tib_va);
 uint32_t dw8_stack_alloc(uint32_t size, uint32_t *out_bottom);
 void     dw8_stack_free(uint32_t stack_bottom, uint32_t size);
 
-/* Guest COM arena allocator (0x0E180000..0x0E1FFFFF) */
+/* Guest COM arena allocator (0x0E180000..0x0E7FFFFF) with locked 16/32/64 B
+ * slab freelists and registered heap-fallback tracking (NEW-B09 / M2.8). */
+typedef struct {
+    uint64_t slab_allocs[3];     /* 16B, 32B, 64B */
+    uint64_t slab_reused[3];     /* served from slab freelist */
+    uint64_t slab_frees[3];      /* returned to slab freelist */
+    uint64_t arena_allocs;       /* bump-allocated in COM arena */
+    uint64_t fallback_allocs;    /* heap-fallback allocations */
+    uint64_t fallback_frees;     /* heap-fallback frees */
+    uint32_t fallback_active;    /* currently tracked heap-fallback objects */
+} dw8_com_stats_t;
+
 uint32_t dw8_com_alloc(uint32_t size);
+void     dw8_com_free(uint32_t va, uint32_t size);
+int      dw8_com_is_valid_ptr(uint32_t va, uint32_t min_bytes);
+void     dw8_com_get_stats(dw8_com_stats_t *out);
+void     dw8_com_set_force_fallback_for_test(int enable);
 
 /* Thread-safe 32-bit guest heap (0x10000000..0x7FFFFFFF) */
 typedef struct {

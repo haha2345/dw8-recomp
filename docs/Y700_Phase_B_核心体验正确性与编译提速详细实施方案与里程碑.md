@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.7` ✅，`7/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.8` ✅，`8/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -76,9 +76,9 @@
   - **改动**：新 `dw8_{present_pacer,frame_step_gov}.{h,c}`、`{DisplayMode,Power}Policy.kt`、`tests/host_pacer_power_test.c`、`DisplayModePolicyJvmTests.kt`；改 `dw8_telemetry.{h,c}`、`vk_adreno_{backend.h,internal.h,core.cpp,ops.cpp}`、`misc_win32_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m4` 三方（`synced=35`）与 `SRC_FILES=6`。
   - **实测 PASS**：清 `250ms` `pe=1` 覆写与 3 处 FDM 强开（`NORMAL want_fdm=0`）；Eco=`60Hz`/Balanced&Turbo=`120Hz`/`165Hz=0`；`D-13` 电池 `DRS 2` **`6.735 W < 7.0 W`**；纯 C 虚拟 `120Hz` 节奏 `max_err=0ns`（零伪造扩展）；`AThermal dlsym`、`D-17` 默认关+护过场、TLS `dt` 钳制 ASan 7/7 + JVM 3/3 + JNI 34/34 + `--mode vvl` `105.2s` `VUID=0` + `M2.0..2.7` `28/28` PASS。
 
-- [ ] **`M2.8`：关切内存回收、COM Slab、VFS 退出与 Steam 21-DLC（`WP-B7` | `P1-19/20/21`, `NEW-B08/09`）**
-  - **改动**：新 `dw8_level_watch.{h,c}`、`steam_dlc_table.{h,c}`、`TrimPolicy.kt`、`tests/host_mem_vfs_dlc_test.c`、`TrimPolicyJvmTests.kt`；改 `mem.c`、`dinput8_shim.c`、`d3d9_shim.c`、`dw8_crash_handler.h`、`dw8_crash_handler.c:130`（`g_wd_exempt_cap_ns[7]→[8]`）、`archive_vfs.{h,c}`、`kernel32_shim.c`、`steam_api_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`；同步 `m1` 三方注册表与 `SRC_FILES`。
-  - **DoD**：`dw8_level_watch`（`>=30` 帧防抖+`world_va` 异步回收，扩 `g_wd_exempt_cap_ns[8]` `bit 7` `5s`）与 `TrimPolicy.kt`→`nativeOnTrimMemory`（`S5` 3 次切换 `dontneed_calls>0`、斜率 **`<=0.5 MiB/次`**）；COM slab+`dinput8` 锁+堆回退兼容；`extract_shutdown`+JNI `unmount`（线程/FD 归零）+惰性 `32,768` 槽 `g_path_cache`（命中 **`>=98%`**）；21 行 `steam_dlc_table`（`uint64_t` 掩码、替 `pipe()`，`21/21` 往返与 ASan/TSan PASS）。
+- [x] **`M2.8`：关切内存回收、COM Slab、VFS 退出与 Steam 21-DLC（`WP-B7` | `P1-19/20/21`, `NEW-B08/09`）**
+  - **改动**：新 `dw8_level_watch.{h,c}`、`steam_dlc_table.{h,c}`、`TrimPolicy.kt`、`tests/host_mem_vfs_dlc_test.c`、`TrimPolicyJvmTests.kt`；改 `mem.{h,c}`、`dinput8_shim.c`、`dw8_crash_handler.{h,c}`（`[8]`）、`archive_vfs.{h,c}`、`kernel32_shim.c`、`steam_api_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`、`run_arm64_qemu_test.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m1` 三方（`synced=37`）与 `SRC_FILES=7`。
+  - **实测 PASS**：`dw8_level_watch`+`bit 7` `5s` 豁免+`nativeOnTrimMemory`（3 次切换 `dontneed=12`、斜率 **`0.0098 MiB/次`**）；COM slab+`dinput8` 锁+堆回退；VFS 退出 `fds=0`/`threads=0`+惰性 `32,768` 缓存（命中 **`99.01%`**，BSS `3,044 B`）；`21/21` DLC+零 `pipe()`；ASan+TSan 0 竞态、JVM 4/4、APK 9/9（JNI 35/35，`SVE=0 MOPS=0 CSSC=0`）、`m164b` 齐 `dc64615a`、`M2.0..2.8` `32/32` PASS。
 
 - [ ] **`M2.9`：双端 `libFAudio.a` 重编、BS.1770 `4×` 审计与 HD FMV 色域（`WP-B8` | `P1-22/23`, `P2-11/12`, `D-15/16`, `NEW-B13`）**
   - **改动**：新 `tests/host_{fmv_colorspace,dshow_setrate}_test.c`、`tools/sim/eval_delta_e2000.py`；改 `FAudio_platform_sdl2.c`、`build_host.sh:214`、`build_apk.sh:264-265`、`faudio_backend.c`、`xaudio2_shim.c`、`dshow_shim.c`、`audit_sim_quality.py`。

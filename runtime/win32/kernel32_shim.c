@@ -2571,6 +2571,7 @@ void dw8_win32_shutdown(void) {
     pthread_rwlock_wrlock(&g_dpk_rwlock);
     dpk_unload_locked();
     pthread_rwlock_unlock(&g_dpk_rwlock);
+    dw8_archive_extract_shutdown();
     dw8_archive_unmount();
 
     __atomic_store_n(&g_exit_requested, 0, __ATOMIC_RELEASE);

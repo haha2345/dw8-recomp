@@ -110,6 +110,14 @@ void dw8_archive_extract_get_progress(
     size_t    message_cap
 );
 void dw8_archive_extract_cancel(void);
+void dw8_archive_extract_shutdown(void);
+
+/* Lazy 32,768-slot path cache & resource diagnostics (P1-20 / ERR-B12) */
+void dw8_archive_path_cache_reset(void);
+void dw8_archive_path_cache_get_stats(uint64_t *out_hits, uint64_t *out_misses,
+                                      uint64_t *out_evictions, uint32_t *out_allocated);
+int  dw8_archive_get_open_fd_count(void);
+int  dw8_archive_is_extract_thread_alive(void);
 
 #ifdef __cplusplus
 }

@@ -167,12 +167,17 @@ C_SOURCES=(
     "runtime/input/dinput8_shim.c"
 )
 for opt_c in \
+    "runtime/d3d9_bridge/d3d9_fmt_table.c" \
+    "runtime/core/dw8_level_watch.c" \
+    "runtime/win32/steam_dlc_table.c" \
     "runtime/win32/seh_unwinder.c" \
     "runtime/win32/atomic_file.c" \
     "runtime/win32/save_backup.c" \
     "runtime/sched/dw8_sched.c" \
     "runtime/sched/dw8_telemetry.c" \
-    "runtime/sched/dw8_surface_lease.c"; do
+    "runtime/sched/dw8_surface_lease.c" \
+    "runtime/sched/dw8_present_pacer.c" \
+    "runtime/sched/dw8_frame_step_gov.c"; do
     if [[ -f "${REPO_ROOT}/${opt_c}" ]]; then
         C_SOURCES+=("${opt_c}")
     fi

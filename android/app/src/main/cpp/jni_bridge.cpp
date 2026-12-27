@@ -1831,6 +1831,12 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
         if (g_game_thread.joinable()) {
             g_game_thread.join();
         }
+#ifdef DW8_LINK_RUNTIME
+        if (jWaitForJoin == JNI_TRUE) {
+            X28Call(dw8_archive_extract_shutdown);
+            X28Call(dw8_archive_unmount);
+        }
+#endif
         SetStatus("Stopped");
         return;
     }
@@ -1855,6 +1861,12 @@ Java_com_dw8recomp_MainActivity_nativeStopGame(
         if (g_game_thread.joinable() && !g_game_running.load(std::memory_order_acquire)) {
             g_game_thread.join();
         }
+#ifdef DW8_LINK_RUNTIME
+        X28Call(dw8_archive_extract_shutdown);
+        if (!g_game_running.load(std::memory_order_acquire)) {
+            X28Call(dw8_archive_unmount);
+        }
+#endif
     } else {
         if (g_stop_escalator_thread.joinable()) {
             g_stop_escalator_thread.join();
@@ -2066,6 +2078,26 @@ Java_com_dw8recomp_MainActivity_nativeCancelArchiveExtract(
     jobject /*thiz*/) {
 #ifdef DW8_LINK_RUNTIME
     X28Call(dw8_archive_extract_cancel);
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_dw8recomp_MainActivity_nativeOnTrimMemory(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint level) {
+    const char *trim_env = std::getenv("DW8_TRIM_MEMORY");
+    if (trim_env != nullptr && trim_env[0] == '0' && trim_env[1] == '\0') {
+        return;
+    }
+    if (level < 10) {
+        return;
+    }
+    DW8_JNI_LOGI("nativeOnTrimMemory(level=%d): invoking memory reclaim under WD_EXEMPT_MEM_RECLAIM", (int)level);
+#ifdef DW8_LINK_RUNTIME
+    dw8_watchdog_set_exempt(DW8_WD_EXEMPT_MEM_RECLAIM, 1);
+    X28Call(dw8_mem_on_level_transition);
+    dw8_watchdog_set_exempt(DW8_WD_EXEMPT_MEM_RECLAIM, 0);
 #endif
 }
 

@@ -325,17 +325,17 @@ class TestKotlinSrcFilesGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _stage_kotlin_fixture(root)
-            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "TrimPolicy.kt").write_text(
-                "package com.dw8recomp\nclass TrimPolicy\n",
+            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "UnregisteredPolicy.kt").write_text(
+                "package com.dw8recomp\nclass UnregisteredPolicy\n",
                 encoding="utf-8",
             )
-            (root / "tests" / "kotlin" / "TrimPolicyJvmTests.kt").write_text(
-                "package com.dw8recomp\nfun main() { val p = TrimPolicy() }\n",
+            (root / "tests" / "kotlin" / "UnregisteredPolicyJvmTests.kt").write_text(
+                "package com.dw8recomp\nfun main() { val p = UnregisteredPolicy() }\n",
                 encoding="utf-8",
             )
             res = pb.check_kotlin_jvm_src_files(root)
             self.assertEqual(res["status"], "FAIL")
-            self.assertIn("TrimPolicy.kt", res["detail"])
+            self.assertIn("UnregisteredPolicy.kt", res["detail"])
 
     def test_listed_missing_kt_file_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1193,7 +1193,7 @@ class TestM26aGatesDoubleBlind(unittest.TestCase):
         # Positive control on real repo
         real_res = pb.check_m26a_unified_fmt_table_and_three_way_sync(REPO_ROOT)
         self.assertEqual(real_res["status"], "PASS", real_res["detail"])
-        self.assertIn("synced=35", real_res["detail"])
+        self.assertIn("synced=37", real_res["detail"])
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1839,6 +1839,69 @@ class TestM27PowerPacerGates(unittest.TestCase):
             self.assertEqual(pb.check_m27_pacer_power_test_and_vvl(REPO_ROOT, vvl_summary_path=sm)["status"], "PASS")
             sm.write_text(json.dumps({"scenarios": {"S9_LavapipeVVL_StrictAudit": {"vuid_errors": 2, "sim_violations": 0}}}), encoding="utf-8")
             self.assertEqual(pb.check_m27_pacer_power_test_and_vvl(REPO_ROOT, vvl_summary_path=sm)["status"], "FAIL")
+
+
+class TestM28MemVfsDlcGates(unittest.TestCase):
+    def _stage_m28_fixture(self, root: Path) -> None:
+        rels = [
+            "runtime/debug/dw8_crash_handler.h",
+            "runtime/debug/dw8_crash_handler.c",
+            "runtime/core/dw8_level_watch.h",
+            "runtime/core/dw8_level_watch.c",
+            "runtime/core/mem.h",
+            "runtime/core/mem.c",
+            "runtime/input/dinput8_shim.c",
+            "runtime/win32/archive_vfs.h",
+            "runtime/win32/archive_vfs.c",
+            "runtime/win32/kernel32_shim.c",
+            "runtime/win32/steam_dlc_table.h",
+            "runtime/win32/steam_dlc_table.c",
+            "runtime/win32/steam_api_shim.c",
+            "android/app/src/main/java/com/dw8recomp/TrimPolicy.kt",
+            "android/app/src/main/java/com/dw8recomp/MainActivity.kt",
+            "android/app/src/main/cpp/jni_bridge.cpp",
+            "tests/kotlin/TrimPolicyJvmTests.kt",
+            "tests/host_mem_vfs_dlc_test.c",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def test_m28_watchdog_and_trim_double_blind(self) -> None:
+        self.assertEqual(pb.check_m28_watchdog_level_reclaim_and_trim_guards(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m28_fixture(root)
+            self.assertEqual(pb.check_m28_watchdog_level_reclaim_and_trim_guards(root)["status"], "PASS")
+            wd_c = root / "runtime/debug/dw8_crash_handler.c"
+            wd_c.write_text(wd_c.read_text(encoding="utf-8").replace("g_wd_exempt_cap_ns[8]", "g_wd_exempt_cap_ns[7]"), encoding="utf-8")
+            self.assertEqual(pb.check_m28_watchdog_level_reclaim_and_trim_guards(root)["status"], "FAIL")
+
+    def test_m28_com_slab_and_dinput8_double_blind(self) -> None:
+        self.assertEqual(pb.check_m28_com_slab_and_dinput8_lock(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m28_fixture(root)
+            di = root / "runtime/input/dinput8_shim.c"
+            di.write_text(di.read_text(encoding="utf-8").replace("g_di_lock", "g_di_unlocked"), encoding="utf-8")
+            self.assertEqual(pb.check_m28_com_slab_and_dinput8_lock(root)["status"], "FAIL")
+
+    def test_m28_vfs_cache_and_shutdown_double_blind(self) -> None:
+        self.assertEqual(pb.check_m28_vfs_shutdown_and_lazy_path_cache(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m28_fixture(root)
+            vfs = root / "runtime/win32/archive_vfs.c"
+            vfs.write_text(vfs.read_text(encoding="utf-8") + "\nstatic dw8_path_cache_slot_t g_path_cache[32768];\n", encoding="utf-8")
+            self.assertEqual(pb.check_m28_vfs_shutdown_and_lazy_path_cache(root)["status"], "FAIL")
+
+    def test_m28_steam_dlc_zero_pipe_double_blind(self) -> None:
+        self.assertEqual(pb.check_m28_steam_21_dlc_zero_pipe(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m28_fixture(root)
+            sh = root / "runtime/win32/steam_api_shim.c"
+            sh.write_text(sh.read_text(encoding="utf-8") + "\nstatic int bad_fn(void){int f[2]; return pipe(f);}\n", encoding="utf-8")
+            self.assertEqual(pb.check_m28_steam_21_dlc_zero_pipe(root)["status"], "FAIL")
 
 
 class TestVerdictSchemaAndHooks(unittest.TestCase):
