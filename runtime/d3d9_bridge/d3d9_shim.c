@@ -569,12 +569,13 @@ static uint32_t g_vtbl_buffer        = 0u;
 static uint32_t g_vtbl_ibuffer       = 0u;
 static uint32_t g_vtbl_ibuffer32     = 0u;
 
-#if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
+#if !defined(DW8_ENABLE_DXVK_NATIVE)
 static inline void d3d_com_addref_va(uint32_t va) {
     if (is_valid_guest_com_va_c(va)) {
         __atomic_add_fetch((uint32_t *)DW8_PTR(va + 0x18u), 1u, __ATOMIC_RELAXED);
     }
 }
+#ifdef DW8_ENABLE_VK_ADRENO
 static inline void d3d_com_release_va(uint32_t va) {
     if (!is_valid_guest_com_va_c(va)) return;
     if (va == g_active_d3d9_va || va == g_active_dev_va ||
@@ -595,6 +596,7 @@ static inline void d3d_com_release_va(uint32_t va) {
     }
 }
 #endif
+#endif
 
 static void d3d_unknown_qi(CPU *c) {
     uint32_t self = DW8_ARG(c, 0);
@@ -602,7 +604,7 @@ static void d3d_unknown_qi(CPU *c) {
     if (ppv) wr32(ppv, self);
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) dw8_dxvk_addref(self);
-#elif defined(DW8_ENABLE_VK_ADRENO)
+#else
     d3d_com_addref_va(self);
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
@@ -615,7 +617,7 @@ static void d3d_unknown_addref(CPU *c) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_addref(self));
         return;
     }
-#elif defined(DW8_ENABLE_VK_ADRENO)
+#else
     if (is_valid_guest_com_va_c(self)) {
         uint32_t rc = __atomic_add_fetch((uint32_t *)DW8_PTR(self + 0x18u), 1u, __ATOMIC_RELAXED);
         DW8_RET_STDCALL(c, 1, rc);
@@ -633,10 +635,13 @@ static void d3d_unknown_release(CPU *c) {
         DW8_RET_STDCALL(c, 1, dw8_dxvk_release(self));
         return;
     }
-#elif defined(DW8_ENABLE_VK_ADRENO)
+#else
     if (is_valid_guest_com_va_c(self)) {
-        if (self == g_active_d3d9_va || self == g_active_dev_va ||
-            self == g_vk_backbuf_surf_va || self == g_vk_def_ds_surf_va) {
+        int immortal = (self == g_vk_backbuf_surf_va || self == g_vk_def_ds_surf_va);
+#ifdef DW8_ENABLE_VK_ADRENO
+        if (self == g_active_d3d9_va || self == g_active_dev_va) immortal = 1;
+#endif
+        if (immortal) {
             uint32_t rc = __atomic_load_n((uint32_t *)DW8_PTR(self + 0x18u), __ATOMIC_RELAXED);
             DW8_RET_STDCALL(c, 1, rc > 1u ? __atomic_sub_fetch((uint32_t *)DW8_PTR(self + 0x18u), 1u, __ATOMIC_ACQ_REL) : 1u);
             return;
@@ -647,7 +652,9 @@ static void d3d_unknown_release(CPU *c) {
             rc = __atomic_sub_fetch((uint32_t *)DW8_PTR(self + 0x18u), 1u, __ATOMIC_ACQ_REL);
             if (rc == 0u) {
                 uint32_t vtbl = rd32(self);
+#ifdef DW8_ENABLE_VK_ADRENO
                 if (dw8_vk_active_fast()) dw8_vk_release_resource(self);
+#endif
                 if (vtbl != g_vtbl_d3d9 && vtbl != g_vtbl_device) {
                     dw8_d3d9_recycle_guest_obj(self);
                 } else {
@@ -3440,7 +3447,7 @@ static void dev_GetTexture(CPU *c) {
             }
             pthread_mutex_unlock(&g_sc_mtx);
         }
-#if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
+#if !defined(DW8_ENABLE_DXVK_NATIVE)
         if (val) d3d_com_addref_va(val);
 #endif
         wr32(out, val);

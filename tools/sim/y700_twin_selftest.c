@@ -317,6 +317,9 @@ int main(int argc, char **argv) {
 
     /* 1. Hooks & pattern scan + _orig fallback */
     T_ASSERT(dw8_mem_init() == 0, "Guest 4 GiB memory window initialized");
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+    dw8_x28_base = g_dw8_mem_base;
+#endif
     T_ASSERT(dw8_mem_commit(0x00401000u, 0x1000u, DW8_PROT_RWX) == 0, "Committed .text page");
     const uint8_t sig[] = { 0x55u, 0x8Bu, 0xECu, 0x83u, 0xECu, 0x24u, 0x56u, 0x8Bu };
     memcpy(DW8_PTR(0x00401500u), sig, sizeof(sig));

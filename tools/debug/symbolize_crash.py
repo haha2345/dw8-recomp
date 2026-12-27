@@ -451,27 +451,61 @@ def resolve_unstripped_so(symbols_root: Path, build_id: str) -> Optional[Path]:
     return None
 
 
-def run_llvm_symbolizer(symbolizer_bin: str, so_path: Path, addrs: List[int]) -> List[Tuple[str, str, int]]:
+_RE_CHUNK_FILE = re.compile(r"dw8_chunk_\d+\.c$")
+
+
+def _parse_symbolizer_loc(loc: str) -> Tuple[str, int]:
+    m = re.match(r"^(.*):(\d+):(\d+)$", loc)
+    if m:
+        return m.group(1), int(m.group(2))
+    m2 = re.match(r"^(.*):(\d+)$", loc)
+    if m2:
+        return m2.group(1), int(m2.group(2))
+    return loc, 0
+
+
+def parse_symbolizer_block(blk: str) -> List[Tuple[str, str, int]]:
+    lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+    inline_frames: List[Tuple[str, str, int]] = []
+    i = 0
+    while i < len(lines):
+        fn = lines[i]
+        if i + 1 < len(lines):
+            f_name, ln_no = _parse_symbolizer_loc(lines[i + 1])
+            inline_frames.append((fn, f_name, ln_no))
+            i += 2
+        else:
+            inline_frames.append((fn, "", 0))
+            i += 1
+    return inline_frames
+
+
+def pick_preferred_inline_frame(inline_frames: List[Tuple[str, str, int]]) -> Tuple[Tuple[str, str, int], Optional[Tuple[str, str, int]]]:
+    """
+    Prefer the first inline frame matching a lifted guest function (L_00XXXXXX,
+    with *.cold.* stripped) or a generated dw8_chunk_*.c file, so innermost
+    runtime header inlines (e.g. flags_logic_zf in cpu.h) do not hide the guest PC.
+    Returns (chosen_frame, innermost_frame_if_different).
+    """
+    if not inline_frames:
+        return ("", "", 0), None
+    for idx, frame in enumerate(inline_frames):
+        fn, fname, ln_no = frame
+        if fn and fn != "??" and extract_guest_func(fn):
+            return frame, (inline_frames[0] if idx > 0 else None)
+        if fname and fname != "??" and ln_no > 0 and _RE_CHUNK_FILE.search(Path(fname).name):
+            return frame, (inline_frames[0] if idx > 0 else None)
+    return inline_frames[0], None
+
+
+def run_llvm_symbolizer(symbolizer_bin: str, so_path: Path, addrs: List[int]) -> List[List[Tuple[str, str, int]]]:
     if not addrs:
         return []
     cmd = [symbolizer_bin, "--inlines", "--demangle", "-e", str(so_path)]
     stdin_text = "\n".join(f"0x{a:x}" for a in addrs) + "\n"
     proc = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True, check=False)
     blocks = proc.stdout.strip().split("\n\n") if proc.stdout.strip() else []
-    results: List[Tuple[str, str, int]] = []
-    for blk in blocks:
-        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
-        if len(lines) >= 2:
-            fn = lines[0]
-            loc = lines[1]
-            m = re.match(r"^(.*):(\d+):(\d+)$", loc)
-            if m:
-                results.append((fn, m.group(1), int(m.group(2))))
-            else:
-                results.append((fn, loc, 0))
-        elif lines:
-            results.append((lines[0], "", 0))
-    return results
+    return [parse_symbolizer_block(blk) for blk in blocks]
 
 
 def symbolize_dump(
@@ -485,7 +519,7 @@ def symbolize_dump(
     sym_bin = find_symbolizer_bin(symbolizer_bin)
 
     resolved_frames: List[Dict[str, object]] = []
-    sym_results: List[Tuple[str, str, int]] = []
+    sym_results: List[List[Tuple[str, str, int]]] = []
     if so_path and sym_bin and dump.frames:
         addrs = [f.rel_pc if f.rel_pc is not None else f.pc for f in dump.frames]
         sym_results = run_llvm_symbolizer(sym_bin, so_path, addrs)
@@ -494,13 +528,20 @@ def symbolize_dump(
         raw_fn = f.function_name
         file_name = f.file_name
         line_no = 0
-        if i < len(sym_results):
-            sfn, sfile, sline = sym_results[i]
+        inlined_from: Optional[Dict[str, object]] = None
+        if i < len(sym_results) and sym_results[i]:
+            (sfn, sfile, sline), innermost = pick_preferred_inline_frame(sym_results[i])
             if sfn and sfn != "??":
                 raw_fn = sfn
             if sfile and sfile != "??":
                 file_name = sfile
             line_no = sline
+            if innermost is not None:
+                inlined_from = {
+                    "function": innermost[0],
+                    "file": innermost[1],
+                    "line": innermost[2],
+                }
 
         clean_fn = strip_cold_suffix(raw_fn) if raw_fn else ""
         guest_fn = extract_guest_func(raw_fn) if raw_fn else None
@@ -512,19 +553,20 @@ def symbolize_dump(
                 p = chunks_dir / p.name
             guest_va = find_nearest_guest_va(p, line_no)
 
-        resolved_frames.append(
-            {
-                "index": f.index,
-                "pc": f"0x{f.pc:x}",
-                "rel_pc": f"0x{f.rel_pc:x}" if f.rel_pc is not None else None,
-                "raw_function": raw_fn,
-                "function": clean_fn,
-                "guest_func": guest_fn,
-                "file": file_name,
-                "line": line_no,
-                "guest_va": guest_va,
-            }
-        )
+        entry: Dict[str, object] = {
+            "index": f.index,
+            "pc": f"0x{f.pc:x}",
+            "rel_pc": f"0x{f.rel_pc:x}" if f.rel_pc is not None else None,
+            "raw_function": raw_fn,
+            "function": clean_fn,
+            "guest_func": guest_fn,
+            "file": file_name,
+            "line": line_no,
+            "guest_va": guest_va,
+        }
+        if inlined_from is not None:
+            entry["inlined_from"] = inlined_from
+        resolved_frames.append(entry)
 
     return {
         "kind": dump.kind,
@@ -628,7 +670,24 @@ def run_self_test() -> int:
     assert ring_res.truncated_count == 3
     assert ring_res.corrupt_resync_bytes == 4
 
-    print("symbolize_crash.py self-test: PASS (text dump + synthetic .pb + .cold strip + VA lookup + ring log truncation)")
+    # 4. Regression test: multi-frame --inlines block where innermost frame is cpu.h header
+    #    and outer frame is L_0058D410.cold.0 in dw8_chunk_220.c
+    inline_blk = (
+        "flags_logic_zf\n"
+        "/home/xx/workspace/dw8-recomp/runtime/core/cpu.h:329:5\n"
+        "L_0058D410.cold.0\n"
+        "/home/xx/workspace/dw8-recomp/generated/chunks/dw8_chunk_220.c:3488:5\n"
+    )
+    parsed_inlines = parse_symbolizer_block(inline_blk)
+    assert len(parsed_inlines) == 2
+    chosen, innermost = pick_preferred_inline_frame(parsed_inlines)
+    assert chosen[0] == "L_0058D410.cold.0"
+    assert strip_cold_suffix(chosen[0]) == "L_0058D410"
+    assert extract_guest_func(chosen[0]) == "L_0058D410"
+    assert chosen[1].endswith("dw8_chunk_220.c") and chosen[2] == 3488
+    assert innermost is not None and innermost[0] == "flags_logic_zf"
+
+    print("symbolize_crash.py self-test: PASS (text dump + synthetic .pb + .cold strip + inline unwind + VA lookup + ring log truncation)")
     return 0
 
 

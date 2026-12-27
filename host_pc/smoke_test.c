@@ -545,10 +545,11 @@ static int test_d3d9_com_header_no_glyph_collision(CPU *cpu, uint32_t dev_obj) {
         printf("  [WP-A1 BENCH] 1M untagged A8R8G8B8 2D dev_SetTexture (5-round median): "
                "base=%.2f ns/call, active=%.2f ns/call, delta=%+.2f ns/call (%+.2f%%)\n",
                base_ns, act_ns, delta_ns, delta_pct);
-        /* Note: Under ASan/UBSan builds timing is instrumentation-bound; assert hard gate in -O3 */
-#if defined(__SANITIZE_ADDRESS__)
-        printf("  [WP-A1 BENCH] (ASan build detected; hard timing gate enforced in -O3 build)\n");
-#elif defined(__has_feature) && __has_feature(address_sanitizer)
+        /* Note: Under ASan/TSan instrumentation builds, timing is instrumentation-bound;
+         * still run all 1M calls for race/memory checking, and enforce hard timing gate in -O3. */
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+        printf("  [WP-A1 BENCH] (TSan build detected; hard timing gate enforced in -O3 build)\n");
+#elif defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
         printf("  [WP-A1 BENCH] (ASan build detected; hard timing gate enforced in -O3 build)\n");
 #else
         CHECK(delta_pct < 5.0 || delta_ns < 3.0,
