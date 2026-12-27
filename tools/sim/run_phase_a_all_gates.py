@@ -569,20 +569,50 @@ def main(argv: Optional[List[str]] = None) -> int:
                 checks.append({"milestone": "M1.6", "name": "release_bolt_symbol_archive_5files", "status": "FAIL", "rc": 1, "detail": "no release BOLT build found under build/symbols/"})
                 checks.append({"milestone": "M1.6", "name": "release_bolt_hot_cold_symbolizer", "status": "FAIL", "rc": 1, "detail": "no release BOLT build found"})
 
-            # QEMU M1.6.4b log verification
-            qemu_logs_dir = REPO_ROOT / "build" / "android_arm64" / "qemu_test" / "logs"
+            # QEMU M1.6.4b artifact verification (segv_diag, poison_diag, bolt_sym.txt -> symbolize_crash.py)
+            m164b_dir = REPO_ROOT / "build" / "android_arm64" / "qemu_test" / "m164b"
             qemu_pass = False
-            qemu_detail = f"missing M1.6.4b logs in {qemu_logs_dir}"
-            if qemu_logs_dir.is_dir():
-                found_names = sorted(p.name for p in qemu_logs_dir.iterdir() if p.is_file())
-                all_text = ""
-                for p in qemu_logs_dir.glob("*.log"):
-                    all_text += p.read_text(encoding="utf-8", errors="replace") + "\n"
-                if "x28_is_guest_base=1" in all_text and "x28_is_guest_base=0" in all_text and "dw8_chunk_" in all_text:
-                    qemu_pass = True
-                    qemu_detail = f"M1.6.4b 3/3 verified in {qemu_logs_dir}"
-                else:
-                    qemu_detail = f"logs={found_names}; missing M1.6.4b markers (guest_base=1, guest_base=0, dw8_chunk_)"
+            qemu_detail = f"missing M1.6.4b artifacts in {m164b_dir}"
+            if m164b_dir.is_dir():
+                segv_txts = sorted((m164b_dir / "segv_diag").glob("crash_*.txt")) if (m164b_dir / "segv_diag").is_dir() else []
+                poison_txts = sorted((m164b_dir / "poison_diag").glob("crash_*.txt")) if (m164b_dir / "poison_diag").is_dir() else []
+                bolt_sym_txt = m164b_dir / "bolt_sym.txt"
+                segv_ok = any("x28_is_guest_base=1" in p.read_text(encoding="utf-8", errors="replace") for p in segv_txts)
+                poison_ok = any("x28_is_guest_base=0" in p.read_text(encoding="utf-8", errors="replace") for p in poison_txts)
+                bolt_ok = False
+                bolt_note = "bolt_sym.txt missing"
+                if bolt_sym_txt.is_file() and llvm_sym:
+                    sym_cmd = [
+                        sys.executable, str(REPO_ROOT / "tools" / "debug" / "symbolize_crash.py"),
+                        "--json",
+                        "--symbols-root", str(REPO_ROOT / "build" / "symbols"),
+                        "--chunks-dir", str(REPO_ROOT / "generated" / "chunks"),
+                        "--symbolizer", llvm_sym,
+                        str(bolt_sym_txt),
+                    ]
+                    sp = subprocess.run(sym_cmd, capture_output=True, text=True, timeout=60, check=False)
+                    if sp.returncode == 0:
+                        try:
+                            sdata = json.loads(sp.stdout)
+                            frames = (sdata.get("dump") or {}).get("frames") or sdata.get("frames") or []
+                            valid_frames = [
+                                fr for fr in frames
+                                if str(fr.get("guest_func") or "").startswith("L_00")
+                                and "dw8_chunk_" in str(fr.get("file") or "")
+                                and int(fr.get("line") or 0) > 0
+                                and str(fr.get("guest_va") or "").startswith("0x00")
+                            ]
+                            if len(frames) >= 2 and len(valid_frames) >= 2:
+                                bolt_ok = True
+                                bolt_note = f"frames={len(frames)} valid_hot_cold={len(valid_frames)}"
+                            else:
+                                bolt_note = f"frames={len(frames)} valid={len(valid_frames)}"
+                        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                            bolt_note = f"invalid json: {exc}"
+                    else:
+                        bolt_note = f"symbolize_crash rc={sp.returncode}: {(sp.stderr or sp.stdout).strip()[-160:]}"
+                qemu_pass = segv_ok and poison_ok and bolt_ok
+                qemu_detail = f"segv_x28_1={segv_ok} poison_x28_0={poison_ok} bolt_sym={bolt_ok} ({bolt_note})"
             checks.append({"milestone": "M1.6", "name": "arm64_qemu_m164b_logs", "status": "PASS" if qemu_pass else "FAIL", "rc": 0 if qemu_pass else 1, "detail": qemu_detail})
 
             # ---- M1.3 / M1.7 Release APK extracted .so + signing + aapt2 + ISA + debug-repro ----

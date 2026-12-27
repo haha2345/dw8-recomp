@@ -1324,64 +1324,109 @@ flowchart TD
 ### 11.3 逐项打勾进度确认表（Execution Progress Checklist，完整纳入 `#1`–`#28`）
 
 #### `M1.0`：Git 基线冻结、夹具/模型/补丁仓内版本化、`model_version: 2` 校准与性能基线（`D-01`、`D-06`、`#16`、`#23`、`#24`）
-- [ ] **`M1.0.0`** 将当前工作区未提交的 RP6→Y700 迁移基线先独立提交并打标签 **`y700-phase-a-base`**（后续 `WP-A1..A7` 逐包独立 commit，严禁混提交）。
-- [ ] **`M1.0.1`** 核验 `DW8_Canonical/` 与 `check_dw8_assets.py`（已建成）退出 `0`（47 `H*.bin` = `5,582,332,871 B`，4 `.dpk` = `12,240,948,416 B`），复核 `pso_manifest_0x06803003.dw8vk` 零残留；将脱敏真实 Wave 1/2 参考日志（含 `342` misses / `208` prewarm）迁入 **`tests/fixtures/phase_a_logs/`**（附 **`SHA256SUMS`**）。
-- [ ] **`M1.0.2`** 在 `y700_preload.c`（`:1100,1117,1145,1164,1183,1221`）补齐 `pathname`/`symbol` NULL 守卫；在 `y700_parallel_runner.py` 强制接入 `check_dw8_assets.py`；导出最小改动至 **`tools/sim/patches/y700_sim_kit_phase_a.patch`** + 清单 JSON。
-- [ ] **`M1.0.3`** 将 `y700_calibrated_perf_model.json` v2（4 特征、`2128×1332`、MAPE **`5.3% / 6.18%`**）镜像入 **`tools/sim/models/y700_calibrated_perf_model_v2.json`**；在报告记录原生 `3040×1904` 预测 **`12.09 ms / 7.60 W`（> `7.0 W`）** 并关联 Phase B/E 降耗计划；冻结修正解析器后的性能/功耗基线 **`tests/fixtures/phase_a_perf_baseline.json`**。
+- [x] **`M1.0.0`** 将当前工作区未提交的 RP6→Y700 迁移基线先独立提交并打标签 **`y700-phase-a-base`**（后续 `WP-A1..A7` 逐包独立 commit，严禁混提交）。
+- [x] **`M1.0.1`** 核验 `DW8_Canonical/` 与 `check_dw8_assets.py`（已建成）退出 `0`（47 `H*.bin` = `5,582,332,871 B`，4 `.dpk` = `12,240,948,416 B`），复核 `pso_manifest_0x06803003.dw8vk` 零残留；将脱敏真实 Wave 1/2 参考日志（含 `342` misses / `208` prewarm）迁入 **`tests/fixtures/phase_a_logs/`**（附 **`SHA256SUMS`**）。
+- [x] **`M1.0.2`** 在 `y700_preload.c`（`:1100,1117,1145,1164,1183,1221`）补齐 `pathname`/`symbol` NULL 守卫；在 `y700_parallel_runner.py` 强制接入 `check_dw8_assets.py`；导出最小改动至 **`tools/sim/patches/y700_sim_kit_phase_a.patch`** + 清单 JSON。
+- [x] **`M1.0.3`** 将 `y700_calibrated_perf_model.json` v2（4 特征、`2128×1332`、MAPE **`5.3% / 6.18%`**）镜像入 **`tools/sim/models/y700_calibrated_perf_model_v2.json`**；在报告记录原生 `3040×1904` 预测 **`12.09 ms / 7.60 W`（> `7.0 W`）** 并关联 Phase B/E 降耗计划；冻结修正解析器后的性能/功耗基线 **`tests/fixtures/phase_a_perf_baseline.json`**。
 
 #### `M1.1`：`WP-A1` — D3D9 `+0x1C` 碰撞根除与 O(1) 无锁直接查表（`GAP-P0-01`、`#3`、`#28c`）
-- [ ] **`M1.1.1`** 在 [d3d9_shim.c:1170-1220](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/runtime/d3d9_bridge/d3d9_shim.c#L1170-L1220) 后实现四层极速架构（`_Atomic g_glyph_tagged_count` 早退 + COM 头快速过滤 + `416 KiB` `g_com_glyph_lut[]` 无锁直接映射 + 带墓碑上限 64 探测的 `g_glyph_overflow[1024]`，彻底删除全表扫描）。
-- [ ] **`M1.1.2`** 按 §4.2 精确行号改造全部 **23 处** `+0x1C`（含 `vk_resolve_surface_id:870`、`recycle:909`、`tex_UnlockRect:1604` `g_vtbl_texture` 守卫、`dev_UpdateTexture:2767-2768`、`dev_SetTexture:3191`）。
-- [ ] **`M1.1.3`** 运行 `./build/host_pc_san/asan_ubsan/dw8_smoke_test --test d3d9_com_header_no_glyph_collision`（`5/5` 用例 + 溢出墓碑路径 + `1,000,000` 次未标记 `dev_SetTexture` 耗时增幅 **`< 5%` / `< 3 ns/call`**）并加跑 **Lavapipe `VUID == 0`**（`#28c`）。
+- [x] **`M1.1.1`** 在 [d3d9_shim.c:1170-1220](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/runtime/d3d9_bridge/d3d9_shim.c#L1170-L1220) 后实现四层极速架构（`_Atomic g_glyph_tagged_count` 早退 + COM 头快速过滤 + `416 KiB` `g_com_glyph_lut[]` 无锁直接映射 + 带墓碑上限 64 探测的 `g_glyph_overflow[1024]`，彻底删除全表扫描）。
+- [x] **`M1.1.2`** 按 §4.2 精确行号改造全部 **23 处** `+0x1C`（含 `vk_resolve_surface_id:870`、`recycle:909`、`tex_UnlockRect:1604` `g_vtbl_texture` 守卫、`dev_UpdateTexture:2767-2768`、`dev_SetTexture:3191`）。
+- [x] **`M1.1.3`** 运行 `./build/host_pc_san/asan_ubsan/dw8_smoke_test --test d3d9_com_header_no_glyph_collision`（`5/5` 用例 + 溢出墓碑路径 + `1,000,000` 次未标记 `dev_SetTexture` 耗时增幅 **`< 5%` / `< 3 ns/call`**）并加跑 **Lavapipe `VUID == 0`**（`#28c`）。
 
 #### `M1.2`：`WP-A2` — Vulkan Resolve、`SGSR2 rt_count=0` 封存、DRS 迟滞与分级门禁（`GAP-P0-02`、`RC-03`、`RC-07`、`#1`、`#17`、`#20`）
-- [ ] **`M1.2.1`** 实现纯 FP32 `DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS = 14`（`0xBEEF0004ULL`），摘除 `get_or_build_sgsr2_pso`（`:1017-1029` `rt_count=0`）预热。
-- [ ] **`M1.2.2`** 剥离 resolve 深度附件与计数误记、`depth_format=UNDEFINED`、统一双路径、设 `composite_touched_this_frame=1`（`internal.h:650`）、`active_depth_target` UI 守卫。
-- [ ] **`M1.2.3`** 修复 `drs_changed`（含失效旧描述符与重置 `depth_copy_w/h`、`>= 120` 帧冷却迟滞与 `DW8_WD_EXEMPT_DRS_RESIZE`，`#17`）、温控不覆写 `ENABLE_DRS=0`；**同步修改 `MainActivity.kt:111` 与 `:1930`**（去 `Hor+` 改为 `16:10 视口（待 Vert+）`，`#20`）并在 `build_apk.sh` 加 `Hor+` 零命中静态门禁。
-- [ ] **`M1.2.4`** **Lavapipe VVL**（`ASYNC_ENC=1/0` × `DRS 0..4..0` + `thermal=3`）→ **`vuid==0`、`sim_viol==0`、零 `OpTypeFloat 16`**。
-- [ ] **`M1.2.5a`** **离线超分黄金测试**（先 Lavapipe VVL 再 `dzn`）：固定版本化 `3040×1904` PNG 按 DRS `1..4` 确定性下采样过 `SPATIAL_CR_CAS`，过 **§5.5 分级 `SSIM/PSNR` 表**（`1`: `0.95/31.0 dB`、`2`: `0.92/28.5 dB`、`3`: `0.89/26.5 dB`、`4`: `0.85/24.5 dB`）、白像素 `< 0.1%`、`|ΔY| < 1.5/255` 及 `DRS 0` `CAS(0)` 逐位一致（`inf dB`）（`#1`）。
-- [ ] **`M1.2.5b`** **局内 `dzn` 动态切档门禁**：实跑 `DRS 0->1->2->3->4->0`，验收 `VUID == 0`（先过 Lavapipe）、零崩溃、白像素 `< 0.1%`、静态菜单相邻 `|ΔY| < 2.0/255`、零 NaN/Inf、UI 锁 `3040×1904`、静态暂停 `0->4->0` `PSNR >= 45.0 dB`（`#1`）。
+- [x] **`M1.2.1`** 实现纯 FP32 `DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS = 14`（`0xBEEF0004ULL`），摘除 `get_or_build_sgsr2_pso`（`:1017-1029` `rt_count=0`）预热。
+- [x] **`M1.2.2`** 剥离 resolve 深度附件与计数误记、`depth_format=UNDEFINED`、统一双路径、设 `composite_touched_this_frame=1`（`internal.h:650`）、`active_depth_target` UI 守卫。
+- [x] **`M1.2.3`** 修复 `drs_changed`（含失效旧描述符与重置 `depth_copy_w/h`、`>= 120` 帧冷却迟滞与 `DW8_WD_EXEMPT_DRS_RESIZE`，`#17`）、温控不覆写 `ENABLE_DRS=0`；**同步修改 `MainActivity.kt:111` 与 `:1930`**（去 `Hor+` 改为 `16:10 视口（待 Vert+）`，`#20`）并在 `build_apk.sh` 加 `Hor+` 零命中静态门禁。
+- [x] **`M1.2.4`** **Lavapipe VVL**（`ASYNC_ENC=1/0` × `DRS 0..4..0` + `thermal=3`）→ **`vuid==0`、`sim_viol==0`、零 `OpTypeFloat 16`**。
+- [x] **`M1.2.5a`** **离线超分黄金测试**（先 Lavapipe VVL 再 `dzn`）：固定版本化 `3040×1904` PNG 按 DRS `1..4` 确定性下采样过 `SPATIAL_CR_CAS`，过 **§5.5 分级 `SSIM/PSNR` 表**（`1`: `0.95/31.0 dB`、`2`: `0.92/28.5 dB`、`3`: `0.89/26.5 dB`、`4`: `0.85/24.5 dB`）、白像素 `< 0.1%`、`|ΔY| < 1.5/255` 及 `DRS 0` `CAS(0)` 逐位一致（`inf dB`）（`#1`）。
+- [x] **`M1.2.5b`** **局内 `dzn` 动态切档门禁**：实跑 `DRS 0->1->2->3->4->0`，验收 `VUID == 0`（先过 Lavapipe）、零崩溃、白像素 `< 0.1%`、静态菜单相邻 `|ΔY| < 2.0/255`、零 NaN/Inf、UI 锁 `3040×1904`、静态暂停 `0->4->0` `PSNR >= 45.0 dB`（`#1`）。
 
 #### `M1.3`：`WP-A3` — 跨平台 Surface 租约、音频焦点、Android 16 豁免与动态 JNI/JVM 门禁（`GAP-P0-03`、`GAP-P0-04`、`GAP-P0-08`、`D-07`、`#8`、`#9`、`#21`、`#22`）
-- [ ] **`M1.3.1`** 抽离跨平台 **`runtime/sched/dw8_surface_lease.h/.c`**，实现四态转换表、`b.surface_gen != active_bound_gen` 销毁守卫（修正反写谓词，`#8`）、RAII 外层守卫、去重 `:1167/:1174` 音频暂停并全部移出锁外（审查 `:1554` `nativeStopGame`）。
-- [ ] **`M1.3.2`** 抽离 **`AudioFocusController.kt`** 实现 5 类 `AudioFocus`/`BECOMING_NOISY` 事件映射表、`noisyResumeBanner`、**`_Atomic uint32_t g_pause_reasons`** 位掩码（`#9`）与 **`duck_pos = duck_target = duck_len`（`720`）显式初始化**。
-- [ ] **`M1.3.3`** 更新 `AndroidManifest.xml`：`<application android:appCategory="game">` + `<activity android:resizeableActivity="false">` + 固化 `D-07` X5 Lite 档案。
-- [ ] **`M1.3.4`** 零物理真机门禁全绿：`host_surface_lease_test`（TSan+ASan `1,000` 次，**Host `p99 < 2.0 ms`, `max <= 15.0 ms`**，`#8`）、`host_audio_focus_test`（启动 `0 dB` + `-12.0±0.15 dB / 15 ms`）、**`tools/android/check_jni_exports.py` 动态扫描全部 `*.kt` `external fun` 1:1 双向匹配**（`#21`）、**`tools/android/run_kotlin_jvm_tests.sh` 宿主机 JVM 单测全绿**（`#22`）、`aapt2 dump xmltree` 断言 `appCategory=0` / `resizeableActivity=0x0` / `screenOrientation=0x6`（可选 API 36 `sw>=600dp` AVD 复核）。
+- [x] **`M1.3.1`** 抽离跨平台 **`runtime/sched/dw8_surface_lease.h/.c`**，实现四态转换表、`b.surface_gen != active_bound_gen` 销毁守卫（修正反写谓词，`#8`）、RAII 外层守卫、去重 `:1167/:1174` 音频暂停并全部移出锁外（审查 `:1554` `nativeStopGame`）。
+- [x] **`M1.3.2`** 抽离 **`AudioFocusController.kt`** 实现 5 类 `AudioFocus`/`BECOMING_NOISY` 事件映射表、`noisyResumeBanner`、**`_Atomic uint32_t g_pause_reasons`** 位掩码（`#9`）与 **`duck_pos = duck_target = duck_len`（`720`）显式初始化**。
+- [x] **`M1.3.3`** 更新 `AndroidManifest.xml`：`<application android:appCategory="game">` + `<activity android:resizeableActivity="false">` + 固化 `D-07` X5 Lite 档案。
+- [x] **`M1.3.4`** 零物理真机门禁全绿：`host_surface_lease_test`（TSan+ASan `1,000` 次，**Host `p99 < 2.0 ms`, `max <= 15.0 ms`**，`#8`）、`host_audio_focus_test`（启动 `0 dB` + `-12.0±0.15 dB / 15 ms`）、**`tools/android/check_jni_exports.py` 动态扫描全部 `*.kt` `external fun` 1:1 双向匹配**（`#21`）、**`tools/android/run_kotlin_jvm_tests.sh` 宿主机 JVM 单测全绿**（`#22`）、`aapt2 dump xmltree` 断言 `appCategory=0` / `resizeableActivity=0x0` / `screenOrientation=0x6`（可选 API 36 `sw>=600dp` AVD 复核）。
 
 #### `M1.4`：`WP-A4` — 双写级原子落盘、FUSE 容错与强化版 10 槽备份时光机（`GAP-P0-07`、`GAP-P2-08`、`D-05`、`#10`、`#11`）
-- [ ] **`M1.4.1`** 实现 `atomic_file.h/.c`（`DW8_ATOMIC_CRITICAL_DATA` vs `DW8_ATOMIC_REGENERABLE_CACHE` **免 `.bak`**、互斥锁 `dw8_config_ini_write_atomic()`、FUSE `EINVAL/EROFS/EACCES/EBADF` 容错、启动 `dw8_atomic_cleanup_dir()`，`#10`）、`save_backup.h/.c`、`AtomicFileUtil.kt` 与 `SaveBackupManager.kt`（SHA-256 去重、`60 s` 去抖、`daily_snapshots <= 7`、`nativeIsGameRunning()` 硬锁 + `pre_rollback`、无全盘权限降级，`#11`），迁移 §7.1 全部 8 组写入点（含 **`vk_adreno_core.cpp:2884`**）。
-- [ ] **`M1.4.2`** 运行 `tests/host_atomic_file_test.c`（故障注入 `1..5` + `SIGKILL` + 8 线程并发 + 校验器自愈 + **去重/去抖/7 天上限/孤儿清扫/FUSE `EINVAL` 容错/免 `.bak` 缓存/运行期回滚硬锁**）→ **100% PASS、`0` 残留 `.tmp`**。
+- [x] **`M1.4.1`** 实现 `atomic_file.h/.c`（`DW8_ATOMIC_CRITICAL_DATA` vs `DW8_ATOMIC_REGENERABLE_CACHE` **免 `.bak`**、互斥锁 `dw8_config_ini_write_atomic()`、FUSE `EINVAL/EROFS/EACCES/EBADF` 容错、启动 `dw8_atomic_cleanup_dir()`，`#10`）、`save_backup.h/.c`、`AtomicFileUtil.kt` 与 `SaveBackupManager.kt`（SHA-256 去重、`60 s` 去抖、`daily_snapshots <= 7`、`nativeIsGameRunning()` 硬锁 + `pre_rollback`、无全盘权限降级，`#11`），迁移 §7.1 全部 8 组写入点（含 **`vk_adreno_core.cpp:2884`**）。
+- [x] **`M1.4.2`** 运行 `tests/host_atomic_file_test.c`（故障注入 `1..5` + `SIGKILL` + 8 线程并发 + 校验器自愈 + **去重/去抖/7 天上限/孤儿清扫/FUSE `EINVAL` 容错/免 `.bak` 缓存/运行期回滚硬锁**）→ **100% PASS、`0` 残留 `.tmp`**。
 
 #### `M1.5`：`WP-A5` — 遥测硬门禁、`S5>=800`/`nav_warnings`、`S3b` 与安全探针 EBNF（`GAP-P0-05`、`GAP-P0-06a`、`GAP-P2-15`、`#6`、`#18`、`#24`）
-- [ ] **`M1.5.1`** 修复 `audit_sim_quality.py`（`premature_exit`/`d3d9_stats_seen`、`:711-717` docstring、`:792-793` 假 MAPE、`:832` `2128x1332`、`:783` DRS `mpix_3d`、`:804-810` `SHARD_MIN_PEAK_DRAWS`：**`S3>=1500`、`S5>=800`、`S1/S6>=15`、`S2/S4` 底线 `>=80` + `combat_target_draws=500` + `verdict.nav_warnings`**，`#6`）、`host_pc/main.c:214`、`run_y700_parallel_matrix.py`（`13/41`、`verdict`、`:1130-1133` Wave 2 args、`:1151` Wave 1 PNG）及 `y700_compare_and_calibrate.py` 组 `8..11`。
-- [ ] **`M1.5.2`** 落地 `S3b_XLCombat_ForceOMP1`、导出 `dw8_dshow_is_playing()`、在 `mem.h/.c` 暴露已提交区间查询、实现 **`dw8_probe_safe_rd32(va,&out)`**、5 状态定量判定式、放宽 `dinput8_shim.c:1180` 早退守卫并上线 **`--state-script` 完整 EBNF**（语法错 `exit(2)`，`#18`）。
-- [ ] **`M1.5.3`** 运行 `python3 -m unittest tools/sim/test_phase_a_gates.py -v` → **仓内夹具回放（`342` misses / `208` prewarm）、`S5>=800`、`nav_warnings` 解耦、EBNF/安全探针与变异硬失败单测 100% PASS**。
+- [x] **`M1.5.1`** 修复 `audit_sim_quality.py`（`premature_exit`/`d3d9_stats_seen`、`:711-717` docstring、`:792-793` 假 MAPE、`:832` `2128x1332`、`:783` DRS `mpix_3d`、`:804-810` `SHARD_MIN_PEAK_DRAWS`：**`S3>=1500`、`S5>=800`、`S1/S6>=15`、`S2/S4` 底线 `>=80` + `combat_target_draws=500` + `verdict.nav_warnings`**，`#6`）、`host_pc/main.c:214`、`run_y700_parallel_matrix.py`（`13/41`、`verdict`、`:1130-1133` Wave 2 args、`:1151` Wave 1 PNG）及 `y700_compare_and_calibrate.py` 组 `8..11`。
+- [x] **`M1.5.2`** 落地 `S3b_XLCombat_ForceOMP1`、导出 `dw8_dshow_is_playing()`、在 `mem.h/.c` 暴露已提交区间查询、实现 **`dw8_probe_safe_rd32(va,&out)`**、5 状态定量判定式、放宽 `dinput8_shim.c:1180` 早退守卫并上线 **`--state-script` 完整 EBNF**（语法错 `exit(2)`，`#18`）。
+- [x] **`M1.5.3`** 运行 `python3 -m unittest tools/sim/test_phase_a_gates.py -v` → **仓内夹具回放（`342` misses / `208` prewarm）、`S5>=800`、`nav_warnings` 解耦、EBNF/安全探针与变异硬失败单测 100% PASS**。
 
 #### `M1.6`：`WP-A6` — `-ffixed-x28` 安全崩溃、20B 帧头日志、Pass 边界 GPU 面包屑、降级与 ARM64 QEMU（`GAP-P0-09`、`D-10`、`#2`、`#4`、`#5`、`#12`、`#13`、`#14`、`#15`、`#19`、`#28a`）
-- [ ] **`M1.6.1`** 拆分 `ISA_BASE_FLAGS`/`ISA_X28_FLAGS`（`DW8_USE_FIXED_X28=1` 降为 `dw8_runtime` `PRIVATE`）并新增 **`tools/android/check_x28_abi.py`**（`#5`）；实现 `dw8_crash_handler.h/.c`（无 `-ffixed-x28`、`#error` 守卫、`-Wframe-larger-than=4096`、第三方线程复用 Bionic `sigaltstack`、`libsigchain` 交还、`#14`）、**`dw8_ring_log.h/.c`**（`8 MiB` 20B 帧头+CRC32C，`#12`）、`DW8_Watchdog`（`dw8_watchdog_signum()` 取 `SIGRTMIN+2` + 7 类豁免位，`#14`）、异步 `hitches.jsonl`（后台 250ms 刷盘，`#12`）、`--inject-crash=segv|abrt|hang|x28_poison`（兼容 `abort`，`#28a`）。
-- [ ] **`M1.6.2`** 落地 **仅 Pass 边界** `vkCmdFillBuffer` 16B GPU 面包屑（`DW8_VK_BREADCRUMBS=0/1/2`，禁 `VK_AMD_*`，`#2`）+ 受守卫 `VK_EXT_device_fault` 探测；落地 **`dw8_telemetry.c` `EACCES` 诚实降级**（`telemetry_source` + 基础 `BatteryManager`，`#19`）；落地 `ApplicationExitInfo`（`SDK_INT>=R` 守卫 + `last_handled_exit_ts` 去重，`#13`）、`DiagnosticsExporter.kt` 与 Mark Issue。
-- [ ] **`M1.6.3`** 补齐 `-Wl,--build-id=sha1`、**`-gdwarf-4 -gline-tables-only -fno-omit-frame-pointer`**（`#15`）、BOLT `--update-debug-sections` + pre-strip `build/symbols/<build-id>/` 归档及 `tools/debug/symbolize_crash.py`（**纯 Python Protobuf Tombstone 解析器** + 文本解析器 + 剥 `*.cold.*` + 回查 `/* 0x00XXXXXX */`，`#13`）。
-- [ ] **`M1.6.4`** 宿主机零真机门禁全绿：`--inject-crash=segv|abrt|hang|x28_poison` + `SIGKILL` 环形日志截断容错 + `symbolize_crash.py` 端到端还原 + `check_x28_abi.py` PASS + `llvm-readelf -n` 三阶段 `build-id` 一致 + `llvm-symbolizer` 热/冷冒烟 PASS + Pass 边界 VVL `VUID==0`。
-- [ ] **`M1.6.4b`** **ARM64 `qemu-aarch64` 用户态验证**（`tools/android/run_arm64_qemu_test.sh`，`#4`）：三组全绿（`-ffixed-x28` 客体 `SIGSEGV`→`x28_is_guest_base=1`；污染 `x28=0xDEADBEEF00000000ULL` `--inject-crash=x28_poison`→`x28_is_guest_base=0` 无二次崩溃；BOLT 热/`.cold` PC 端到端符号化还原 `L_00XXXXXX`/`dw8_chunk_*.c:line`/`/* 0x00XXXXXX */`）。
+- [x] **`M1.6.1`** 拆分 `ISA_BASE_FLAGS`/`ISA_X28_FLAGS`（`DW8_USE_FIXED_X28=1` 降为 `dw8_runtime` `PRIVATE`）并新增 **`tools/android/check_x28_abi.py`**（`#5`）；实现 `dw8_crash_handler.h/.c`（无 `-ffixed-x28`、`#error` 守卫、`-Wframe-larger-than=4096`、第三方线程复用 Bionic `sigaltstack`、`libsigchain` 交还、`#14`）、**`dw8_ring_log.h/.c`**（`8 MiB` 20B 帧头+CRC32C，`#12`）、`DW8_Watchdog`（`dw8_watchdog_signum()` 取 `SIGRTMIN+2` + 7 类豁免位，`#14`）、异步 `hitches.jsonl`（后台 250ms 刷盘，`#12`）、`--inject-crash=segv|abrt|hang|x28_poison`（兼容 `abort`，`#28a`）。
+- [x] **`M1.6.2`** 落地 **仅 Pass 边界** `vkCmdFillBuffer` 16B GPU 面包屑（`DW8_VK_BREADCRUMBS=0/1/2`，禁 `VK_AMD_*`，`#2`）+ 受守卫 `VK_EXT_device_fault` 探测；落地 **`dw8_telemetry.c` `EACCES` 诚实降级**（`telemetry_source` + 基础 `BatteryManager`，`#19`）；落地 `ApplicationExitInfo`（`SDK_INT>=R` 守卫 + `last_handled_exit_ts` 去重，`#13`）、`DiagnosticsExporter.kt` 与 Mark Issue。
+- [x] **`M1.6.3`** 补齐 `-Wl,--build-id=sha1`、**`-gdwarf-4 -gline-tables-only -fno-omit-frame-pointer`**（`#15`）、BOLT `--update-debug-sections` + pre-strip `build/symbols/<build-id>/` 归档及 `tools/debug/symbolize_crash.py`（**纯 Python Protobuf Tombstone 解析器** + 文本解析器 + 剥 `*.cold.*` + 回查 `/* 0x00XXXXXX */`，`#13`）。
+- [x] **`M1.6.4`** 宿主机零真机门禁全绿：`--inject-crash=segv|abrt|hang|x28_poison` + `SIGKILL` 环形日志截断容错 + `symbolize_crash.py` 端到端还原 + `check_x28_abi.py` PASS + `llvm-readelf -n` 三阶段 `build-id` 一致 + `llvm-symbolizer` 热/冷冒烟 PASS + Pass 边界 VVL `VUID==0`。
+- [x] **`M1.6.4b`** **ARM64 `qemu-aarch64` 用户态验证**（`tools/android/run_arm64_qemu_test.sh`，`#4`）：三组全绿（`-ffixed-x28` 客体 `SIGSEGV`→`x28_is_guest_base=1`；污染 `x28=0xDEADBEEF00000000ULL` `--inject-crash=x28_poison`→`x28_is_guest_base=0` 无二次崩溃；BOLT 热/`.cold` PC 端到端符号化还原 `L_00XXXXXX`/`dw8_chunk_*.c:line`/`/* 0x00XXXXXX */`）。
 
 #### `M1.7`：`WP-A7` — 唯一出包流水线、永久个人签名、`debug-repro` 与构建卫生（`GAP-P2-14`、`D-05`、`#7`、`#20`、`#28d`、`#28e`）
-- [ ] **`M1.7.1`** 锁定 **`tools/android/build_apk.sh` 为唯一权威出包流水线**并支持 **`--variant debug-repro`**（关 BOLT、开 HWASan + `android:debuggable="true"` + `libclang_rt.hwasan-aarch64-android.so` + `wrap.sh` `0755`，`#7`）；新增 **`tools/android/init_personal_keystore.sh`** 与 **`tools/android/expected_signing_cert_sha256.txt`**（`#28d`）；彻底删除 `debug.keystore` 回退、统一 `versionName = "1.0.0-y700"`、去 `build_ffmpeg_arm64.sh:95` `--cpu=armv8.2-a`、`build_apk.sh:69-72` 默认切 `DW8_Canonical`；记录 `Gate-HW0` 旧 `debug.keystore` 迁移防丢档规程（`#28e`）。
-- [ ] **`M1.7.2`** 静态门禁全绿：缺 `.jks` 构建必失败、`apksigner verify --verbose --print-certs` 匹配 `expected_signing_cert_sha256.txt`、`check_arm64_isa.sh` `SVE_TOTAL == 0`、`Hor+` 零命中、`--variant debug-repro` 打包与符号完整性通过。
+- [x] **`M1.7.1`** 锁定 **`tools/android/build_apk.sh` 为唯一权威出包流水线**并支持 **`--variant debug-repro`**（关 BOLT、开 HWASan + `android:debuggable="true"` + `libclang_rt.hwasan-aarch64-android.so` + `wrap.sh` `0755`，`#7`）；新增 **`tools/android/init_personal_keystore.sh`** 与 **`tools/android/expected_signing_cert_sha256.txt`**（`#28d`）；彻底删除 `debug.keystore` 回退、统一 `versionName = "1.0.0-y700"`、去 `build_ffmpeg_arm64.sh:95` `--cpu=armv8.2-a`、`build_apk.sh:69-72` 默认切 `DW8_Canonical`；记录 `Gate-HW0` 旧 `debug.keystore` 迁移防丢档规程（`#28e`）。
+- [x] **`M1.7.2`** 静态门禁全绿：缺 `.jks` 构建必失败、`apksigner verify --verbose --print-certs` 匹配 `expected_signing_cert_sha256.txt`、`check_arm64_isa.sh` `SVE_TOTAL == 0`、`Hor+` 零命中、`--variant debug-repro` 打包与符号完整性通过。
 
 #### `M1.8`：Phase A 联合门禁回归、性能不退化断言、`DW8_REGEN_PGO=1` 重采与放行 Phase B（零物理真机）
-- [ ] **`M1.8.1`** 用 `DW8_Canonical/` + `--state-script` 跑完双波次仿真矩阵及 **`tests/acceptance/run_acceptance.sh --phase-a`**（调用 `run_phase_a_all_gates.py`，`#25`）：全部必须分片无提前退出、`vuid==0`、`sim_viol==0`、W2 `pso_misses==0`、`wave2_peak >= 0.70 * wave1_peak`、`verdict.overall_pass == true`（诚实记录 `S2/S4` `nav_warnings`）；**性能与功耗不退化硬断言**（对比 `phase_a_perf_baseline.json`，`#16`）：`S3` `prod_cpu + enc_cpu` 退化 **`<= +3.0%`**、`pred_y700_gpu_ms` 与 `pred_y700_watts` 退化 **`<= +2.0%`**；生成 **`phase_a_gate_verdict.json`**；单独评估 `S3b` 实验数据。
-- [ ] **`M1.8.2`** 强制执行一次 **`DW8_REGEN_PGO=1`** 重采 `profdata`/`fdata`（`#15`），由 `build_apk.sh` 校验 `llvm-bolt` profile 匹配率并完成全量 Android ARM64 APK 交叉编译与 §11.4 全部静态门禁复核，签署放行 Phase B（仍保持 100% 零物理真机依赖直至 `Gate-HW0`）。
+- [x] **`M1.8.1`** 用 `DW8_Canonical/` + `--state-script` 跑完双波次仿真矩阵及 **`tests/acceptance/run_acceptance.sh --phase-a`**（调用 `run_phase_a_all_gates.py`，`#25`）：全部必须分片无提前退出、`vuid==0`、`sim_viol==0`、W2 `pso_misses==0`、`wave2_peak >= 0.70 * wave1_peak`、`verdict.overall_pass == true`（诚实记录 `S2/S4` `nav_warnings`）；**性能与功耗不退化硬断言**（对比 `phase_a_perf_baseline.json`，`#16`）：`S3` `prod_cpu + enc_cpu` 退化 **`<= +3.0%`**、`pred_y700_gpu_ms` 与 `pred_y700_watts` 退化 **`<= +2.0%`**；生成 **`phase_a_gate_verdict.json`**；单独评估 `S3b` 实验数据。
+- [x] **`M1.8.2`** 强制执行一次 **`DW8_REGEN_PGO=1`** 重采 `profdata`/`fdata`（`#15`），由 `build_apk.sh` 校验 `llvm-bolt` profile 匹配率并完成全量 Android ARM64 APK 交叉编译与 §11.4 全部静态门禁复核，签署放行 Phase B（仍保持 100% 零物理真机依赖直至 `Gate-HW0`）。
 
 ### 11.4 Phase A 整体验收签核总表（`GAP-P0-01..09` + `GAP-P2-08/14/15` + `#1..#28` 全覆盖）
 
 | 签核项 | 对应 GAP / 决策 / 审计项 | 100% 零物理真机量化 DoD | 状态 |
 | :--- | :--- | :--- | :---: |
-| **`M1.0` 冻结 / 夹具 / 基线** | `D-01`, `D-06`, `#16`, `#23`, `#24` | `y700-phase-a-base` 标签存在；`47 H*` + `4 .dpk` exit `0`；`tests/fixtures/phase_a_logs/`+`SHA256SUMS`、模型镜像与补丁就位；`phase_a_perf_baseline.json` 冻结；`7.60 W` 风险登记 | `[ ]` |
-| **`M1.1` COM 头防撞 O(1)** | `GAP-P0-01`, `#3`, `#28c` | `smoke_test` `5/5` + 墓碑用例全绿；`1M` 未标记调用 `<5%` / `<3 ns/call`；23 处 `+0x1C` 收口；ASan/UBSan `0` 告警；**Lavapipe `VUID == 0`** | `[ ]` |
-| **`M1.2` Resolve / DRS 分级** | `GAP-P0-02`, `RC-03`, `RC-07`, `#1`, `#17`, `#20` | Lavapipe `VUID==0`；**`M1.2.5a`** 离线分级全绿 + **`M1.2.5b`** 动态切档全绿；描述符失效 + `>=120` 帧迟滞；`MainActivity.kt:111/:1930` 去 `Hor+` 零命中 | `[ ]` |
-| **`M1.3` 租约 / 音频 / 豁免** | `GAP-P0-03/04/08`, `D-07`, `#8`, `#9`, `#21`, `#22` | `dw8_surface_lease` TSan `1,000` 次 `0` 竞态/`p99<2ms, max<=15ms`；`_Atomic g_pause_reasons` + 启动 `0 dB` + `-12 dB`；`aapt2` `appCategory=game`；**`check_jni_exports.py`** 1:1 双向全绿；**`run_kotlin_jvm_tests.sh`** 全绿 | `[ ]` |
-| **`M1.4` 双级原子写 / 备份** | `GAP-P0-07`, `GAP-P2-08`, `D-05`, `#10`, `#11` | 故障 `1..5` + `SIGKILL` + 8 线程 + `:2884`（免 `.bak`）+ 双写者锁收口 + FUSE `EINVAL` + 孤儿清扫 + 10 槽去重/60s 去抖/7 天/回滚硬锁全绿 | `[ ]` |
-| **`M1.5` 遥测 / 解耦 / EBNF** | `GAP-P0-05/06a`, `GAP-P2-15`, `#6`, `#18`, `#24` | `test_phase_a_gates.py` 仓内夹具回放全绿；`S3>=1500`、`S5>=800`、`S1/S6>=15`、`S2/S4>=80+nav_warnings`；`dw8_probe_safe_rd32` + 5 状态 + EBNF `exit(2)`；Wave 1/2 隔离；`13/41` 单一 `verdict` | `[ ]` |
-| **`M1.6` 安全崩溃 / QEMU / 降级** | `GAP-P0-09`, `D-10`, `#2`, `#4`, `#5`, `#12`, `#13`, `#14`, `#15`, `#19`, `#28a` | `check_x28_abi.py` PASS；`-Wframe-larger-than=4096` + `SIGRTMIN+2` + 7 豁免；20B 帧头截断容错 + 异步 `hitches.jsonl`；Pass 边界 `vkCmdFillBuffer` `VUID==0`；`telemetry_source` 降级；Protobuf 解析；`--inject-crash=segv\|abrt\|hang\|x28_poison` + **`M1.6.4b` QEMU ARM64 三组全绿** | `[ ]` |
-| **`M1.7` 唯一流水线 / 永久签名** | `GAP-P2-14`, `D-05`, `#7`, `#20`, `#28d`, `#28e` | `build_apk.sh` 唯一出包 + `--variant debug-repro` HWASan/`wrap.sh`；`init_personal_keystore.sh` + `expected_signing_cert_sha256.txt`；缺 `.jks` 必失败；`apksigner` 指纹锁死；`1.0.0-y700` 统一；`SVE_TOTAL==0` | `[ ]` |
-| **`M1.8` 总回归 / PGO 重采放行** | `D-08`, `#15`, `#16`, `#25` | `run_acceptance.sh --phase-a` 与 `phase_a_gate_verdict.json` 全绿；`S3` `prod+enc <= +3.0%`、`gpu_ms/watts <= +2.0%`；**`DW8_REGEN_PGO=1`** 重采与 BOLT 匹配率通过 → **放行 Phase B（零物理真机至 `Gate-HW0`）** | `[ ]` |
+| **`M1.0` 冻结 / 夹具 / 基线** | `D-01`, `D-06`, `#16`, `#23`, `#24` | `y700-phase-a-base` 标签存在；`47 H*` + `4 .dpk` exit `0`；`tests/fixtures/phase_a_logs/`+`SHA256SUMS`、模型镜像与补丁就位；`phase_a_perf_baseline.json` 冻结；`7.60 W` 风险登记 | `[x]` |
+| **`M1.1` COM 头防撞 O(1)** | `GAP-P0-01`, `#3`, `#28c` | `smoke_test` `5/5` + 墓碑用例全绿；`1M` 未标记调用 `<5%` / `<3 ns/call`；23 处 `+0x1C` 收口；ASan/UBSan `0` 告警；**Lavapipe `VUID == 0`** | `[x]` |
+| **`M1.2` Resolve / DRS 分级** | `GAP-P0-02`, `RC-03`, `RC-07`, `#1`, `#17`, `#20` | Lavapipe `VUID==0`；**`M1.2.5a`** 离线分级全绿 + **`M1.2.5b`** 动态切档全绿；描述符失效 + `>=120` 帧迟滞；`MainActivity.kt:111/:1930` 去 `Hor+` 零命中 | `[x]` |
+| **`M1.3` 租约 / 音频 / 豁免** | `GAP-P0-03/04/08`, `D-07`, `#8`, `#9`, `#21`, `#22` | `dw8_surface_lease` TSan `1,000` 次 `0` 竞态/`p99<2ms, max<=15ms`；`_Atomic g_pause_reasons` + 启动 `0 dB` + `-12 dB`；`aapt2` `appCategory=game`；**`check_jni_exports.py`** 1:1 双向全绿；**`run_kotlin_jvm_tests.sh`** 全绿 | `[x]` |
+| **`M1.4` 双级原子写 / 备份** | `GAP-P0-07`, `GAP-P2-08`, `D-05`, `#10`, `#11` | 故障 `1..5` + `SIGKILL` + 8 线程 + `:2884`（免 `.bak`）+ 双写者锁收口 + FUSE `EINVAL` + 孤儿清扫 + 10 槽去重/60s 去抖/7 天/回滚硬锁全绿 | `[x]` |
+| **`M1.5` 遥测 / 解耦 / EBNF** | `GAP-P0-05/06a`, `GAP-P2-15`, `#6`, `#18`, `#24` | `test_phase_a_gates.py` 仓内夹具回放全绿；`S3>=1500`、`S5>=800`、`S1/S6>=15`、`S2/S4>=80+nav_warnings`；`dw8_probe_safe_rd32` + 5 状态 + EBNF `exit(2)`；Wave 1/2 隔离；`13/41` 单一 `verdict` | `[x]` |
+| **`M1.6` 安全崩溃 / QEMU / 降级** | `GAP-P0-09`, `D-10`, `#2`, `#4`, `#5`, `#12`, `#13`, `#14`, `#15`, `#19`, `#28a` | `check_x28_abi.py` PASS；`-Wframe-larger-than=4096` + `SIGRTMIN+2` + 7 豁免；20B 帧头截断容错 + 异步 `hitches.jsonl`；Pass 边界 `vkCmdFillBuffer` `VUID==0`；`telemetry_source` 降级；Protobuf 解析；`--inject-crash=segv\|abrt\|hang\|x28_poison` + **`M1.6.4b` QEMU ARM64 三组全绿** | `[x]` |
+| **`M1.7` 唯一流水线 / 永久签名** | `GAP-P2-14`, `D-05`, `#7`, `#20`, `#28d`, `#28e` | `build_apk.sh` 唯一出包 + `--variant debug-repro` HWASan/`wrap.sh`；`init_personal_keystore.sh` + `expected_signing_cert_sha256.txt`；缺 `.jks` 必失败；`apksigner` 指纹锁死；`1.0.0-y700` 统一；`SVE_TOTAL==0` | `[x]` |
+| **`M1.8` 总回归 / PGO 重采放行** | `D-08`, `#15`, `#16`, `#25` | `run_acceptance.sh --phase-a` 与 `phase_a_gate_verdict.json` 全绿；`S3` `prod+enc <= +3.0%`、`gpu_ms/watts <= +2.0%`；**`DW8_REGEN_PGO=1`** 重采与 BOLT 匹配率通过 → **放行 Phase B（零物理真机至 `Gate-HW0`）** | `[x]` |
+
+### 11.5 Phase A v2.1 实测交付签核记录
+
+> **签核结论**：**PASS — 放行 Phase B**（独立 Wave 3 `final-verifier` 于分支 `y700-phase-a` / HEAD `60a0f58` 全量串行复核通过；基线标签 `y700-phase-a-base`；**100% 零物理 `TB323FU` 真机依赖，严格遵守 `D-08`**）。
+
+#### 11.5.1 构建产物、`NT_GNU_BUILD_ID`、符号归档与签名锚点
+
+| 产物 / 指标 | 值 / 路径 | 体积 / SHA-256 / 校验 |
+| :--- | :--- | :--- |
+| **Release `NT_GNU_BUILD_ID`（BOLT）** | `6f1cf51bf1122d78b49f2a58beb4c7699c32305f` | `prebolt=6f1cf51bf1122d78b49f2a58beb4c7699c32305e`（`(bolt ^ 1) == prebolt`，与 APK 内 `.so` 完全一致） |
+| **`debug-repro` `NT_GNU_BUILD_ID`（HWASan）** | `983ac9e163ff9ddf0d2fe987c34c3087de2c6e5f` | `ENABLE_BOLT=0`，归档为 `libdw8recomp.so.unstripped`（不污染 `LATEST_RELEASE_BOLT_BUILD_ID`） |
+| **Release 符号归档仓（5/5）** | `build/symbols/6f1cf51bf1122d78b49f2a58beb4c7699c32305f/` | `libdw8recomp.so.bolt.unstripped`（242,397,392 B）、`libdw8recomp.so.prebolt`（361,619,008 B）、`dw8_recomp.fdata`（142,639 B）、`bolt.log`（3,205 B）、`meta.json`（580 B） |
+| **`DW8_REGEN_PGO=1` Profile & BOLT** | `build/pgo/dw8_y700_sim.profdata`（8,711,608 B） | `profdata` SHA-256: `5329ce2fdfb6eecfcfc789064abdc5c89358c3df146fde71c5208153ace6afe0`；BOLT 匹配率 **`785/33651 (2.3%)`**（1,089 hot / 2,015 cold stubs） |
+| **Release APK** | `build/android_arm64/dw8-recomp-y700.apk` | `36,198,619 B`；SHA-256: `74176c685b8cdc3fba15a07506dec235a58053b04695fc6e88099047664ddbf2` |
+| **`debug-repro` HWASan APK** | `build/android_arm64/dw8-recomp-y700-debug-repro.apk` | `106,846,591 B`；SHA-256: `2083d3675df274ac5c3d77a99c6d6a0515968accf2a74970a5313a97ce24a534`（`debuggable=true`、HWASan `.so`、`wrap.sh` `0o755`） |
+| **永久个人签名指纹（双包一致）** | `tools/android/expected_signing_cert_sha256.txt` | `a7d0eb27d840e1508bbc9a3e112a9f71c1ef6e20814f5e6a2bc55df951f28674` |
+| **静态与符号门禁** | `check_arm64_isa.sh` / `check_x28_abi.py` / `check_jni_exports.py` / `aapt2` / `llvm-symbolizer` | `SVE=0 MOPS=0 CSSC=0`；`x28` Gate A+B+C PASS；JNI **`34/34`** 双向精确匹配；`Hor+` **`0`** 命中；`appCategory=game`、`resizeableActivity=false`、`screenOrientation=sensorLandscape`；热 `L_00581A80 -> dw8_chunk_011.c:18618` / 冷 `L_0058D410.cold.0 -> dw8_chunk_220.c:3488` |
+
+#### 11.5.2 `M1.0` vs `M1.8` `S3` 性能与功耗不退化对比（`measure_s3_perf_baseline.py`，`--workers 1` RTX 4090 `dzn` `Xvfb :99`）
+
+| 指标 | `M1.0` 基线（`7a2208c`） | `M1.8` 实测（HEAD） | 相对变化（`%`） | Phase A 门禁上限 | 判定 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`prod_cpu + enc_cpu`** | `59.778 ms` | `57.750 ms` | **`-3.39%`** | `<= +3.0%` | **PASS** |
+| **`pred_y700_gpu_ms`**（v2 模型） | `12.87 ms` | `12.96 ms` | **`+0.70%`** | `<= +2.0%` | **PASS** |
+| **`pred_y700_watts`**（v2 模型） | `8.49 W` | `8.60 W` | **`+1.30%`** | `<= +2.0%` | **PASS** |
+| **`peak_draws` / `vuid` / `sim_viol`** | `2201 / 0 / 0` | `2340 / 0 / 0` | — | `vuid==0, sim==0` | **PASS** |
+
+#### 11.5.3 双波次校准仿真矩阵、`S3b` 与统一主门禁摘要
+
+| 维度 | 实测结果 |
+| :--- | :--- |
+| **矩阵覆盖与合并** | `13` 大类 / `41` 子场景；Fast-track（`S0/S1/S3/S9/S11/S12`）全部 PASS；Merge **`unique_spv=509`, `corrupt_entries=0`**；旧 `pso_manifest_0x06803003.dw8vk` 全仓/全工作区 **`0`** 残留 |
+| **Wave 1 / Wave 2 全分片** | **`VUID == 0`**、**`sim_viol == 0`**、`premature_exit == False`、`d3d9_stats_seen == True`；Wave 2 全部 7/7 分片 **`pso_misses == 0`**（`prewarm_pso=204`），`wave2/wave1` 峰值比：`0.940..1.000`（全部 `>= 0.70`） |
+| **分片峰值 Draws（W1 / W2）** | `S1=61/61`（`>=15`）、`S2=91/91`（`>=80`）、`S3=2336/2254`（`>=1500`）、`S3b=2341/2201`（vs `S3`: `+0.21% / -2.35%`）、`S4=126/126`（`>=80`）、`S5=1070/1070`（`>=800`）、`S6=124/124`（`>=15`） |
+| **`S3b_XLCombat_ForceOMP1` 实验** | W1: `_vcomp_fork=6502 (mt=6502) unique_tasks=3`；W2: `_vcomp_fork=5942 (mt=5942) unique_tasks=3` |
+| **画质 / 音频 / 预算模型** | 30/30 `3040×1904` PNG PASS；4/4 WAV PASS（`0` clipped）；`RSS=1265.6 MB`（`<=4300`）；`Oryon CPU=6.64 ms`（`<13.33`）；`GPU=12.96 ms`（`<16.67`）；`p99=14.96 ms`（`<17.5`） |
+| **诚实告警（`blocking_reasons: []`）** | `nav_warnings`: `S2` `peak_draws=91 < 500`、`S4` `peak_draws=126 < 500`（待 Phase C 导航钩子）；`power_warnings`: 原生 `3040×1904` `est_power_w=8.60W >= 7.00W`（`M1.0.3` 登记风险；相对 `M1.0` 基线 `8.49W` 仅 `+1.33% <= +2.0%` PASS；待 Phase B/E Eco 60Hz + DRS + Tile/FDM 压至 `< 7.0W`） |
+| **主机与 Sanitizer 复核** | `build_host.sh`（5/5 强符号）；`build_y700_sanitizers.sh`（ASan+UBSan+TSan `0` 报错）；原生 `-O3` `smoke_test` PASS；`host_surface_lease_test`（ASan+TSan，`p99=0.23 ms, max=0.50 ms, uaf=0`）；`host_audio_focus_test`（ASan+TSan，`0.0/-12.0 dB / 15 ms`）；`host_atomic_file_test`（12/12 ASan+UBSan+LSan）；`host_crash_observability_test`（10/10 ASan+UBSan）；`run_kotlin_jvm_tests.sh` PASS；`test_phase_a_gates.py` 4/4 OK |
+| **渲染分级与动态 DRS** | `M1.2.4` + `M1.2.5a`（LVP VVL `async=1/0, bcr=0/1/2` + RTX 4090 `dzn` 黄金表全部超额达标，`DRS 0` `inf dB`，`DRS 1..4` `SSIM 0.9983..0.9994` / `PSNR 48.66..52.89 dB`）；`M1.2.5b` 实机 `--drs-sweep`（LVP VVL + `dzn`，`sim_viol=0, vuid=0, white=0.000%`） |
+| **ARM64 QEMU（`M1.6.4b`）** | `run_arm64_qemu_test.sh` `[1/7]..[7/7]` 全部退出 `0`：`smoke_test_arm64`（`DW8_QEMU_EMULATION=1`）、`y700_twin_selftest_arm64`、`dw8_host_arm64`、`M1.6.4b 1/3`（`x28_is_guest_base=1`）、`2/3`（`x28_is_guest_base=0` 无二次崩溃）、`3/3`（Release BOLT 热 `dw8_chunk_011.c:18618` / 冷 `dw8_chunk_220.c:3488`） |
+| **统一主门禁裁决 JSON** | `build/host_pc/y700_matrix_out/phase_a_gate_verdict.json` — **`overall_pass: true`**，**`32/32` PASS（`0` 失败、`0` 跳过）**，`M1.0`–`M1.8` 全部 `PASS` |
+
+#### 11.5.4 `D-08` 零物理真机依赖确认
+
+Phase A 全部 9 个里程碑（`M1.0`–`M1.8`）、`32/32` 项自动化总门禁、双变体个人签名 APK（Release + `debug-repro` HWASan）与 AArch64 `qemu-aarch64` 三组真实崩溃/符号化验证均在 **无物理 `TB323FU` 真机** 的 WSL2 + Windows 环境下闭环通过。真机端到端热恢复（`< 20 ms`）、HWASan 真机实跑与旧 `debug.keystore` 包 SAF 无损迁移继续严格留待 `Gate-HW0` 执行。
