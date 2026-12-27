@@ -84,8 +84,62 @@ typedef struct VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR {
 } VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR;
 #endif
 
+#ifndef VK_EXT_device_fault
+#define VK_EXT_device_fault 1
+#define VK_EXT_DEVICE_FAULT_EXTENSION_NAME "VK_EXT_device_fault"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT ((VkStructureType)1000341000)
+#define VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT            ((VkStructureType)1000341001)
+#define VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT              ((VkStructureType)1000341002)
+
+typedef struct VkPhysicalDeviceFaultFeaturesEXT {
+    VkStructureType sType;
+    void           *pNext;
+    VkBool32        deviceFault;
+    VkBool32        deviceFaultVendorBinary;
+} VkPhysicalDeviceFaultFeaturesEXT;
+
+typedef struct VkDeviceFaultCountsEXT {
+    VkStructureType sType;
+    void           *pNext;
+    uint32_t        addressInfoCount;
+    uint32_t        vendorInfoCount;
+    VkDeviceSize    vendorBinarySize;
+} VkDeviceFaultCountsEXT;
+
+typedef struct VkDeviceFaultAddressInfoEXT {
+    int32_t         addressType;
+    VkDeviceAddress reportedAddress;
+    VkDeviceSize    addressPrecision;
+} VkDeviceFaultAddressInfoEXT;
+
+typedef struct VkDeviceFaultVendorInfoEXT {
+    char     description[VK_MAX_DESCRIPTION_SIZE];
+    uint64_t vendorFaultCode;
+    uint64_t vendorFaultData;
+} VkDeviceFaultVendorInfoEXT;
+
+typedef struct VkDeviceFaultInfoEXT {
+    VkStructureType              sType;
+    void                        *pNext;
+    char                         description[VK_MAX_DESCRIPTION_SIZE];
+    VkDeviceFaultAddressInfoEXT *pAddressInfos;
+    VkDeviceFaultVendorInfoEXT  *pVendorInfos;
+    void                        *pVendorBinaryData;
+} VkDeviceFaultInfoEXT;
+
+typedef VkResult (VKAPI_PTR *PFN_vkGetDeviceFaultInfoEXT)(
+    VkDevice device, VkDeviceFaultCountsEXT *pFaultCounts, VkDeviceFaultInfoEXT *pFaultInfo);
+#endif /* VK_EXT_device_fault */
+
 #ifndef VK_API_VERSION_1_4
 #define VK_API_VERSION_1_4 VK_MAKE_API_VERSION(0, 1, 4, 0)
+#endif
+
+#ifndef DW8_WD_EXEMPT_PSO_PREWARM
+#define DW8_WD_EXEMPT_PSO_PREWARM (1u << 3)
+#endif
+#ifndef DW8_WD_EXEMPT_DRS_RESIZE
+#define DW8_WD_EXEMPT_DRS_RESIZE  (1u << 6)
 #endif
 
 namespace dw8::vk {
@@ -216,8 +270,32 @@ struct VkDispatch {
     PFN_vkCmdClearAttachments pfn_vkCmdClearAttachments = nullptr;
     PFN_vkCmdSetDepthBias pfn_vkCmdSetDepthBias = nullptr;
     PFN_vkCmdSetStencilReference pfn_vkCmdSetStencilReference = nullptr;
+    PFN_vkCmdFillBuffer pfn_vkCmdFillBuffer = nullptr;
     PFN_vkCmdBindTileMemoryQCOM pfn_vkCmdBindTileMemoryQCOM = nullptr;
+    PFN_vkGetDeviceFaultInfoEXT pfn_vkGetDeviceFaultInfoEXT = nullptr;
 };
+
+/* Pass-boundary GPU breadcrumbs (Chapter 9 §9.3.1, pure Vulkan 1.0, ZERO VK_AMD_*) */
+constexpr uint32_t kVkBreadcrumbSlots = 4096u; /* 64 KiB = 4096 x 16 B */
+constexpr uint32_t kVkCpuDrawRingCap  = 256u;
+
+struct alignas(16) VkBreadcrumbSlot {
+    uint32_t frame_stage;             /* (frame & 0xFFFFu)<<16 | (pass_id & 0xFFu)<<8 | stage (0=PRE_BEGIN, 1=POST_END) */
+    uint32_t pass_rt_mask;            /* color RT slot mask | (has_depth<<31) | (is_ui_pass<<30) */
+    uint32_t last_vs_hash32;          /* low 32 bits of last bound VS hash */
+    uint32_t last_ps_hash32_or_draws; /* PRE_BEGIN: 0; POST_END: last_ps_hash32 or (draw_cnt | 0x80000000u) */
+};
+static_assert(sizeof(VkBreadcrumbSlot) == 16, "VkBreadcrumbSlot must be 16 bytes");
+
+struct VkCpuDrawRingEntry {
+    uint32_t draw_idx;
+    uint32_t vs_hash32;
+    uint32_t ps_hash32;
+    uint32_t frame;
+};
+
+/* DRS 5-level even-aligned scale table (base 3040x1904) */
+constexpr uint32_t kDrsLevelCount = 5u;
 
 /* Lock-free 16 MiB SPSC Command Encoder Ring (DW8_VkEnc) */
 enum EncOp : uint16_t {
@@ -292,13 +370,24 @@ struct EncBeginRenderingPayload {
     int      clear_color;
     int      clear_depth;
     uint8_t  discard_depth_store;
-    uint8_t  _pad_br[7];
+    uint8_t  has_bcr;
+    uint8_t  _pad_br[6];
     uint64_t color_view_u64[4];
     uint64_t depth_view_u64;
+    uint32_t bcr_slot_idx;
+    uint32_t bcr_frame_stage;
+    uint32_t bcr_pass_rt_mask;
+    uint32_t bcr_vs_hash32;
 };
 
 struct EncEndRenderingPayload {
     uint32_t frame_idx;
+    uint32_t has_bcr;
+    uint32_t bcr_slot_idx;
+    uint32_t bcr_frame_stage;
+    uint32_t bcr_pass_rt_mask;
+    uint32_t bcr_vs_hash32;
+    uint32_t bcr_ps_or_draws;
 };
 
 struct EncClearPayload {
@@ -478,6 +567,8 @@ struct TextureObj {
     VkDeviceMemory depth_copy_mem = VK_NULL_HANDLE;
     VkImageView depth_copy_view = VK_NULL_HANDLE;
     VkImageLayout depth_copy_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    uint32_t depth_copy_w = 0;
+    uint32_t depth_copy_h = 0;
     uint8_t  depth_copy_dirty = 1;
     uint8_t  _pad_dcopy[3] = {};
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -616,6 +707,7 @@ struct AdrenoBackend {
     int bench_cpu_only = 0;
     int has_display_timing = 0;
     int has_maintenance5 = 0;
+    int has_device_fault = 0;
     int mem_type_tile_qcom = -1; /* Type[10] */
     int mem_type_lazy = -1;      /* Type[9] */
     int mem_type_dev_local = -1; /* Type[0] */
@@ -709,6 +801,32 @@ struct AdrenoBackend {
     VkShaderModule builtin_ps_sgsr2_conv = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_sgsr2_up = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_cas = VK_NULL_HANDLE;
+    VkShaderModule builtin_ps_spatial_cr_cas = VK_NULL_HANDLE;
+
+    /* DRS 0..4 state & cooldown hysteresis */
+    int drs_level = 0;
+    int drs_explicit_env = 0;
+    int drs_explicit_zero = 0;
+    int drs_sweep_active = 0;
+    uint32_t drs_last_switch_frame = 0;
+    uint32_t drs_cooldown_frames = 120u;
+
+    /* Pass-boundary GPU breadcrumbs (64 KiB = 4096 x 16 B, HOST_VISIBLE|HOST_COHERENT TRANSFER_DST) */
+    int breadcrumb_mode = 1; /* DW8_VK_BREADCRUMBS=0/1/2 */
+    VkBuffer breadcrumb_buf = VK_NULL_HANDLE;
+    VkDeviceMemory breadcrumb_mem = VK_NULL_HANDLE;
+    VkBreadcrumbSlot *breadcrumb_ptr = nullptr;
+    std::atomic<uint32_t> breadcrumb_cursor{0};
+    VkCpuDrawRingEntry cpu_draw_ring[kVkCpuDrawRingCap]{};
+    std::atomic<uint32_t> cpu_draw_ring_head{0};
+    std::atomic<uint32_t> cpu_draw_seq{0};
+    uint32_t pass_id_counter = 0;
+    uint32_t active_pass_draw_count = 0;
+    uint32_t active_pass_bcr_rt_mask = 0;
+    uint32_t active_pass_last_vs_h32 = 0;
+    uint32_t active_pass_last_ps_h32 = 0;
+    uint64_t last_hitch_pso_misses = 0;
+    uint64_t frame_draw_count = 0;
 
     /* Current bound D3D9 pipeline state */
     uint32_t bound_vs = 0;
@@ -785,6 +903,14 @@ void compute_promoted_rt_dims(const AdrenoBackend &b, uint32_t orig_w, uint32_t 
                               int is_rt, int is_depth, uint32_t &out_w, uint32_t &out_h,
                               bool &out_is_promoted_rt, bool &out_is_promoted_shadow);
 void recreate_promoted_offscreen_textures(AdrenoBackend &b);
+void compute_drs_dims(int level, uint32_t out_w, uint32_t out_h, uint32_t &out_sw, uint32_t &out_sh);
+void invalidate_all_cached_descriptors(AdrenoBackend &b);
+void emit_breadcrumb_fill(AdrenoBackend &b, VkCommandBuffer cmd, uint32_t slot_idx,
+                          uint32_t frame_stage, uint32_t pass_rt_mask,
+                          uint32_t vs_hash32, uint32_t ps_or_draws);
+void dump_device_fault_and_breadcrumbs(AdrenoBackend &b, const char *reason);
+void reset_depth_copy_meta(TextureObj &t);
+void apply_drs_resize_now(AdrenoBackend &b, int target_level, int want_drs, bool force_recreate_rt);
 
 } /* namespace dw8::vk */
 

@@ -142,7 +142,8 @@ typedef enum {
     DW8_VK_BUILTIN_FS_SGSR2_CONVERT   = 10,
     DW8_VK_BUILTIN_FS_SGSR2_UPSCALE   = 11,
     DW8_VK_BUILTIN_FS_FFP_MODULATE    = 12,
-    DW8_VK_BUILTIN_FS_CAS             = 13
+    DW8_VK_BUILTIN_FS_CAS             = 13,
+    DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS  = 14
 } dw8_vk_builtin_spv_kind_t;
 
 /* Translate D3D9 SM2.0/SM3.0 bytecode to Vulkan 1.4 SPIR-V.

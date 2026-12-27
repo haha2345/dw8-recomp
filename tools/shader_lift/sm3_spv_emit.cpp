@@ -2974,6 +2974,182 @@ static void build_fs_cas(std::vector<uint32_t> &out) {
     m.finalize(EM_Fragment, out);
 }
 
+/* Pure FP32 5-tap bilinear-folded Catmull-Rom + [min,max] anti-ringing + mild CAS.
+ * Strictly FP32 (ZERO OpTypeFloat 16, ZERO RelaxedPrecision).
+ * UBO Set 0 Binding 1 (3 x vec4 = 48 B):
+ *   c0 = {inv_src_w, inv_src_h, src_w, src_h}
+ *   c1 = {sharpness (default 0.15), anti_ring_bias (default 0.0), dst_w, dst_h}
+ *   c2 = {upscale_enable, 0.0f, 0.0f, 1.0f}   (uc[10] MUST be 0.0f)
+ * Sampler Set 1 Binding 0 = scene_rt (LINEAR + CLAMP_TO_EDGE + aniso OFF). */
+static void build_fs_spatial_cr_cas(std::vector<uint32_t> &out) {
+    SpvModule m(false);
+    uint32_t in_uv = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_uv, DecLocation, 2u);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u);
+    uint32_t ubo   = m.add_ubo(0u, 1u, 3u);
+    uint32_t samp  = m.add_sampler(1u, 0u, Dim2D);
+
+    uint32_t c0 = load_ubo_c(m, ubo, 0);
+    uint32_t c1 = load_ubo_c(m, ubo, 1);
+    uint32_t c2 = load_ubo_c(m, ubo, 2);
+
+    uint32_t inv_sz = m.shuffle(m.t_v2f32_, c0, c0, {0u, 1u});
+    uint32_t src_sz = m.shuffle(m.t_v2f32_, c0, c0, {2u, 3u});
+    uint32_t sharp  = m.ext(GLSL_FClamp, m.t_f32_, {m.extract(m.t_f32_, c1, 0), m.const_f32(0.0f), m.const_f32(1.0f)});
+    uint32_t ar_b   = m.ext(GLSL_FMax, m.t_f32_, {m.extract(m.t_f32_, c1, 1), m.const_f32(0.0f)});
+    uint32_t up_val = m.extract(m.t_f32_, c2, 0);
+
+    uint32_t uv4 = m.load_var(m.t_v4f32_, in_uv);
+    uint32_t uv_raw = m.shuffle(m.t_v2f32_, uv4, uv4, {0u, 1u});
+    uint32_t v2_zero = m.const_v2f32(0.0f, 0.0f);
+    uint32_t v2_one  = m.const_v2f32(1.0f, 1.0f);
+    uint32_t v2_half = m.const_v2f32(0.5f, 0.5f);
+    uint32_t uv = m.ext(GLSL_FClamp, m.t_v2f32_, {uv_raw, v2_zero, v2_one});
+
+    uint32_t si = m.load_var(m.sampled_img_type(Dim2D), samp);
+    uint32_t s_direct = sample_2d_lod0(m, si, uv, false);
+
+    uint32_t uv_min = m.binop(SpvOpFMul, m.t_v2f32_, inv_sz, v2_half);
+    uint32_t uv_max = m.binop(SpvOpFSub, m.t_v2f32_, v2_one, uv_min);
+
+    /* Bilinear-folded 5-tap Catmull-Rom coordinates and weights */
+    uint32_t sample_pos = m.binop(SpvOpFMul, m.t_v2f32_, uv, src_sz);
+    uint32_t tex_pos1   = m.binop(SpvOpFAdd, m.t_v2f32_,
+                                  m.ext(GLSL_Floor, m.t_v2f32_, {m.binop(SpvOpFSub, m.t_v2f32_, sample_pos, v2_half)}),
+                                  v2_half);
+    uint32_t f  = m.binop(SpvOpFSub, m.t_v2f32_, sample_pos, tex_pos1);
+    uint32_t f2 = m.binop(SpvOpFMul, m.t_v2f32_, f, f);
+
+    uint32_t w0 = m.binop(SpvOpFMul, m.t_v2f32_, f,
+        m.binop(SpvOpFAdd, m.t_v2f32_, m.const_v2f32(-0.5f, -0.5f),
+            m.binop(SpvOpFMul, m.t_v2f32_, f,
+                m.binop(SpvOpFAdd, m.t_v2f32_, v2_one, m.binop(SpvOpFMul, m.t_v2f32_, f, m.const_v2f32(-0.5f, -0.5f))))));
+    uint32_t w1 = m.binop(SpvOpFAdd, m.t_v2f32_, v2_one,
+        m.binop(SpvOpFMul, m.t_v2f32_, f2,
+            m.binop(SpvOpFAdd, m.t_v2f32_, m.const_v2f32(-2.5f, -2.5f),
+                m.binop(SpvOpFMul, m.t_v2f32_, f, m.const_v2f32(1.5f, 1.5f)))));
+    uint32_t w2 = m.binop(SpvOpFMul, m.t_v2f32_, f,
+        m.binop(SpvOpFAdd, m.t_v2f32_, v2_half,
+            m.binop(SpvOpFMul, m.t_v2f32_, f,
+                m.binop(SpvOpFAdd, m.t_v2f32_, m.const_v2f32(2.0f, 2.0f),
+                    m.binop(SpvOpFMul, m.t_v2f32_, f, m.const_v2f32(-1.5f, -1.5f))))));
+    uint32_t w3 = m.binop(SpvOpFMul, m.t_v2f32_, f2,
+        m.binop(SpvOpFAdd, m.t_v2f32_, m.const_v2f32(-0.5f, -0.5f),
+            m.binop(SpvOpFMul, m.t_v2f32_, f, v2_half)));
+
+    uint32_t w12 = m.binop(SpvOpFAdd, m.t_v2f32_, w1, w2);
+    uint32_t w12_safe = m.ext(GLSL_FMax, m.t_v2f32_, {w12, m.const_v2f32(1e-6f, 1e-6f)});
+    uint32_t off12 = m.binop(SpvOpFDiv, m.t_v2f32_, w2, w12_safe);
+
+    uint32_t tp0  = m.binop(SpvOpFMul, m.t_v2f32_, m.binop(SpvOpFSub, m.t_v2f32_, tex_pos1, v2_one), inv_sz);
+    uint32_t tp3  = m.binop(SpvOpFMul, m.t_v2f32_, m.binop(SpvOpFAdd, m.t_v2f32_, tex_pos1, m.const_v2f32(2.0f, 2.0f)), inv_sz);
+    uint32_t tp12 = m.binop(SpvOpFMul, m.t_v2f32_, m.binop(SpvOpFAdd, m.t_v2f32_, tex_pos1, off12), inv_sz);
+
+    uint32_t tp0_x  = m.extract(m.t_f32_, tp0, 0);
+    uint32_t tp0_y  = m.extract(m.t_f32_, tp0, 1);
+    uint32_t tp3_x  = m.extract(m.t_f32_, tp3, 0);
+    uint32_t tp3_y  = m.extract(m.t_f32_, tp3, 1);
+    uint32_t tp12_x = m.extract(m.t_f32_, tp12, 0);
+    uint32_t tp12_y = m.extract(m.t_f32_, tp12, 1);
+
+    auto tap_cr = [&](uint32_t tx, uint32_t ty) -> uint32_t {
+        uint32_t tuv = m.ext(GLSL_FClamp, m.t_v2f32_, {m.make_v2(tx, ty), uv_min, uv_max});
+        return sample_2d_lod0(m, si, tuv, false);
+    };
+    uint32_t sC = tap_cr(tp12_x, tp12_y);
+    uint32_t sN = tap_cr(tp12_x, tp0_y);
+    uint32_t sW = tap_cr(tp0_x,  tp12_y);
+    uint32_t sE = tap_cr(tp3_x,  tp12_y);
+    uint32_t sS = tap_cr(tp12_x, tp3_y);
+
+    uint32_t cC = m.shuffle(m.t_v3f32_, sC, sC, {0u, 1u, 2u});
+    uint32_t cN = m.shuffle(m.t_v3f32_, sN, sN, {0u, 1u, 2u});
+    uint32_t cW = m.shuffle(m.t_v3f32_, sW, sW, {0u, 1u, 2u});
+    uint32_t cE = m.shuffle(m.t_v3f32_, sE, sE, {0u, 1u, 2u});
+    uint32_t cS = m.shuffle(m.t_v3f32_, sS, sS, {0u, 1u, 2u});
+
+    uint32_t w0_x  = m.extract(m.t_f32_, w0, 0);
+    uint32_t w0_y  = m.extract(m.t_f32_, w0, 1);
+    uint32_t w12_x = m.extract(m.t_f32_, w12, 0);
+    uint32_t w12_y = m.extract(m.t_f32_, w12, 1);
+    uint32_t w3_x  = m.extract(m.t_f32_, w3, 0);
+    uint32_t w3_y  = m.extract(m.t_f32_, w3, 1);
+
+    uint32_t wtC = m.binop(SpvOpFMul, m.t_f32_, w12_x, w12_y);
+    uint32_t wtN = m.binop(SpvOpFMul, m.t_f32_, w12_x, w0_y);
+    uint32_t wtW = m.binop(SpvOpFMul, m.t_f32_, w0_x,  w12_y);
+    uint32_t wtE = m.binop(SpvOpFMul, m.t_f32_, w3_x,  w12_y);
+    uint32_t wtS = m.binop(SpvOpFMul, m.t_f32_, w12_x, w3_y);
+
+    uint32_t cr_num = m.binop(SpvOpFAdd, m.t_v3f32_,
+        m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cC, wtC),
+        m.binop(SpvOpFAdd, m.t_v3f32_,
+            m.binop(SpvOpFAdd, m.t_v3f32_,
+                m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cN, wtN),
+                m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cS, wtS)),
+            m.binop(SpvOpFAdd, m.t_v3f32_,
+                m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cW, wtW),
+                m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cE, wtE))));
+    uint32_t wsum = m.ext(GLSL_FMax, m.t_f32_, {
+        m.binop(SpvOpFAdd, m.t_f32_, wtC,
+            m.binop(SpvOpFAdd, m.t_f32_,
+                m.binop(SpvOpFAdd, m.t_f32_, wtN, wtS),
+                m.binop(SpvOpFAdd, m.t_f32_, wtW, wtE))),
+        m.const_f32(1e-6f)});
+    uint32_t inv_wsum = m.binop(SpvOpFDiv, m.t_f32_, m.const_f32(1.0f), wsum);
+    uint32_t cr_raw = m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, cr_num, inv_wsum);
+
+    /* [min, max] anti-ringing neighborhood clamp */
+    uint32_t mn = m.ext(GLSL_FMin, m.t_v3f32_, {
+        m.ext(GLSL_FMin, m.t_v3f32_, {m.ext(GLSL_FMin, m.t_v3f32_, {cW, cC}), m.ext(GLSL_FMin, m.t_v3f32_, {cE, cN})}),
+        cS});
+    uint32_t mx = m.ext(GLSL_FMax, m.t_v3f32_, {
+        m.ext(GLSL_FMax, m.t_v3f32_, {m.ext(GLSL_FMax, m.t_v3f32_, {cW, cC}), m.ext(GLSL_FMax, m.t_v3f32_, {cE, cN})}),
+        cS});
+    uint32_t bias3 = m.make_v3(ar_b, ar_b, ar_b);
+    uint32_t v3_zero = m.const_v3f32_splat(0.0f);
+    uint32_t v3_one  = m.const_v3f32_splat(1.0f);
+    uint32_t cr_rgb = m.ext(GLSL_FClamp, m.t_v3f32_, {
+        cr_raw,
+        m.ext(GLSL_FMax, m.t_v3f32_, {m.binop(SpvOpFSub, m.t_v3f32_, mn, bias3), v3_zero}),
+        m.ext(GLSL_FMin, m.t_v3f32_, {m.binop(SpvOpFAdd, m.t_v3f32_, mx, bias3), v3_one})});
+
+    /* Mild CAS: peak = -1.0 / (8.0 - 3.0 * uc[4]) */
+    uint32_t rcp_mx = m.binop(SpvOpFDiv, m.t_v3f32_, v3_one, m.ext(GLSL_FMax, m.t_v3f32_, {mx, m.const_v3f32_splat(1e-4f)}));
+    uint32_t one_m_mx = m.binop(SpvOpFSub, m.t_v3f32_, v3_one, mx);
+    uint32_t amp_arg = m.ext(GLSL_FClamp, m.t_v3f32_, {
+        m.binop(SpvOpFMul, m.t_v3f32_, m.ext(GLSL_FMin, m.t_v3f32_, {mn, one_m_mx}), rcp_mx),
+        v3_zero, v3_one});
+    uint32_t amp = m.ext(GLSL_Sqrt, m.t_v3f32_, {amp_arg});
+    uint32_t denom_p = m.binop(SpvOpFSub, m.t_f32_, m.const_f32(8.0f), m.binop(SpvOpFMul, m.t_f32_, m.const_f32(3.0f), sharp));
+    uint32_t peak = m.binop(SpvOpFDiv, m.t_f32_, m.const_f32(-1.0f), denom_p);
+    uint32_t w_rgb = m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, amp, peak);
+    uint32_t sum4 = m.binop(SpvOpFAdd, m.t_v3f32_,
+        m.binop(SpvOpFAdd, m.t_v3f32_, cN, cS),
+        m.binop(SpvOpFAdd, m.t_v3f32_, cW, cE));
+    uint32_t cas_num = m.binop(SpvOpFAdd, m.t_v3f32_, m.binop(SpvOpFMul, m.t_v3f32_, sum4, w_rgb), cr_rgb);
+    uint32_t cas_den = m.ext(GLSL_FMax, m.t_v3f32_, {
+        m.binop(SpvOpFAdd, m.t_v3f32_, v3_one, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, w_rgb, m.const_f32(4.0f))),
+        m.const_v3f32_splat(1e-4f)});
+    uint32_t cas_rgb = m.ext(GLSL_FClamp, m.t_v3f32_, {m.binop(SpvOpFDiv, m.t_v3f32_, cas_num, cas_den), mn, mx});
+
+    uint32_t apply_cas = m.binop(SpvOpFOrdGreaterThan, m.t_bool_, sharp, m.const_f32(1e-4f));
+    uint32_t apply_cas3 = m.make_v3_bool(apply_cas, apply_cas, apply_cas);
+    uint32_t up_en = m.binop(SpvOpFOrdGreaterThan, m.t_bool_, up_val, m.const_f32(0.5f));
+    uint32_t up_en3 = m.make_v3_bool(up_en, up_en, up_en);
+
+    uint32_t d_rgb = m.shuffle(m.t_v3f32_, s_direct, s_direct, {0u, 1u, 2u});
+    uint32_t up_rgb = m.select_val(m.t_v3f32_, apply_cas3, cas_rgb, cr_rgb);
+    uint32_t pass_rgb = m.select_val(m.t_v3f32_, apply_cas3, cas_rgb, d_rgb);
+    uint32_t out_rgb = m.ext(GLSL_FClamp, m.t_v3f32_, {m.select_val(m.t_v3f32_, up_en3, up_rgb, pass_rgb), v3_zero, v3_one});
+    uint32_t out_a = m.select_val(m.t_f32_, up_en, m.extract(m.t_f32_, sC, 3), m.extract(m.t_f32_, s_direct, 3));
+
+    m.store_var(o_col, m.make_v4(m.extract(m.t_f32_, out_rgb, 0),
+                                 m.extract(m.t_f32_, out_rgb, 1),
+                                 m.extract(m.t_f32_, out_rgb, 2),
+                                 out_a));
+    m.finalize(EM_Fragment, out);
+}
+
 } /* namespace */
 
 extern "C" uint32_t dw8_vk_spv_count_float16_types(const uint32_t *words, uint32_t word_count) {
@@ -3098,6 +3274,7 @@ extern "C" int dw8_vk_build_builtin_spv(dw8_vk_builtin_spv_kind_t kind,
         case DW8_VK_BUILTIN_FS_SGSR2_UPSCALE:   build_fs_sgsr2_upscale(words); break;
         case DW8_VK_BUILTIN_FS_FFP_MODULATE:    build_fs_ffp_modulate(words); break;
         case DW8_VK_BUILTIN_FS_CAS:             build_fs_cas(words); break;
+        case DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS:  build_fs_spatial_cr_cas(words); break;
         default: return -2;
     }
     uint32_t *heap = static_cast<uint32_t *>(std::malloc(words.size() * sizeof(uint32_t)));
