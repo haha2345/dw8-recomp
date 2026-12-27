@@ -86,6 +86,15 @@ static void fire_post_step(int step, const char *tmp_path, const char *target_pa
     if (hook) hook(step, tmp_path, target_path, ctx);
 }
 #else
+enum {
+    DW8_ATOMIC_FAULT_NONE            = 0,
+    DW8_ATOMIC_FAULT_STEP1_OPEN_TMP  = 1,
+    DW8_ATOMIC_FAULT_STEP2_WRITE     = 2,
+    DW8_ATOMIC_FAULT_STEP3_FSYNC     = 3,
+    DW8_ATOMIC_FAULT_STEP4_BAK       = 4,
+    DW8_ATOMIC_FAULT_STEP5_RENAME    = 5,
+    DW8_ATOMIC_FAULT_STEP5_FSYNC_DIR = 6
+};
 static inline int check_fault(int step, int *out_err) {
     (void)step;
     (void)out_err;
@@ -200,10 +209,10 @@ int dw8_atomic_fsync_parent_dir(const char *file_path) {
         return -e;
     }
 
-    int ferr = 0;
     int fs_rc = 0;
     int fs_errno = 0;
 #ifdef DW8_ATOMIC_ENABLE_FAULTS
+    int ferr = 0;
     if (check_fault(DW8_ATOMIC_FAULT_STEP5_FSYNC_DIR, &ferr)) {
         fs_rc = -1;
         fs_errno = ferr;
