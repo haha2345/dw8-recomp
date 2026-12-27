@@ -2311,7 +2311,13 @@ def main():
     ap.add_argument("--pe", default=DEFAULT_PE, help="Path to Launch.exe")
     ap.add_argument("--funcs", default=DEFAULT_FUNCS, help="Path to Launch_funcs.txt")
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="Output directory for chunked .c files")
-    ap.add_argument("--chunk-size", type=int, default=500, help="Functions per C chunk (default: 500)")
+    ap.add_argument("--chunk-size", type=int, default=500, help="Legacy functions per C chunk when --no-cluster-cg is set")
+    ap.add_argument(
+        "--max-tu-bytes",
+        type=int,
+        default=int(os.environ.get("DW8_MAX_TU_BYTES", "3000000")),
+        help="Target max estimated C bytes per TU for Pass-1 IR clustering (default: 3000000)",
+    )
     ap.add_argument(
         "--rtti-seeds",
         default=os.path.join(REPO_ROOT, "analysis", "rtti_seeds.json"),
@@ -2319,7 +2325,19 @@ def main():
     )
     ap.add_argument("--xrefs", default=DEFAULT_XREFS, help="Path to dw8_xref_report.txt")
     ap.add_argument("--pgo", default="", help="Optional PGO profile summary for hot-ABI / CG clustering")
-    ap.add_argument("--cluster-cg", action="store_true", help="Enable call-graph clustering across chunks")
+    ap.add_argument(
+        "--cluster-cg",
+        dest="cluster_cg",
+        action="store_true",
+        default=(os.environ.get("DW8_CLUSTER_CG", "1") not in ("", "0")),
+        help="Enable deterministic Pass-1 IR byte-estimated call-graph clustering (default: enabled)",
+    )
+    ap.add_argument(
+        "--no-cluster-cg",
+        dest="cluster_cg",
+        action="store_false",
+        help="Disable Pass-1 IR byte-estimated call-graph clustering",
+    )
     ap.add_argument(
         "--hot-abi",
         action="store_true",
@@ -2520,14 +2538,21 @@ def main():
     pgo_weights = parse_pgo_weights(args.pgo)
     if args.cluster_cg:
         clustered = cluster_call_graph(
-            sorted(lifted_set), ir_map, chunk_size, CRT_DIRECT_OVERRIDES, pgo_weights=pgo_weights
+            sorted(lifted_set),
+            ir_map,
+            chunk_size,
+            CRT_DIRECT_OVERRIDES,
+            pgo_weights=pgo_weights,
+            max_tu_bytes=args.max_tu_bytes,
+            enable_hot_abi=(use_opt and args.hot_abi),
         )
         chunk_plan = [
             ("/* AUTO-GENERATED (call-graph clustered) by tools/lift/dw8_lift.py */", batch)
             for batch in clustered
         ]
         print(
-            f"[*] Call-graph clustering: {len(lifted_set):,} funcs -> {len(chunk_plan)} clustered chunks",
+            f"[*] Call-graph clustering (Pass-1 IR <= {args.max_tu_bytes:,} B/TU): "
+            f"{len(lifted_set):,} funcs -> {len(chunk_plan)} clustered chunks",
             file=sys.stderr,
         )
 

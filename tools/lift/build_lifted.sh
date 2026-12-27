@@ -16,6 +16,7 @@ BUILD_DIR="$REPO_ROOT/build/lifted"
 OBJ_DIR="$BUILD_DIR/obj"
 ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted.a"
 CHUNK_SIZE="${DW8_CHUNK_SIZE:-500}"
+MAX_TU_BYTES="${DW8_MAX_TU_BYTES:-3000000}"
 JOBS="${DW8_JOBS:-$(nproc)}"
 OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
 SKIP_RELIFT="${DW8_SKIP_RELIFT:-0}"
@@ -40,7 +41,9 @@ else
     echo "[1/4] Lifting Launch.exe (.text) into chunked C sources..."
     LIFT_EXTRA=()
     if [[ "$CLUSTER_CG" == "1" ]]; then
-        LIFT_EXTRA+=(--cluster-cg)
+        LIFT_EXTRA+=(--cluster-cg --max-tu-bytes "$MAX_TU_BYTES")
+    else
+        LIFT_EXTRA+=(--no-cluster-cg)
     fi
     "$PYTHON_BIN" "$SCRIPT_DIR/dw8_lift.py" \
         --pe "$PE_PATH" \
@@ -62,6 +65,7 @@ echo "[3/4] Compiling chunks + table in parallel ($JOBS jobs) with $CLANG_BIN $O
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR" "$BUILD_DIR"
 
+COMPILE_START_NS="$(date +%s%N)"
 export CLANG_BIN REPO_ROOT OBJ_DIR OPT_LEVEL ARCH_FLAGS
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
     xargs -0 -P "$JOBS" -I {} bash -c '
@@ -75,13 +79,20 @@ find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
             -Wno-parentheses-equality \
             -c "$src" -o "$OBJ_DIR/$base.o"
     ' _ {}
+COMPILE_END_NS="$(date +%s%N)"
+COMPILE_MS="$(( (COMPILE_END_NS - COMPILE_START_NS) / 1000000 ))"
 
 OBJ_COUNT="$(find "$OBJ_DIR" -maxdepth 1 -name '*.o' | wc -l)"
-echo "      Compiled $OBJ_COUNT object files with 0 errors."
+MAX_CHUNK_BYTES="$(find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_chunk_*.c' -printf '%s\n' | sort -nr | head -n 1)"
+echo "      Compiled $OBJ_COUNT object files in ${COMPILE_MS} ms (max chunk: ${MAX_CHUNK_BYTES} B, 0 errors)."
 
 echo "[4/4] Archiving into $ARCHIVE_PATH via $AR_BIN..."
+LINK_START_NS="$(date +%s%N)"
 rm -f "$ARCHIVE_PATH"
 find "$OBJ_DIR" -maxdepth 1 -name '*.o' | sort | xargs "$AR_BIN" rcs "$ARCHIVE_PATH"
+LINK_END_NS="$(date +%s%N)"
+LINK_MS="$(( (LINK_END_NS - LINK_START_NS) / 1000000 ))"
+TOTAL_MS="$(( (LINK_END_NS - COMPILE_START_NS) / 1000000 ))"
 
 ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH")"
-echo "[OK] Built $ARCHIVE_PATH ($ARCHIVE_SIZE bytes, $OBJ_COUNT objects, $TODO_COUNT TODOs)"
+echo "[OK] Built $ARCHIVE_PATH ($ARCHIVE_SIZE bytes, $OBJ_COUNT objects, compile=${COMPILE_MS} ms, archive=${LINK_MS} ms, total=${TOTAL_MS} ms, $TODO_COUNT TODOs)"

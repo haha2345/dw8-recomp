@@ -56,7 +56,7 @@ for f in "$@"; do
             if (low ~ /(^|[[:space:],])(z[0-9]+|p[0-9]+)\./) {
                 n_sve++
                 if (samples < 20) { sample[samples++] = $0 }
-            } else if (low ~ /^[[:space:]]*(cpy|setg)[a-z0-9]*([[:space:]]|$)/) {
+            } else if (low ~ /^[[:space:]]*(cpyf?|setg?)[pme][a-z0-9]*([[:space:]]|$)/) {
                 n_mops++
                 if (samples < 20) { sample[samples++] = $0 }
             } else if (low ~ /^[[:space:]]*(abs|cnt|ctz|smax|smin|umax|umin)[[:space:]]+[wx][0-9]+([[:space:],]|$)/) {

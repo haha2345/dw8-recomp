@@ -304,27 +304,70 @@ def main(argv: Optional[List[str]] = None) -> int:
                     detail=f"build_id={rel_bid}" if not missing_sf else f"missing={missing_sf}",
                 ))
                 unstripped = sym_dir / "libdw8recomp.so.bolt.unstripped"
+                bolt_mode = "full"
+                try:
+                    bolt_mode = json.loads((sym_dir / "meta.json").read_text(encoding="utf-8")).get("bolt_mode", "full")
+                except (OSError, json.JSONDecodeError):
+                    pass
                 if llvm_nm and llvm_sym and unstripped.is_file():
-                    nm_out = subprocess.run([llvm_nm, "-n", str(unstripped)], capture_output=True, text=True, check=False).stdout
-                    hot_addr = cold_addr = ""
-                    for line in nm_out.splitlines():
-                        parts = line.split()
-                        if len(parts) < 3:
-                            continue
-                        if not hot_addr and parts[2].startswith("L_00") and ".cold" not in parts[2]:
-                            hot_addr = "0x" + parts[0]
-                        if not cold_addr and parts[2].startswith("L_00") and ".cold" in parts[2]:
-                            cold_addr = "0x" + parts[0]
+                    hot_set = set()
+                    fdata_p = sym_dir / "dw8_recomp.fdata"
+                    if fdata_p.is_file():
+                        for tok in fdata_p.read_text(encoding="utf-8", errors="replace").split():
+                            if len(tok) == 10 and tok.startswith("L_00"):
+                                hot_set.add(tok)
+                    nm_out = subprocess.run([llvm_nm, "-n", "--defined-only", str(unstripped)], capture_output=True, text=True, check=False).stdout
+                    if bolt_mode == "functions":
+                        hot_addrs: List[Tuple[str, str]] = []
+                        fallback_addrs: List[Tuple[str, str]] = []
+                        seen_a = set()
+                        for line in nm_out.splitlines():
+                            parts = line.split()
+                            if len(parts) < 3 or parts[1] not in ("T", "t"):
+                                continue
+                            addr, name = "0x" + parts[0], parts[2]
+                            if len(name) == 10 and name.startswith("L_00") and ".cold" not in name and addr not in seen_a:
+                                if name in hot_set:
+                                    hot_addrs.append((addr, name))
+                                    seen_a.add(addr)
+                                elif len(fallback_addrs) < 8:
+                                    fallback_addrs.append((addr, name))
+                        chosen = list(hot_addrs[:2])
+                        for cand in fallback_addrs:
+                            if len(chosen) >= 2:
+                                break
+                            if cand[0] not in {a for a, _ in chosen} and cand[1] not in {n for _, n in chosen}:
+                                chosen.append(cand)
+                        sym_ok = False
+                        sym_detail = f"bolt_mode=functions chosen={chosen}"
+                        if len(chosen) >= 2:
+                            s1 = subprocess.run([llvm_sym, "--inlines", "--demangle", "-e", str(unstripped), chosen[0][0]], capture_output=True, text=True, check=False).stdout
+                            s2 = subprocess.run([llvm_sym, "--inlines", "--demangle", "-e", str(unstripped), chosen[1][0]], capture_output=True, text=True, check=False).stdout
+                            ok1 = "dw8_chunk_" in s1
+                            ok2 = "dw8_chunk_" in s2
+                            sym_ok = ok1 and ok2
+                            sym_detail = f"bolt_mode=functions {chosen[0][1]}={ok1} {chosen[1][1]}={ok2}"
+                        checks.append(make_check("M1.6", "release_bolt_hot_cold_symbolizer", sym_ok, detail=sym_detail))
+                    else:
+                        hot_addr = cold_addr = ""
+                        for line in nm_out.splitlines():
+                            parts = line.split()
+                            if len(parts) < 3:
+                                continue
+                            if not hot_addr and parts[2].startswith("L_00") and ".cold" not in parts[2]:
+                                hot_addr = "0x" + parts[0]
+                            if not cold_addr and parts[2].startswith("L_00") and ".cold" in parts[2]:
+                                cold_addr = "0x" + parts[0]
+                            if hot_addr and cold_addr:
+                                break
+                        sym_ok = False
+                        sym_detail = f"bolt_mode={bolt_mode} hot={hot_addr} cold={cold_addr}"
                         if hot_addr and cold_addr:
-                            break
-                    sym_ok = False
-                    sym_detail = f"hot={hot_addr} cold={cold_addr}"
-                    if hot_addr and cold_addr:
-                        hs = subprocess.run([llvm_sym, "-e", str(unstripped), hot_addr], capture_output=True, text=True, check=False).stdout
-                        cs = subprocess.run([llvm_sym, "-e", str(unstripped), cold_addr], capture_output=True, text=True, check=False).stdout
-                        sym_ok = ("dw8_chunk_" in hs and "dw8_chunk_" in cs)
-                        sym_detail = f"hot_ok={'dw8_chunk_' in hs} cold_ok={'dw8_chunk_' in cs}"
-                    checks.append(make_check("M1.6", "release_bolt_hot_cold_symbolizer", sym_ok, detail=sym_detail))
+                            hs = subprocess.run([llvm_sym, "--inlines", "--demangle", "-e", str(unstripped), hot_addr], capture_output=True, text=True, check=False).stdout
+                            cs = subprocess.run([llvm_sym, "--inlines", "--demangle", "-e", str(unstripped), cold_addr], capture_output=True, text=True, check=False).stdout
+                            sym_ok = ("dw8_chunk_" in hs and "dw8_chunk_" in cs)
+                            sym_detail = f"bolt_mode={bolt_mode} hot_ok={'dw8_chunk_' in hs} cold_ok={'dw8_chunk_' in cs}"
+                        checks.append(make_check("M1.6", "release_bolt_hot_cold_symbolizer", sym_ok, detail=sym_detail))
                 else:
                     checks.append(make_check("M1.6", "release_bolt_hot_cold_symbolizer", False, detail="missing llvm-nm/llvm-symbolizer/unstripped"))
             else:

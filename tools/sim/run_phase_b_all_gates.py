@@ -34,9 +34,11 @@ if str(SCRIPT_DIR) not in sys.path:
 from gate_common import (  # noqa: E402
     REPO_ROOT,
     _run_step,
+    find_ndk_tool,
     load_verdict_json,
     make_check,
     print_verdict_summary,
+    resolve_release_symbol_dir,
     rollup_milestones,
     write_verdict_json,
 )
@@ -907,7 +909,488 @@ def check_phase_b_baseline_fixtures(repo_root: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0 active; M2.1..M2.11 plug in here)
+# M2.1 Checks: Pass-1 IR Packing, 25,901 Equivalence, BOLT cdsort & MOPS Lock
+# ---------------------------------------------------------------------------
+
+LOCKED_MOPS_REGEX = r"^[[:space:]]*(cpyf?|setg?)[pme][a-z0-9]*([[:space:]]|$)"
+M21_PRE_BASELINE_WRAPPERS = {0x009C1380}
+M21_MIN_TU_COUNT = 70
+M21_MAX_TU_COUNT = 150
+M21_MAX_SINGLE_CHUNK_BYTES = 3_500_000
+
+
+def _load_vce_module(repo_root: Path):
+    import importlib.util
+
+    vce_path = repo_root / "tools" / "lift" / "verify_chunk_equivalence.py"
+    if not vce_path.is_file():
+        vce_path = SCRIPT_DIR.parent / "lift" / "verify_chunk_equivalence.py"
+    if not vce_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("verify_chunk_equivalence", str(vce_path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _detect_extra_direct_call_wrappers(repo_root: Path) -> List[str]:
+    lift_py = repo_root / "tools" / "lift" / "dw8_lift.py"
+    if not lift_py.is_file():
+        return []
+    txt = lift_py.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"(?ms)^DIRECT_CALL_WRAPPERS\s*=\s*\{(.*?)\}", txt)
+    if not m:
+        return []
+    extra: List[str] = []
+    for vm in re.finditer(r"\b0x([0-9A-Fa-f]{6,8})\b\s*:", m.group(1)):
+        va = int(vm.group(1), 16)
+        if va not in M21_PRE_BASELINE_WRAPPERS:
+            extra.append(f"0x{va:08X}")
+    return sorted(set(extra))
+
+
+def check_m21_ir_chunk_packing_and_speedup(
+    repo_root: Path,
+    build_report_path: Optional[Path] = None,
+    expected_funcs: int = 25901,
+    min_tu_count: int = M21_MIN_TU_COUNT,
+    max_tu_count: int = M21_MAX_TU_COUNT,
+    max_chunk_bytes: int = M21_MAX_SINGLE_CHUNK_BYTES,
+) -> dict:
+    errs: List[str] = []
+    cg_py = repo_root / "tools" / "lift" / "dw8_opt_pass" / "cg_cluster.py"
+    if not cg_py.is_file():
+        errs.append(f"missing {cg_py}")
+    else:
+        cg_clean = "\n".join(_strip_hash_comment(ln) for ln in cg_py.read_text(encoding="utf-8", errors="replace").splitlines())
+        if "def estimate_ir_function_bytes" not in cg_clean:
+            errs.append("cg_cluster.py missing estimate_ir_function_bytes Pass-1 IR estimator")
+        if re.search(r"\bDIRECT_CALL_WRAPPERS\b", cg_clean) and '"""' not in cg_clean:
+            errs.append("cg_cluster.py depends on DIRECT_CALL_WRAPPERS")
+
+    vce = _load_vce_module(repo_root)
+    if vce is None:
+        return make_check(
+            "M2.1",
+            "ir_chunk_packing_and_build_speedup",
+            False,
+            detail="missing tools/lift/verify_chunk_equivalence.py",
+            scope_tier="core",
+        )
+
+    chunks_dir = repo_root / "generated" / "chunks"
+    parsed = None
+    try:
+        parsed = vce.parse_chunks_directory(chunks_dir)
+    except Exception as exc:
+        errs.append(f"parse_chunks_directory failed: {exc}")
+
+    tu_count = 0
+    max_cb = 0
+    if parsed is not None:
+        tu_count = int(parsed["tu_count"])
+        max_cb = int(parsed["max_chunk_bytes"])
+        fn_count = int(parsed["function_count"])
+        if not (min_tu_count <= tu_count <= max_tu_count):
+            errs.append(f"tu_count={tu_count} outside [{min_tu_count}, {max_tu_count}]")
+        if max_cb > max_chunk_bytes:
+            errs.append(f"max_chunk_bytes={max_cb} > {max_chunk_bytes} ({parsed['max_chunk_file']})")
+        if expected_funcs > 0 and fn_count != expected_funcs:
+            errs.append(f"function_count={fn_count} != {expected_funcs}")
+        if expected_funcs > 0 and parsed.get("table_entry_count") not in (None, expected_funcs):
+            errs.append(f"table_entry_count={parsed.get('table_entry_count')} != {expected_funcs}")
+
+    base_path = repo_root / "tests" / "fixtures" / "phase_b_build_time_baseline.json"
+    rep_cands = (
+        [build_report_path]
+        if build_report_path is not None
+        else [
+            repo_root / "build" / "lifted" / "m21_build_time_report.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "m21_build_time_report.json",
+        ]
+    )
+    rep_path = next((p for p in rep_cands if p is not None and p.is_file()), None)
+    speedup_x = 0.0
+    total_ms = 0.0
+    base_ms = 0.0
+    if not base_path.is_file():
+        errs.append(f"missing build baseline: {base_path}")
+    elif rep_path is None:
+        errs.append("missing m21_build_time_report.json (expected under build/lifted/ or build/host_pc/y700_matrix_out/)")
+    else:
+        try:
+            base_j = json.loads(base_path.read_text(encoding="utf-8"))
+            rep_j = json.loads(rep_path.read_text(encoding="utf-8"))
+            base_ms = float(base_j["timings_ms"]["total_ms"])
+            min_speedup = float(base_j.get("targets", {}).get("min_speedup_x", 2.0))
+            tm = rep_j.get("timings_ms") or {}
+            c_ms = tm.get("compile_ms")
+            l_ms = tm.get("link_ms")
+            t_ms = tm.get("total_ms")
+            if not (_is_finite_number(c_ms) and float(c_ms) > 0):
+                errs.append(f"invalid compile_ms={c_ms!r}")
+            if not (_is_finite_number(l_ms) and float(l_ms) >= 0):
+                errs.append(f"invalid link_ms={l_ms!r}")
+            if not (_is_finite_number(t_ms) and float(t_ms) > 0 and float(t_ms) >= float(c_ms or 0)):
+                errs.append(f"invalid total_ms={t_ms!r}")
+            else:
+                total_ms = float(t_ms)
+                speedup_x = base_ms / total_ms
+                if speedup_x < min_speedup:
+                    errs.append(f"build speedup={speedup_x:.2f}x < {min_speedup:.2f}x (total_ms={total_ms:.1f} vs baseline={base_ms:.1f})")
+            rep_ch = rep_j.get("chunks") or {}
+            if parsed is not None and rep_ch.get("tu_count") != tu_count:
+                errs.append(f"report tu_count={rep_ch.get('tu_count')} != live tu_count={tu_count}")
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            errs.append(f"invalid build timing report JSON: {exc}")
+
+    ok = len(errs) == 0
+    detail = (
+        f"tu_count={tu_count} max_chunk={max_cb}B speedup={speedup_x:.2f}x ({total_ms:.1f}ms vs {base_ms:.1f}ms)"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.1", "ir_chunk_packing_and_build_speedup", ok, detail=detail, scope_tier="core")
+
+
+def check_m21_chunk_equivalence(
+    repo_root: Path,
+    baseline_snapshot_path: Optional[Path] = None,
+    archive_path: Optional[Path] = None,
+    expected_funcs: int = 25901,
+    require_archive: bool = True,
+) -> dict:
+    vce = _load_vce_module(repo_root)
+    if vce is None:
+        return make_check(
+            "M2.1",
+            "chunk_equivalence_25901",
+            False,
+            detail="missing tools/lift/verify_chunk_equivalence.py",
+            scope_tier="core",
+        )
+
+    errs: List[str] = []
+    try:
+        if vce.run_self_test() != 0:
+            errs.append("verify_chunk_equivalence.py --self-test returned non-zero")
+    except Exception as exc:
+        errs.append(f"verify_chunk_equivalence.py --self-test failed: {exc}")
+
+    chunks_dir = repo_root / "generated" / "chunks"
+    eff_archive: Optional[Path] = None
+    if require_archive:
+        eff_archive = archive_path if archive_path is not None else (repo_root / "build" / "lifted" / "libdw8_lifted.a")
+
+    cur_snap = None
+    try:
+        cur_snap = vce.build_snapshot(
+            chunks_dir=chunks_dir,
+            archive_path=eff_archive,
+            llvm_nm_bin=find_ndk_tool("llvm-nm"),
+            expected_count=expected_funcs,
+        )
+    except Exception as exc:
+        errs.append(f"current snapshot failed: {exc}")
+
+    snap_cands = (
+        [baseline_snapshot_path]
+        if baseline_snapshot_path is not None
+        else [
+            repo_root / "build" / "lifted" / "m21_pre_chunk_snapshot.json",
+            Path("/tmp/m21_pre_chunk_snapshot.json"),
+        ]
+    )
+    base_p = next((p for p in snap_cands if p is not None and p.is_file()), None)
+    note = ""
+    if cur_snap is not None and base_p is not None:
+        try:
+            base_snap = json.loads(base_p.read_text(encoding="utf-8"))
+            extra_wrappers = _detect_extra_direct_call_wrappers(repo_root)
+            rep = vce.compare_snapshots(
+                baseline=base_snap,
+                current=cur_snap,
+                allowed_wrappers=extra_wrappers,
+                require_archive=require_archive,
+                expected_count=expected_funcs,
+            )
+            if not rep["ok"]:
+                errs.extend(rep["errors"])
+            else:
+                note = (
+                    f"exact={rep['exact_sha256_matches']}/{rep['total_functions']} "
+                    f"exempt={len(rep['exempted_functions'])} "
+                    f"nm_extern={rep['nm_extern_symbols_matched']} "
+                    f"nm_ic_bss={rep['nm_ic_bss_symbols_matched']}"
+                )
+        except Exception as exc:
+            errs.append(f"baseline comparison failed ({base_p}): {exc}")
+    elif cur_snap is not None:
+        if baseline_snapshot_path is not None:
+            errs.append(f"missing baseline snapshot: {baseline_snapshot_path}")
+        else:
+            s = cur_snap["summary"]
+            arch = cur_snap.get("archive") or {}
+            note = (
+                f"audited_live={s['function_count']} funcs across {s['chunk_file_count']} chunks, "
+                f"nm_extern={arch.get('extern_symbol_count', 0)}"
+            )
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.1",
+        "chunk_equivalence_25901",
+        ok,
+        detail=note if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m21_bolt_functions_and_m164b(
+    repo_root: Path,
+    sym_dir_override: Optional[Path] = None,
+    llvm_nm_bin: Optional[str] = None,
+    llvm_sym_bin: Optional[str] = None,
+) -> dict:
+    errs: List[str] = []
+    if sym_dir_override is not None:
+        sym_dir = sym_dir_override
+        rel_bid = sym_dir.name
+    else:
+        sym_dir, rel_bid = resolve_release_symbol_dir(repo_root)
+
+    if sym_dir is None or not sym_dir.is_dir():
+        return make_check(
+            "M2.1",
+            "bolt_cdsort_functions_and_m164b",
+            False,
+            detail="no release BOLT symbol archive found under build/symbols/",
+            scope_tier="core",
+        )
+
+    meta_p = sym_dir / "meta.json"
+    bolt_log_p = sym_dir / "bolt.log"
+    unstripped_p = sym_dir / "libdw8recomp.so.bolt.unstripped"
+    fdata_p = sym_dir / "dw8_recomp.fdata"
+    for req in (meta_p, bolt_log_p, unstripped_p):
+        if not req.is_file():
+            errs.append(f"missing {req.name} in {sym_dir}")
+    if errs:
+        return make_check("M2.1", "bolt_cdsort_functions_and_m164b", False, detail="; ".join(errs), scope_tier="core")
+
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return make_check("M2.1", "bolt_cdsort_functions_and_m164b", False, detail=f"invalid meta.json: {exc}", scope_tier="core")
+
+    if meta.get("bolt_enabled") is not True:
+        errs.append(f"meta.bolt_enabled={meta.get('bolt_enabled')!r} != True")
+    if meta.get("bolt_mode") != "functions":
+        errs.append(f"meta.bolt_mode={meta.get('bolt_mode')!r} != 'functions'")
+    if meta.get("build_id"):
+        rel_bid = str(meta["build_id"])
+
+    bolt_txt = bolt_log_p.read_text(encoding="utf-8", errors="replace")
+    exec_insns = [int(x) for x in re.findall(r"^\s*(\d+)\s*:\s*executed instructions\b", bolt_txt, flags=re.MULTILINE)]
+    pre_insns = post_insns = 0
+    if len(exec_insns) < 2:
+        errs.append(f"bolt.log missing pre/post executed instructions dyno-stats (found {len(exec_insns)})")
+    else:
+        pre_insns, post_insns = exec_insns[0], exec_insns[-1]
+        if post_insns > pre_insns:
+            errs.append(f"BOLT executed instructions regression: post={post_insns} > pre={pre_insns}")
+
+    nm_tool = llvm_nm_bin or find_ndk_tool("llvm-nm")
+    sym_tool = llvm_sym_bin or find_ndk_tool("llvm-symbolizer")
+    if not nm_tool or not sym_tool:
+        errs.append("missing llvm-nm or llvm-symbolizer")
+    else:
+        hot_set: Set[str] = set()
+        if fdata_p.is_file():
+            for m in re.finditer(r"\b(L_[0-9A-Fa-f]{8})\b", fdata_p.read_text(encoding="utf-8", errors="replace")):
+                hot_set.add(m.group(1))
+        nm_out = subprocess.run([nm_tool, "-n", "--defined-only", str(unstripped_p)], capture_output=True, text=True, check=False).stdout
+        cold_hits = [
+            ln.split()[2]
+            for ln in nm_out.splitlines()
+            if len(ln.split()) >= 3 and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", ln.split()[2])
+        ]
+        if cold_hits:
+            errs.append(f"unexpected .cold split symbols in functions mode ({len(cold_hits)}): {cold_hits[:5]}")
+        hot_cands: List[Tuple[str, str]] = []
+        fb_cands: List[Tuple[str, str]] = []
+        seen_addrs: Set[str] = set()
+        for ln in nm_out.splitlines():
+            parts = ln.split()
+            if len(parts) < 3 or parts[1] not in ("T", "t"):
+                continue
+            addr, name = "0x" + parts[0], parts[2]
+            if re.match(r"^L_[0-9A-Fa-f]{8}$", name) and addr not in seen_addrs:
+                if name in hot_set:
+                    hot_cands.append((addr, name))
+                    seen_addrs.add(addr)
+                elif len(fb_cands) < 8:
+                    fb_cands.append((addr, name))
+        chosen = list(hot_cands[:2])
+        for cand in fb_cands:
+            if len(chosen) >= 2:
+                break
+            if cand[0] not in {a for a, _ in chosen} and cand[1] not in {n for _, n in chosen}:
+                chosen.append(cand)
+        if len(chosen) < 2:
+            errs.append(f"fewer than 2 distinct L_* symbols in {unstripped_p} ({chosen})")
+        else:
+            for addr, name in chosen[:2]:
+                sr = subprocess.run([sym_tool, "--inlines", "--demangle", "-e", str(unstripped_p), addr], capture_output=True, text=True, check=False)
+                if sr.returncode != 0 or not re.search(r"dw8_chunk_\d+\.c:\d+", sr.stdout):
+                    errs.append(f"llvm-symbolizer failed for {name}@{addr}")
+
+        # Verify refreshed QEMU m164b dump matches current release BOLT build_id & chunks
+        m164b_dir = repo_root / "build" / "android_arm64" / "qemu_test" / "m164b"
+        bolt_sym_txt = m164b_dir / "bolt_sym.txt"
+        if not bolt_sym_txt.is_file():
+            errs.append(f"missing {bolt_sym_txt}")
+        else:
+            btxt = bolt_sym_txt.read_text(encoding="utf-8", errors="replace")
+            if f"build_id={rel_bid}" not in btxt:
+                errs.append(f"m164b/bolt_sym.txt build_id stale (expected build_id={rel_bid})")
+            else:
+                sp = subprocess.run(
+                    [
+                        sys.executable,
+                        str(repo_root / "tools" / "debug" / "symbolize_crash.py"),
+                        "--json",
+                        "--symbols-root", str(sym_dir.parent),
+                        "--chunks-dir", str(repo_root / "generated" / "chunks"),
+                        "--symbolizer", sym_tool,
+                        str(bolt_sym_txt),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                if sp.returncode != 0:
+                    errs.append(f"symbolize_crash.py on m164b failed (rc={sp.returncode})")
+                else:
+                    try:
+                        sdata = json.loads(sp.stdout)
+                        frames = (sdata.get("dump") or {}).get("frames") or []
+                        valid_fr = [
+                            fr for fr in frames
+                            if str(fr.get("guest_func") or "").startswith("L_00")
+                            and "dw8_chunk_" in str(fr.get("file") or "")
+                            and int(fr.get("line") or 0) > 0
+                            and str(fr.get("guest_va") or "").startswith("0x00")
+                        ]
+                        if len(valid_fr) < 2:
+                            errs.append(f"m164b symbolized valid frames={len(valid_fr)} < 2")
+                    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                        errs.append(f"invalid symbolize_crash JSON: {exc}")
+
+    ok = len(errs) == 0
+    detail = (
+        f"build_id={rel_bid} bolt_mode=functions insns={post_insns}<={pre_insns}"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.1", "bolt_cdsort_functions_and_m164b", ok, detail=detail, scope_tier="core")
+
+
+def check_m21_mops_regex_and_double_blind(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    run_elf_probe: bool = True,
+) -> dict:
+    import shutil
+    import tempfile
+
+    errs: List[str] = []
+    repo_isa_sh = repo_root / "tools" / "android" / "check_arm64_isa.sh"
+    checkers: List[Path] = []
+    if not repo_isa_sh.is_file():
+        errs.append(f"missing {repo_isa_sh}")
+    else:
+        txt = repo_isa_sh.read_text(encoding="utf-8", errors="replace")
+        if LOCKED_MOPS_REGEX not in txt:
+            errs.append(f"{repo_isa_sh.name} missing locked MOPS regex {LOCKED_MOPS_REGEX}")
+        checkers.append(repo_isa_sh)
+
+    if sim_kit is not None and sim_kit.is_dir():
+        sk_isa_sh = sim_kit / "tools" / "check_y700_arm64_isa.sh"
+        if not sk_isa_sh.is_file():
+            errs.append(f"missing {sk_isa_sh}")
+        else:
+            sk_txt = sk_isa_sh.read_text(encoding="utf-8", errors="replace")
+            if LOCKED_MOPS_REGEX not in sk_txt:
+                errs.append(f"{sk_isa_sh} missing locked MOPS regex {LOCKED_MOPS_REGEX}")
+            checkers.append(sk_isa_sh)
+
+    # Pure regex double-blind truth table against LOCKED_MOPS_REGEX vs script regex
+    py_equiv = re.compile(r"^\s*(cpyf?|setg?)[pme][a-z0-9]*(\s|$)")
+    for bad_insn in ("setp [x0]!, x1!, x2", "setpn [x0]!, x1!, x2", "cpyfpn [x0]!, [x1]!, x2!"):
+        if not py_equiv.search(bad_insn):
+            errs.append(f"locked regex failed to match MOPS insn: {bad_insn}")
+    for good_insn in ("setf8 w0", "setf16 w0"):
+        if py_equiv.search(good_insn):
+            errs.append(f"locked regex false-positive on non-MOPS insn: {good_insn}")
+
+    probed_elf = 0
+    if run_elf_probe and not errs and checkers:
+        clang_bin = find_ndk_tool("clang") or shutil.which("clang")
+        objdump_bin = find_ndk_tool("llvm-objdump") or shutil.which("llvm-objdump")
+        bash_bin = shutil.which("bash")
+        if clang_bin and objdump_bin and bash_bin:
+            with tempfile.TemporaryDirectory(prefix="dw8_m21_mops_") as td:
+                tdp = Path(td)
+                cases = [
+                    ("setp", True, "setp [x0]!, x1!, x2"),
+                    ("setpn", True, "setpn [x0]!, x1!, x2"),
+                    ("cpyfpn", True, "cpyfpn [x0]!, [x1]!, x2!"),
+                    ("setf8", False, "setf8 w0"),
+                ]
+                for tag, must_catch, asm_insn in cases:
+                    s_file = tdp / f"{tag}.s"
+                    o_file = tdp / f"{tag}.o"
+                    s_file.write_text(
+                        f".text\n.globl test_{tag}\ntest_{tag}:\n    {asm_insn}\n    ret\n",
+                        encoding="utf-8",
+                    )
+                    ar = subprocess.run(
+                        [clang_bin, "--target=aarch64-linux-android29", "-march=armv8.8-a+mops+flagm", "-c", str(s_file), "-o", str(o_file)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if ar.returncode != 0:
+                        errs.append(f"failed to assemble {tag}.s with {clang_bin}: {ar.stderr.strip()}")
+                        break
+                    probed_elf += 1
+                    env = os.environ.copy()
+                    env["DW8_ANDROID_OBJDUMP"] = objdump_bin
+                    for chk_sh in checkers:
+                        cr = subprocess.run([bash_bin, str(chk_sh), str(o_file)], env=env, capture_output=True, text=True, check=False)
+                        combined = (cr.stdout or "") + "\n" + (cr.stderr or "")
+                        if must_catch:
+                            if cr.returncode == 0 or "MOPS=1" not in combined:
+                                errs.append(f"{chk_sh.name} failed to catch {tag}.o (rc={cr.returncode})")
+                        else:
+                            if cr.returncode != 0 or "MOPS=0" not in combined:
+                                errs.append(f"{chk_sh.name} false-positive on {tag}.o (rc={cr.returncode})")
+
+    ok = len(errs) == 0
+    detail = (
+        f"checkers={len(checkers)} elf_cases={probed_elf} (setp/setpn/cpyfpn=CAUGHT, setf8=0_FP)"
+        if ok
+        else "; ".join(errs)
+    )
+    return make_check("M2.1", "mops_regex_lock_double_blind", ok, detail=detail, scope_tier="core")
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1 active; M2.2..M2.11 plug in here)
 # ---------------------------------------------------------------------------
 
 def _run_m2_0_checks(ctx: dict) -> List[dict]:
@@ -927,8 +1410,19 @@ def _run_m2_0_checks(ctx: dict) -> List[dict]:
     ]
 
 
+def _run_m2_1_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m21_ir_chunk_packing_and_speedup(repo_root),
+        check_m21_chunk_equivalence(repo_root),
+        check_m21_bolt_functions_and_m164b(repo_root),
+        check_m21_mops_regex_and_double_blind(repo_root, sim_kit=ctx.get("sim_kit")),
+    ]
+
+
 MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
+    "M2.1": _run_m2_1_checks,
 }
 
 

@@ -203,7 +203,15 @@ else
 fi
 
 ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
+BOLT_MODE="${DW8_BOLT_MODE:-functions}"
+if [[ "$BOLT_MODE" != "functions" && "$BOLT_MODE" != "full" && "$BOLT_MODE" != "off" ]]; then
+    echo "[ERR] Invalid DW8_BOLT_MODE='$BOLT_MODE' (expected functions|full|off)" >&2
+    exit 1
+fi
 ENABLE_BOLT="${DW8_ENABLE_BOLT:-1}"
+if [[ "$BOLT_MODE" == "off" ]]; then
+    ENABLE_BOLT=0
+fi
 REGEN_PGO="${DW8_REGEN_PGO:-0}"
 PGO_FRAMES="${DW8_PGO_FRAMES:-20}"
 EXTRA_VARIANT_CFLAGS=""
@@ -217,6 +225,10 @@ else
     ENABLE_BOLT=0
     EXTRA_VARIANT_CFLAGS="-fsanitize=hwaddress -fno-omit-frame-pointer -O1 -gdwarf-4 -gline-tables-only"
     EXTRA_VARIANT_LDFLAGS="-fsanitize=hwaddress"
+fi
+EFFECTIVE_BOLT_MODE="$BOLT_MODE"
+if [[ "$ENABLE_BOLT" != "1" ]]; then
+    EFFECTIVE_BOLT_MODE="off"
 fi
 JOBS="${DW8_JOBS:-16}"
 ISA_BASE_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
@@ -245,7 +257,7 @@ echo "NDK_HOME:     $NDK_HOME"
 echo "Kotlin JAR:   $(basename "$KOTLIN_COMPILER_JAR")"
 echo "Game Dir:     $GAME_DIR"
 echo "Keystore:     $KEYSTORE (alias=$KEY_ALIAS)"
-echo "ThinLTO/BOLT: ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT"
+echo "ThinLTO/BOLT: ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT (mode=$EFFECTIVE_BOLT_MODE)"
 echo ""
 
 # D-01 Option B asset preflight check
@@ -484,7 +496,7 @@ BOLT_MATCH_RATE="skipped"
 BOLT_LOG_PATH="$CMAKE_DIR/bolt.log"
 FDATA_PATH="$PGO_DIR/dw8_recomp.fdata"
 if [[ "$ENABLE_BOLT" == "1" ]]; then
-    echo "[4/8] Generating BOLT .fdata and running llvm-bolt on libdw8recomp.so..."
+    echo "[4/8] Generating BOLT .fdata and running llvm-bolt (mode=$EFFECTIVE_BOLT_MODE) on libdw8recomp.so..."
     if ! "$READELF_BIN" -S "$CMAKE_DIR/libdw8recomp.so.prebolt" | grep -q '\.rela\.text'; then
         echo "[ERR] .rela.text section missing in libdw8recomp.so.prebolt (-Wl,--emit-relocs required for BOLT)"
         exit 1
@@ -498,21 +510,37 @@ if [[ "$ENABLE_BOLT" == "1" ]]; then
         --so "$CMAKE_DIR/libdw8recomp.so.prebolt" \
         --out "$FDATA_PATH"
 
+    BOLT_ARGS=(
+        --data="$FDATA_PATH"
+        --lite
+        --reorder-functions=cdsort
+        --update-debug-sections
+        --dyno-stats
+    )
+    if [[ "$EFFECTIVE_BOLT_MODE" == "functions" ]]; then
+        # NDK 28 (LLVM 19) uses boolean --icf / --icf=1; LLVM 20+ uses --icf=safe.
+        if "$BOLT_BIN" --help-hidden 2>&1 | grep -q -- '--icf=<value>'; then
+            BOLT_ARGS+=(--icf=safe)
+        else
+            BOLT_ARGS+=(--icf=1)
+        fi
+    else
+        BOLT_ARGS+=(
+            --reorder-blocks=ext-tsp
+            --split-functions
+            --split-all-cold
+        )
+    fi
+
     "$BOLT_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" \
         -o "$CMAKE_DIR/libdw8recomp.so.bolt" \
-        --data="$FDATA_PATH" \
-        --lite \
-        --reorder-blocks=ext-tsp \
-        --reorder-functions=cdsort \
-        --split-functions \
-        --split-all-cold \
-        --update-debug-sections \
-        --dyno-stats 2>&1 | tee "$BOLT_LOG_PATH"
+        "${BOLT_ARGS[@]}" 2>&1 | tee "$BOLT_LOG_PATH"
 
-    BOLT_MATCH_RATE="$(python3 - "$BOLT_LOG_PATH" <<'PY'
+    BOLT_MATCH_RATE="$(python3 - "$BOLT_LOG_PATH" "$EFFECTIVE_BOLT_MODE" <<'PY'
 import re, sys
 from pathlib import Path
 txt = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+bolt_mode = sys.argv[2]
 m = re.search(r"BOLT-INFO:\s+(\d+)\s+out of\s+(\d+)\s+functions in the binary\s+\(([^)]+)\)\s+have non-empty execution profile", txt)
 if not m:
     sys.stderr.write("[ERR] Could not parse BOLT profile match rate line from bolt.log\n")
@@ -521,10 +549,18 @@ matched, total, pct = int(m.group(1)), int(m.group(2)), m.group(3)
 if matched <= 0:
     sys.stderr.write(f"[ERR] BOLT matched 0/{total} functions! Profile is stale or mismatched.\n")
     sys.exit(1)
+if bolt_mode == "functions":
+    insns = [int(x) for x in re.findall(r"^\s*(\d+)\s*:\s*executed instructions\b", txt, flags=re.MULTILINE)]
+    if len(insns) < 2:
+        sys.stderr.write("[ERR] Could not parse pre/post executed instructions from bolt.log\n")
+        sys.exit(1)
+    if insns[-1] > insns[0]:
+        sys.stderr.write(f"[ERR] BOLT functions/cdsort regressed executed instructions: post={insns[-1]} > pre={insns[0]}\n")
+        sys.exit(1)
 print(f"{matched}/{total} ({pct})")
 PY
 )"
-    echo "    [OK] BOLT profile match rate: $BOLT_MATCH_RATE"
+    echo "    [OK] BOLT ($EFFECTIVE_BOLT_MODE) profile match rate: $BOLT_MATCH_RATE"
 
     cp -f "$CMAKE_DIR/libdw8recomp.so.bolt" "$CMAKE_DIR/libdw8recomp.so"
     echo "    [OK] BOLT optimization applied -> $CMAKE_DIR/libdw8recomp.so"
@@ -641,11 +677,11 @@ fi
 cp -f "$BOLT_LOG_PATH" "$SYM_DIR/bolt.log"
 
 python3 - "$REPO_ROOT" "$SYM_DIR" "$BUILD_ID_BOLT" "$BUILD_ID_PREBOLT" "$BUILD_TYPE" "$ENABLE_BOLT" \
-          "$EXPECTED_NDK_VERSION" "$BOLT_MATCH_RATE" "$PROFDATA_PATH" \
+          "$EFFECTIVE_BOLT_MODE" "$EXPECTED_NDK_VERSION" "$BOLT_MATCH_RATE" "$PROFDATA_PATH" \
           "$PREWARM_DIR/shaders_v1.dw8spv" "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" <<'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
-repo, sym_dir, bid, pre_bid, variant, enable_bolt, ndk_ver, bolt_rate, profdata, spv, vk = sys.argv[1:]
+repo, sym_dir, bid, pre_bid, variant, enable_bolt, bolt_mode, ndk_ver, bolt_rate, profdata, spv, vk = sys.argv[1:]
 def sha256(p):
     fp = Path(p)
     if not fp.is_file():
@@ -662,6 +698,7 @@ meta = {
     "prebolt_build_id": pre_bid,
     "variant": variant,
     "bolt_enabled": (enable_bolt == "1"),
+    "bolt_mode": bolt_mode,
     "git_commit": commit,
     "git_dirty_count": dirty,
     "ndk_version": ndk_ver,
@@ -671,7 +708,7 @@ meta = {
     "dw8vk_sha256": sha256(vk),
 }
 (Path(sym_dir) / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-print(f"    [OK] Archived symbols & meta.json -> {sym_dir}")
+print(f"    [OK] Archived symbols & meta.json (bolt_mode={bolt_mode}) -> {sym_dir}")
 PY
 
 if [[ "$ENABLE_BOLT" == "1" && "$BUILD_TYPE" == "release" ]]; then
@@ -679,34 +716,61 @@ if [[ "$ENABLE_BOLT" == "1" && "$BUILD_TYPE" == "release" ]]; then
     echo "    [OK] Updated LATEST_RELEASE_BOLT_BUILD_ID -> $BUILD_ID_BOLT"
 fi
 
-# Gate 7: llvm-symbolizer smoke test on 1 hot L_* symbol AND 1 .cold split symbol (when BOLT enabled)
+# Gate 7: llvm-symbolizer smoke test on BOLT unstripped binary + symbolize_crash.py self-test
+python3 "$REPO_ROOT/tools/debug/symbolize_crash.py" --self-test >/dev/null
 if [[ "$ENABLE_BOLT" == "1" ]]; then
-    python3 - "$NM_BIN" "$SYMBOLIZER_BIN" "$SYM_DIR/libdw8recomp.so.bolt.unstripped" <<'PY'
+    python3 - "$NM_BIN" "$SYMBOLIZER_BIN" "$SYM_DIR/libdw8recomp.so.bolt.unstripped" "$EFFECTIVE_BOLT_MODE" "$SYM_DIR/dw8_recomp.fdata" <<'PY'
 import re, subprocess, sys
-nm_bin, sym_bin, so_path = sys.argv[1], sys.argv[2], sys.argv[3]
+from pathlib import Path
+nm_bin, sym_bin, so_path, bolt_mode, fdata_path = sys.argv[1:6]
 out = subprocess.run([nm_bin, "-n", "--defined-only", so_path], text=True, capture_output=True, check=True).stdout
-hot_sym = None
+
+hot_profile_set = set()
+fp = Path(fdata_path)
+if fp.is_file():
+    for m in re.finditer(r"\b(L_[0-9A-Fa-f]{8})\b", fp.read_text(encoding="utf-8", errors="replace")):
+        hot_profile_set.add(m.group(1))
+
+hot_candidates = []
+fallback_l_syms = []
 cold_sym = None
+seen_addrs = set()
 for ln in out.splitlines():
     parts = ln.split()
     if len(parts) < 3 or parts[1] not in ("T", "t"):
         continue
     addr, name = parts[0], parts[2]
-    if hot_sym is None and re.match(r"^L_[0-9A-Fa-f]{8}$", name):
-        hot_sym = (addr, name)
-    if cold_sym is None and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", name):
+    if re.match(r"^L_[0-9A-Fa-f]{8}$", name):
+        if addr not in seen_addrs:
+            if name in hot_profile_set:
+                hot_candidates.append((addr, name))
+                seen_addrs.add(addr)
+            elif len(fallback_l_syms) < 8:
+                fallback_l_syms.append((addr, name))
+    elif cold_sym is None and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", name):
         cold_sym = (addr, name)
-    if hot_sym and cold_sym:
-        break
-if not hot_sym:
-    sys.stderr.write("[ERR] Could not find any hot L_* symbol for llvm-symbolizer smoke test\n")
-    sys.exit(1)
-targets = [("hot", hot_sym)]
-if cold_sym:
-    targets.append(("cold", cold_sym))
+
+if bolt_mode == "functions":
+    chosen = list(hot_candidates[:2])
+    for cand in fallback_l_syms:
+        if len(chosen) >= 2:
+            break
+        if cand[0] not in {a for a, _ in chosen} and cand[1] not in {n for _, n in chosen}:
+            chosen.append(cand)
+    if len(chosen) < 2:
+        sys.stderr.write(f"[ERR] Could not find 2 distinct hot L_* symbols in {so_path} (found {chosen})\n")
+        sys.exit(1)
+    targets = [("hot1", chosen[0]), ("hot2", chosen[1])]
 else:
-    sys.stderr.write("[ERR] Could not find any .cold split L_* symbol in BOLT-optimized binary!\n")
-    sys.exit(1)
+    hot_sym = hot_candidates[0] if hot_candidates else (fallback_l_syms[0] if fallback_l_syms else None)
+    if not hot_sym:
+        sys.stderr.write("[ERR] Could not find any hot L_* symbol for llvm-symbolizer smoke test\n")
+        sys.exit(1)
+    if not cold_sym:
+        sys.stderr.write("[ERR] Could not find any .cold split L_* symbol in full BOLT-optimized binary!\n")
+        sys.exit(1)
+    targets = [("hot", hot_sym), ("cold", cold_sym)]
+
 for kind, (addr, name) in targets:
     r = subprocess.run([sym_bin, "--inlines", "--demangle", "-e", so_path, f"0x{addr}"],
                        text=True, capture_output=True, check=True)
@@ -714,7 +778,7 @@ for kind, (addr, name) in targets:
         sys.stderr.write(f"[ERR] llvm-symbolizer failed to resolve {kind} {name} (0x{addr}) to dw8_chunk_*.c:line:\n{r.stdout}\n")
         sys.exit(1)
     first_loc = [ln.strip() for ln in r.stdout.splitlines() if "dw8_chunk_" in ln][0]
-    print(f"[gate 7/9] llvm-symbolizer ({kind}) {name} @ 0x{addr} -> {first_loc}")
+    print(f"[gate 7/9] llvm-symbolizer ({bolt_mode}:{kind}) {name} @ 0x{addr} -> {first_loc}")
 PY
 fi
 

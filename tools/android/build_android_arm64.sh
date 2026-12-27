@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/android/build_android_arm64.sh
 #
-# Cross-compiles ALL lifted DW8 functions (74 chunks + dw8_lifted_table.c = 75 objects)
+# Cross-compiles ALL lifted DW8 functions (Pass-1 IR byte-packed chunks <= 3.0 MB/TU + dw8_lifted_table.c)
 # to Android arm64-v8a (aarch64-linux-android29, Oryon 2+6 ARMv9.2-A
 # +crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve, tuned cortex-x4 for Lenovo
 # Legion Y700 Gen 5 / Snapdragon 8 Elite Gen 5 SM8850P) and archives them into:

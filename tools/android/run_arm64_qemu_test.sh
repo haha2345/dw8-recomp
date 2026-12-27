@@ -15,7 +15,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-GAME_DIR="${1:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8}"
+if [[ $# -ge 1 && -n "${1:-}" ]]; then
+    GAME_DIR="$1"
+elif [[ -f "$HOME/workspace/DW8_Canonical/Launch.exe" ]]; then
+    GAME_DIR="$HOME/workspace/DW8_Canonical"
+else
+    GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"
+fi
 MAX_FRAMES="${DW8_QEMU_MAX_FRAMES:-30}"
 BOOT_TIMEOUT="${DW8_QEMU_TIMEOUT:-120}"
 
@@ -389,20 +395,56 @@ python3 - "${REPO_ROOT}" "${NM}" "${SYMBOLIZER}" "${BOLT_SO}" "${BOLT_BID}" "${M
 import json, re, subprocess, sys
 from pathlib import Path
 repo, nm_bin, sym_bin, so_path, bid, dump_path = sys.argv[1:]
+sym_dir = Path(so_path).parent
+bolt_mode = "full"
+meta_p = sym_dir / "meta.json"
+if meta_p.is_file():
+    try:
+        bolt_mode = json.loads(meta_p.read_text(encoding="utf-8")).get("bolt_mode", "full")
+    except Exception:
+        pass
+
+hot_profile_set = set()
+fdata_p = sym_dir / "dw8_recomp.fdata"
+if fdata_p.is_file():
+    for m in re.finditer(r"\b(L_[0-9A-Fa-f]{8})\b", fdata_p.read_text(encoding="utf-8", errors="replace")):
+        hot_profile_set.add(m.group(1))
+
 nm_out = subprocess.run([nm_bin, "-n", "--defined-only", so_path], text=True, capture_output=True, check=True).stdout
-hot = cold = None
+hot_cands = []
+fallback_cands = []
+cold = None
+seen_addrs = set()
 for ln in nm_out.splitlines():
     parts = ln.split()
     if len(parts) < 3 or parts[1] not in ("T", "t"):
         continue
-    addr, name = parts[0], parts[2]
-    if hot is None and re.match(r"^L_[0-9A-Fa-f]{8}$", name):
-        hot = (int(addr, 16), name)
-    if cold is None and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", name):
-        cold = (int(addr, 16), name)
-    if hot and cold:
-        break
-assert hot and cold, f"Missing hot ({hot}) or cold ({cold}) L_* symbols in {so_path}"
+    addr_i = int(parts[0], 16)
+    name = parts[2]
+    if re.match(r"^L_[0-9A-Fa-f]{8}$", name):
+        if addr_i not in seen_addrs:
+            if name in hot_profile_set:
+                hot_cands.append((addr_i, name))
+                seen_addrs.add(addr_i)
+            elif len(fallback_cands) < 8:
+                fallback_cands.append((addr_i, name))
+    elif cold is None and re.match(r"^L_[0-9A-Fa-f]{8}\.cold(?:\.\d+)?$", name):
+        cold = (addr_i, name)
+
+if bolt_mode == "functions":
+    chosen = list(hot_cands[:2])
+    for cnd in fallback_cands:
+        if len(chosen) >= 2:
+            break
+        if cnd[0] not in {a for a, _ in chosen} and cnd[1] not in {n for _, n in chosen}:
+            chosen.append(cnd)
+    assert len(chosen) >= 2, f"Missing 2 distinct hot L_* symbols in {so_path} (found {chosen})"
+    target_pairs = [("hot1", chosen[0]), ("hot2", chosen[1])]
+else:
+    hot = hot_cands[0] if hot_cands else (fallback_cands[0] if fallback_cands else None)
+    assert hot and cold, f"Missing hot ({hot}) or cold ({cold}) L_* symbols in {so_path}"
+    target_pairs = [("hot", hot), ("cold", cold)]
+
 dump_txt = "\n".join([
     "dw8_dump_kind=crash",
     f"build_id={bid}",
@@ -411,8 +453,8 @@ dump_txt = "\n".join([
     "x28_is_guest_base=1",
     "telemetry_source=DEGRADED",
     "backtrace:",
-    f"  #0 pc 0x{hot[0]:x}",
-    f"  #1 pc 0x{cold[0]:x}",
+    f"  #0 pc 0x{target_pairs[0][1][0]:x}",
+    f"  #1 pc 0x{target_pairs[1][1][0]:x}",
     "",
 ])
 Path(dump_path).write_text(dump_txt, encoding="utf-8")
@@ -431,7 +473,7 @@ r = subprocess.run(
 data = json.loads(r.stdout)["dump"]
 frames = data["frames"]
 assert len(frames) >= 2, f"Expected >=2 symbolized frames, got {frames}"
-for tag, fr in [("hot", frames[0]), ("cold", frames[1])]:
+for (tag, _orig), fr in zip(target_pairs, frames[:2]):
     gfn = fr.get("guest_func", "")
     f = fr.get("file", "")
     ln = fr.get("line", 0)
@@ -439,8 +481,8 @@ for tag, fr in [("hot", frames[0]), ("cold", frames[1])]:
     assert re.match(r"^L_[0-9A-Fa-f]{8}$", gfn), f"{tag} guest_func missing/bad: {fr}"
     assert "dw8_chunk_" in f and ln > 0, f"{tag} source location missing: {fr}"
     assert re.match(r"^0x[0-9A-Fa-f]{8}$", gva), f"{tag} guest_va missing: {fr}"
-    print(f"[M1.6.4b 3/3] BOLT {tag} {fr['function']} -> {gfn} {Path(f).name}:{ln} va={gva}")
-print("[M1.6.4b 3/3] BOLT hot + .cold symbolize_crash.py recovery: PASS")
+    print(f"[M1.6.4b 3/3] BOLT ({bolt_mode}:{tag}) {fr['function']} -> {gfn} {Path(f).name}:{ln} va={gva}")
+print(f"[M1.6.4b 3/3] BOLT ({bolt_mode}) symbolize_crash.py recovery: PASS")
 PY
 
 echo ""

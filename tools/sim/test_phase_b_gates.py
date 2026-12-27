@@ -591,6 +591,285 @@ class TestBaselineFixturesGuard(unittest.TestCase):
             self.assertEqual(pb.check_phase_b_baseline_fixtures(root)["status"], "FAIL")
 
 
+class TestM21GatesDoubleBlind(unittest.TestCase):
+    def _write_mock_chunks(self, chunks_dir: Path, num_chunks: int = 3, mutate_fn: bool = False) -> None:
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        fns = [
+            (
+                "L_00401000",
+                "void L_00401000(CPU * __restrict c)\n{\n"
+                "    { uint32_t _ct = c->eax; push32(c, 0x00401005u); "
+                "static dw8_ic_bimorphic_t _ic_c77 = {{0u, 0u, NULL}, {0u, 0u, NULL}}; "
+                "dw8_ic2_call(c, &_ic_c77, _ct); } /* 00401000: call eax */\n"
+                "    default: { static dw8_ic_bimorphic_t _ic_sw12 = {{0u, 0u, NULL}, {0u, 0u, NULL}}; "
+                "dw8_ic2_call(c, &_ic_sw12, _jt); return; } /* 00401002: jmp [eax*4] */\n}\n",
+            ),
+            (
+                "L_005158A0",
+                "void L_005158A0(CPU * __restrict c)\n{\n"
+                "    push32(c, 0x005158A8u); L_00515A60(c); /* 005158A3: call 0x515a60 */\n"
+                "    c->esp += 4u; return; /* 005158A8: ret */\n}\n",
+            ),
+            (
+                "L_00515A60",
+                "void L_00515A60(CPU * __restrict c)\n{\n"
+                f"    c->eax += {'99u' if mutate_fn else '1u'}; /* 00515A60: add eax, 1 */\n"
+                "    c->esp += 4u; return; /* 00515A63: ret */\n}\n",
+            ),
+        ]
+        if num_chunks == 1:
+            body = "\n".join(b.replace("_ic_c77", "_ic_c1").replace("_ic_sw12", "_ic_sw1") for _, b in fns)
+            (chunks_dir / "dw8_chunk_000.c").write_text(body, encoding="utf-8")
+        else:
+            for idx, (_, b) in enumerate(fns):
+                (chunks_dir / f"dw8_chunk_{idx:03d}.c").write_text(b, encoding="utf-8")
+        (chunks_dir / "dw8_lifted_table.c").write_text(
+            '#include "cpu.h"\nconst dw8_func_entry_t g_dw8_lifted_funcs[] = {\n'
+            "    { 0x00401000u, L_00401000 },\n"
+            "    { 0x005158A0u, L_005158A0 },\n"
+            "    { 0x00515A60u, L_00515A60 },\n};\n",
+            encoding="utf-8",
+        )
+
+    def test_chunk_packing_and_speedup_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(
+                REPO_ROOT / "tools" / "lift" / "dw8_opt_pass" / "cg_cluster.py",
+                root / "tools" / "lift" / "dw8_opt_pass" / "cg_cluster.py",
+            )
+            _copy_if_exists(
+                REPO_ROOT / "tools" / "lift" / "verify_chunk_equivalence.py",
+                root / "tools" / "lift" / "verify_chunk_equivalence.py",
+            )
+            self._write_mock_chunks(root / "generated" / "chunks", num_chunks=1)
+            fx = root / "tests" / "fixtures"
+            fx.mkdir(parents=True, exist_ok=True)
+            base = _valid_build_time_baseline()
+            base["timings_ms"]["total_ms"] = 270228.61
+            (fx / "phase_b_build_time_baseline.json").write_text(json.dumps(base), encoding="utf-8")
+
+            rep_p = root / "build" / "lifted" / "m21_build_time_report.json"
+            rep_p.parent.mkdir(parents=True, exist_ok=True)
+            rep_p.write_text(
+                json.dumps({
+                    "chunks": {"tu_count": 2, "max_tu_bytes": 512},
+                    "timings_ms": {"compile_ms": 40000.0, "link_ms": 500.0, "total_ms": 40500.0},
+                }),
+                encoding="utf-8",
+            )
+
+            # Positive control: TU count in range, max_chunk <= 3.5MB, speedup = 6.67x >= 2.0x -> PASS
+            ok_res = pb.check_m21_ir_chunk_packing_and_speedup(
+                root, build_report_path=rep_p, expected_funcs=3, min_tu_count=1, max_tu_count=10, max_chunk_bytes=3_500_000
+            )
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: TU count outside [70, 150] -> FAIL
+            bad_tu = pb.check_m21_ir_chunk_packing_and_speedup(
+                root, build_report_path=rep_p, expected_funcs=3, min_tu_count=70, max_tu_count=150
+            )
+            self.assertEqual(bad_tu["status"], "FAIL")
+            self.assertIn("tu_count", bad_tu["detail"])
+
+            # Fault 2: Single chunk exceeds max_chunk_bytes -> FAIL
+            bad_sz = pb.check_m21_ir_chunk_packing_and_speedup(
+                root, build_report_path=rep_p, expected_funcs=3, min_tu_count=1, max_tu_count=10, max_chunk_bytes=100
+            )
+            self.assertEqual(bad_sz["status"], "FAIL")
+            self.assertIn("max_chunk_bytes", bad_sz["detail"])
+
+            # Fault 3: Build speedup < 2.0x (e.g. 200,000 ms vs 270,228.61 ms = 1.35x) -> FAIL
+            rep_p.write_text(
+                json.dumps({
+                    "chunks": {"tu_count": 2, "max_tu_bytes": 512},
+                    "timings_ms": {"compile_ms": 195000.0, "link_ms": 5000.0, "total_ms": 200000.0},
+                }),
+                encoding="utf-8",
+            )
+            bad_spd = pb.check_m21_ir_chunk_packing_and_speedup(
+                root, build_report_path=rep_p, expected_funcs=3, min_tu_count=1, max_tu_count=10
+            )
+            self.assertEqual(bad_spd["status"], "FAIL")
+            self.assertIn("speedup", bad_spd["detail"])
+
+    def test_chunk_equivalence_double_blind(self) -> None:
+        vce = pb._load_vce_module(REPO_ROOT)
+        self.assertIsNotNone(vce)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(
+                REPO_ROOT / "tools" / "lift" / "verify_chunk_equivalence.py",
+                root / "tools" / "lift" / "verify_chunk_equivalence.py",
+            )
+            base_chunks = root / "base_chunks"
+            self._write_mock_chunks(base_chunks, num_chunks=3, mutate_fn=False)
+            snap = vce.build_snapshot(base_chunks, archive_path=None, expected_count=3)
+            snap_p = root / "pre_snap.json"
+            snap_p.write_text(json.dumps(snap), encoding="utf-8")
+
+            # Positive control: repacked from 3 chunks -> 1 chunk with renumbered _ic_c / _ic_sw -> PASS
+            cur_chunks = root / "generated" / "chunks"
+            self._write_mock_chunks(cur_chunks, num_chunks=1, mutate_fn=False)
+            res_ok = pb.check_m21_chunk_equivalence(
+                root, baseline_snapshot_path=snap_p, expected_funcs=3, require_archive=False
+            )
+            self.assertEqual(res_ok["status"], "PASS", res_ok["detail"])
+
+            # Fault injection: single expression changed in L_00515A60 -> 100% caught -> FAIL
+            shutil.rmtree(cur_chunks)
+            self._write_mock_chunks(cur_chunks, num_chunks=1, mutate_fn=True)
+            res_mut = pb.check_m21_chunk_equivalence(
+                root, baseline_snapshot_path=snap_p, expected_funcs=3, require_archive=False
+            )
+            self.assertEqual(res_mut["status"], "FAIL")
+            self.assertIn("L_00515A60", res_mut["detail"])
+
+    def test_bolt_functions_mode_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(
+                REPO_ROOT / "tools" / "debug" / "symbolize_crash.py",
+                root / "tools" / "debug" / "symbolize_crash.py",
+            )
+            chunks_dir = root / "generated" / "chunks"
+            self._write_mock_chunks(chunks_dir, num_chunks=1, mutate_fn=False)
+
+            bid = "deadbeef01234567"
+            sym_dir = root / "build" / "symbols" / bid
+            sym_dir.mkdir(parents=True, exist_ok=True)
+            (sym_dir / "libdw8recomp.so.bolt.unstripped").write_bytes(b"\x7fELF")
+            (sym_dir / "dw8_recomp.fdata").write_text("1 L_00401000 0 10\n1 L_005158A0 0 20\n", encoding="utf-8")
+
+            # Create tiny cross-platform Python wrapper executables for mock llvm-nm and llvm-symbolizer
+            mock_nm_py = root / "mock_nm.py"
+            mock_nm_py.write_text(
+                "import sys\n"
+                "print('0000000000101000 T L_00401000')\n"
+                "print('0000000000102000 T L_005158A0')\n"
+                "print('0000000000103000 T L_00515A60')\n",
+                encoding="utf-8",
+            )
+            mock_sym_py = root / "mock_sym.py"
+            chunk0_str = str((chunks_dir / "dw8_chunk_000.c").resolve()).replace("\\", "/")
+            mock_sym_py.write_text(
+                "import sys\n"
+                "addrs = [a for a in sys.argv[1:] if a.startswith('0x')]\n"
+                "if not addrs:\n"
+                "    addrs = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]\n"
+                "blocks = []\n"
+                "for a in addrs:\n"
+                "    fn = 'L_00401000' if '101000' in a else 'L_005158A0'\n"
+                "    ln = 3 if '101000' in a else 9\n"
+                f"    blocks.append(f'{{fn}}\\n{chunk0_str}:{{ln}}:5')\n"
+                "print('\\n\\n'.join(blocks))\n",
+                encoding="utf-8",
+            )
+            if sys.platform == "win32":
+                nm_cmd = root / "mock_nm.cmd"
+                nm_cmd.write_text(f'@"{sys.executable}" "{mock_nm_py}" %*\r\n', encoding="utf-8")
+                sym_cmd = root / "mock_sym.cmd"
+                sym_cmd.write_text(f'@"{sys.executable}" "{mock_sym_py}" %*\r\n', encoding="utf-8")
+            else:
+                nm_cmd = root / "mock_nm.sh"
+                nm_cmd.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_nm_py}" "$@"\n', encoding="utf-8")
+                nm_cmd.chmod(0o755)
+                sym_cmd = root / "mock_sym.sh"
+                sym_cmd.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{mock_sym_py}" "$@"\n', encoding="utf-8")
+                sym_cmd.chmod(0o755)
+
+            m164b_dir = root / "build" / "android_arm64" / "qemu_test" / "m164b"
+            m164b_dir.mkdir(parents=True, exist_ok=True)
+            (m164b_dir / "bolt_sym.txt").write_text(
+                f"dw8_dump_kind=crash\nbuild_id={bid}\n"
+                "sig=11 si_code=1 si_addr=0xdead0010 si_in_guest=1\n"
+                "tid=1234 thread_name=DW8_Main\nx28_is_guest_base=1\n"
+                "backtrace:\n  #0 pc 0x101000\n  #1 pc 0x102000\n",
+                encoding="utf-8",
+            )
+
+            # Fault 1: bolt_mode == "full" instead of "functions" -> FAIL
+            (sym_dir / "meta.json").write_text(
+                json.dumps({"build_id": bid, "bolt_enabled": True, "bolt_mode": "full"}),
+                encoding="utf-8",
+            )
+            (sym_dir / "bolt.log").write_text(
+                "  74237220 : executed instructions\n  74002626 : executed instructions (-0.3%)\n",
+                encoding="utf-8",
+            )
+            r_mode = pb.check_m21_bolt_functions_and_m164b(
+                root, sym_dir_override=sym_dir, llvm_nm_bin=str(nm_cmd), llvm_sym_bin=str(sym_cmd)
+            )
+            self.assertEqual(r_mode["status"], "FAIL")
+            self.assertIn("bolt_mode", r_mode["detail"])
+
+            # Fault 2: bolt_mode == "functions", but post executed instructions > prebolt -> FAIL
+            (sym_dir / "meta.json").write_text(
+                json.dumps({"build_id": bid, "bolt_enabled": True, "bolt_mode": "functions"}),
+                encoding="utf-8",
+            )
+            (sym_dir / "bolt.log").write_text(
+                "  74237220 : executed instructions\n  75662590 : executed instructions (+1.9%)\n",
+                encoding="utf-8",
+            )
+            r_insns = pb.check_m21_bolt_functions_and_m164b(
+                root, sym_dir_override=sym_dir, llvm_nm_bin=str(nm_cmd), llvm_sym_bin=str(sym_cmd)
+            )
+            self.assertEqual(r_insns["status"], "FAIL")
+            self.assertIn("executed instructions regression", r_insns["detail"])
+
+            # Positive Control: bolt_mode == "functions", post <= prebolt, 2 hot symbols + m164b aligned -> PASS
+            (sym_dir / "bolt.log").write_text(
+                "  74237220 : executed instructions\n  74002626 : executed instructions (-0.3%)\n",
+                encoding="utf-8",
+            )
+            r_ok = pb.check_m21_bolt_functions_and_m164b(
+                root, sym_dir_override=sym_dir, llvm_nm_bin=str(nm_cmd), llvm_sym_bin=str(sym_cmd)
+            )
+            self.assertEqual(r_ok["status"], "PASS", r_ok["detail"])
+
+            # Fault 3: stale m164b build_id -> FAIL
+            (m164b_dir / "bolt_sym.txt").write_text(
+                "dw8_dump_kind=crash\nbuild_id=00000000stalebid\nbacktrace:\n  #0 pc 0x101000\n  #1 pc 0x102000\n",
+                encoding="utf-8",
+            )
+            r_stale = pb.check_m21_bolt_functions_and_m164b(
+                root, sym_dir_override=sym_dir, llvm_nm_bin=str(nm_cmd), llvm_sym_bin=str(sym_cmd)
+            )
+            self.assertEqual(r_stale["status"], "FAIL")
+            self.assertIn("build_id stale", r_stale["detail"])
+
+    def test_mops_regex_lock_double_blind(self) -> None:
+        # 1. Real repo + real ELF double-blind check (runs ELF assembly when NDK/clang available)
+        real_res = pb.check_m21_mops_regex_and_double_blind(REPO_ROOT, sim_kit=None)
+        self.assertEqual(real_res["status"], "PASS", real_res["detail"])
+
+        # 2. Fault injection: revert check_arm64_isa.sh back to legacy (cpy|setg) regex -> MUST FAIL
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            isa_sh = root / "tools" / "android" / "check_arm64_isa.sh"
+            _copy_if_exists(REPO_ROOT / "tools" / "android" / "check_arm64_isa.sh", isa_sh)
+            isa_sh.write_text(
+                isa_sh.read_text(encoding="utf-8").replace(
+                    pb.LOCKED_MOPS_REGEX,
+                    r"^[[:space:]]*(cpy|setg)[a-z0-9]*([[:space:]]|$)",
+                ),
+                encoding="utf-8",
+            )
+            bad_res = pb.check_m21_mops_regex_and_double_blind(root, sim_kit=None, run_elf_probe=False)
+            self.assertEqual(bad_res["status"], "FAIL")
+            self.assertIn("missing locked MOPS regex", bad_res["detail"])
+
+            # Fault injection: sim-kit script missing locked regex -> MUST FAIL
+            _copy_if_exists(REPO_ROOT / "tools" / "android" / "check_arm64_isa.sh", isa_sh)
+            sk = root / "y700-sim-kit"
+            (sk / "tools").mkdir(parents=True, exist_ok=True)
+            (sk / "tools" / "check_y700_arm64_isa.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            bad_sk = pb.check_m21_mops_regex_and_double_blind(root, sim_kit=sk, run_elf_probe=False)
+            self.assertEqual(bad_sk["status"], "FAIL")
+            self.assertIn("check_y700_arm64_isa.sh", bad_sk["detail"])
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:
