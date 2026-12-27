@@ -762,7 +762,7 @@ static uint32_t alloc_d3d_res(uint32_t vtbl, uint32_t backing_bytes, uint32_t w,
     wr32(obj + 0x10, h);
     wr32(obj + 0x14, fmt);
     wr32(obj + 0x18, 1u);          /* refcnt = 1 */
-    wr32(obj + 0x1Cu, 0xFFFFFFFFu); /* glyph_spr = -1 (untagged) */
+    wr32(obj + 0x1Cu, 0xFFFFFFFFu); /* type-specific aux field */
     return obj;
 }
 
@@ -866,7 +866,9 @@ static __attribute__((unused)) uint32_t vk_resolve_surface_id(uint32_t surf_va, 
     if (surf_va == 0u) return 0xFFFFFFFFu; /* explicit D3D9 NULL unbind */
     if (!is_ds && surf_va == g_vk_backbuf_surf_va) return 0u;
     if (is_ds && surf_va == g_vk_def_ds_surf_va) return 0u;
-    if (is_valid_guest_com_va_c(surf_va)) {
+    if (is_valid_guest_com_va_c(surf_va) &&
+        g_vtbl_surface != 0u &&
+        rd32(surf_va + 0x00u) == g_vtbl_surface) {
         uint32_t parent = rd32(surf_va + 0x1Cu);
         if (is_valid_guest_com_va_c(parent)) return parent;
     }
@@ -890,6 +892,7 @@ static void vk_reset_surface_singletons(uint32_t w, uint32_t h, uint32_t fmt, ui
 
 static void d3d9_mip_lock_scrub_obj(uint32_t obj_va);
 static void d3d9_tex_levels_scrub(uint32_t obj_va);
+static void d3d9_glyph_tag_scrub(uint32_t tex_va);
 
 void dw8_d3d9_recycle_guest_obj(uint32_t guest_va) {
     if (!guest_va) return;
@@ -900,6 +903,7 @@ void dw8_d3d9_recycle_guest_obj(uint32_t guest_va) {
     vk_surf0_on_recycle(guest_va);
     d3d9_mip_lock_scrub_obj(guest_va);
     d3d9_tex_levels_scrub(guest_va);
+    d3d9_glyph_tag_scrub(guest_va);
     uint32_t data_va = rd32(guest_va + 0x04u);
     if (data_va) {
         dw8_heap_free(data_va);
@@ -1220,6 +1224,238 @@ static void d3d9_tex_levels_scrub(uint32_t obj_va) {
         }
     }
     pthread_mutex_unlock(&g_tex_levels_mtx);
+}
+
+/* ============================================================================
+ * 4-tier O(1) lock-free Pack-7 glyph tag side-table (WP-A1 / GAP-P0-01)
+ * Keeps guest 32-byte COM header +0x1C free of glyph tag collisions.
+ * ============================================================================ */
+#define DW8_COM_GLYPH_LUT_LEN    ((DW8_COM_ARENA_END - DW8_COM_ARENA_BASE) >> 4) /* 425,984 B = 416 KiB BSS */
+#define DW8_GLYPH_SPR_MIN        114
+#define DW8_GLYPH_SPR_MAX        160
+#define DW8_GLYPH_SPR_BIAS       113 /* spr 114..160 -> tag 1..47 (48 reserved; 0 = untagged) */
+
+#define DW8_GLYPH_OVF_CAP        1024u
+#define DW8_GLYPH_OVF_MAX_PROBE  64u
+#define DW8_GLYPH_OVF_EMPTY      0u
+#define DW8_GLYPH_OVF_TOMBSTONE  0xFFFFFFFFu
+
+_Static_assert(((DW8_COM_ARENA_END - DW8_COM_ARENA_BASE) & 15u) == 0u,
+               "COM arena size must be 16-byte aligned");
+_Static_assert((DW8_GLYPH_OVF_CAP & (DW8_GLYPH_OVF_CAP - 1u)) == 0u,
+               "DW8_GLYPH_OVF_CAP must be a power of two");
+_Static_assert((DW8_GLYPH_SPR_MAX - DW8_GLYPH_SPR_BIAS) <= 48,
+               "Pack-7 glyph tag must fit inside 1..48");
+
+typedef struct {
+    uint32_t tex_va; /* 0 = EMPTY, 0xFFFFFFFFu = TOMBSTONE, else guest VA >= DW8_COM_ARENA_END */
+    int32_t  spr;    /* -1 when empty/tombstone, else 114..160 */
+} dw8_glyph_ovf_entry_t;
+
+static uint32_t              g_glyph_tagged_count    = 0u;
+static uint32_t              g_glyph_overflow_count  = 0u;
+static uint8_t               g_com_glyph_lut[DW8_COM_GLYPH_LUT_LEN];
+static pthread_mutex_t       g_glyph_ovf_mtx         = PTHREAD_MUTEX_INITIALIZER;
+static dw8_glyph_ovf_entry_t g_glyph_overflow[DW8_GLYPH_OVF_CAP];
+static int                   g_glyph_ovf_full_warned = 0;
+
+static int (*g_d3d9_test_glyph_id_cb)(uint32_t w, uint32_t h, uint32_t pitch, const void *bgra) = NULL;
+
+static inline int d3d9_glyph_in_com_arena(uint32_t tex_va) {
+    return (tex_va >= DW8_COM_ARENA_BASE &&
+            tex_va <  DW8_COM_ARENA_END  &&
+            (tex_va & 15u) == 0u);
+}
+
+static inline uint32_t d3d9_glyph_ovf_slot(uint32_t tex_va) {
+    return ((tex_va >> 4) * 2654435761u) >> 22; /* 32 - log2(1024) = 22 */
+}
+
+static int32_t d3d9_glyph_tag_get(uint32_t tex_va) {
+    if (__builtin_expect(tex_va == 0u, 0)) return -1;
+    /* L1: zero-cost early exit when no texture is tagged anywhere */
+    if (__builtin_expect(__atomic_load_n(&g_glyph_tagged_count, __ATOMIC_RELAXED) == 0u, 1)) {
+        return -1;
+    }
+    /* L3: O(1) lock-free direct-mapped LUT for COM arena (6.5 MiB / 16 B = 416 KiB) */
+    if (__builtin_expect(d3d9_glyph_in_com_arena(tex_va), 1)) {
+        uint32_t idx = (tex_va - DW8_COM_ARENA_BASE) >> 4;
+        uint8_t  tag = __atomic_load_n(&g_com_glyph_lut[idx], __ATOMIC_ACQUIRE);
+        return (tag != 0u) ? ((int32_t)tag + DW8_GLYPH_SPR_BIAS) : -1;
+    }
+    /* L4: heap overflow fallback (tex_va >= DW8_COM_ARENA_END), bounded 64-probe tombstone table */
+    if (tex_va < DW8_COM_ARENA_END) return -1;
+    if (__builtin_expect(__atomic_load_n(&g_glyph_overflow_count, __ATOMIC_ACQUIRE) == 0u, 1)) {
+        return -1;
+    }
+    int32_t  res   = -1;
+    uint32_t start = d3d9_glyph_ovf_slot(tex_va);
+    pthread_mutex_lock(&g_glyph_ovf_mtx);
+    for (uint32_t i = 0u; i < DW8_GLYPH_OVF_MAX_PROBE; ++i) {
+        uint32_t idx = (start + i) & (DW8_GLYPH_OVF_CAP - 1u);
+        uint32_t va  = g_glyph_overflow[idx].tex_va;
+        if (va == DW8_GLYPH_OVF_EMPTY) break;          /* probe chain ends; guaranteed absent */
+        if (va == DW8_GLYPH_OVF_TOMBSTONE) continue;   /* keep probing past deleted slot */
+        if (va == tex_va) {
+            res = g_glyph_overflow[idx].spr;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_glyph_ovf_mtx);
+    return res;
+}
+
+static void d3d9_glyph_tag_scrub(uint32_t tex_va) {
+    if (tex_va == 0u) return;
+    if (__atomic_load_n(&g_glyph_tagged_count, __ATOMIC_RELAXED) == 0u) return;
+
+    if (d3d9_glyph_in_com_arena(tex_va)) {
+        uint32_t idx = (tex_va - DW8_COM_ARENA_BASE) >> 4;
+        /* Avoid cache-line write-for-ownership when recycling untagged COM objects */
+        if (__atomic_load_n(&g_com_glyph_lut[idx], __ATOMIC_RELAXED) == 0u) return;
+        uint8_t prev = __atomic_exchange_n(&g_com_glyph_lut[idx], 0u, __ATOMIC_ACQ_REL);
+        if (prev != 0u) {
+            __atomic_fetch_sub(&g_glyph_tagged_count, 1u, __ATOMIC_RELAXED);
+        }
+        return;
+    }
+    if (tex_va < DW8_COM_ARENA_END) return;
+    if (__atomic_load_n(&g_glyph_overflow_count, __ATOMIC_ACQUIRE) == 0u) return;
+
+    uint32_t start = d3d9_glyph_ovf_slot(tex_va);
+    pthread_mutex_lock(&g_glyph_ovf_mtx);
+    for (uint32_t i = 0u; i < DW8_GLYPH_OVF_MAX_PROBE; ++i) {
+        uint32_t idx = (start + i) & (DW8_GLYPH_OVF_CAP - 1u);
+        uint32_t va  = g_glyph_overflow[idx].tex_va;
+        if (va == DW8_GLYPH_OVF_EMPTY) break;
+        if (va == tex_va) {
+            g_glyph_overflow[idx].tex_va = DW8_GLYPH_OVF_TOMBSTONE;
+            g_glyph_overflow[idx].spr    = -1;
+            __atomic_fetch_sub(&g_glyph_overflow_count, 1u, __ATOMIC_RELEASE);
+            __atomic_fetch_sub(&g_glyph_tagged_count,   1u, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_glyph_ovf_mtx);
+}
+
+static void d3d9_glyph_tag_set(uint32_t tex_va, int32_t spr) {
+    if (tex_va == 0u) return;
+    if (spr < DW8_GLYPH_SPR_MIN || spr > DW8_GLYPH_SPR_MAX) {
+        d3d9_glyph_tag_scrub(tex_va);
+        return;
+    }
+    if (d3d9_glyph_in_com_arena(tex_va)) {
+        uint32_t idx  = (tex_va - DW8_COM_ARENA_BASE) >> 4;
+        uint8_t  tag  = (uint8_t)(spr - DW8_GLYPH_SPR_BIAS);
+        uint8_t  prev = __atomic_exchange_n(&g_com_glyph_lut[idx], tag, __ATOMIC_ACQ_REL);
+        if (prev == 0u) {
+            __atomic_fetch_add(&g_glyph_tagged_count, 1u, __ATOMIC_RELAXED);
+        }
+        return;
+    }
+    if (tex_va < DW8_COM_ARENA_END) return;
+
+    uint32_t start      = d3d9_glyph_ovf_slot(tex_va);
+    uint32_t first_tomb = DW8_GLYPH_OVF_CAP;
+    pthread_mutex_lock(&g_glyph_ovf_mtx);
+    for (uint32_t i = 0u; i < DW8_GLYPH_OVF_MAX_PROBE; ++i) {
+        uint32_t idx = (start + i) & (DW8_GLYPH_OVF_CAP - 1u);
+        uint32_t va  = g_glyph_overflow[idx].tex_va;
+        if (va == tex_va) {
+            g_glyph_overflow[idx].spr = spr;
+            pthread_mutex_unlock(&g_glyph_ovf_mtx);
+            return;
+        }
+        if (va == DW8_GLYPH_OVF_TOMBSTONE) {
+            if (first_tomb == DW8_GLYPH_OVF_CAP) first_tomb = idx;
+            continue;
+        }
+        if (va == DW8_GLYPH_OVF_EMPTY) {
+            uint32_t ins = (first_tomb != DW8_GLYPH_OVF_CAP) ? first_tomb : idx;
+            g_glyph_overflow[ins].tex_va = tex_va;
+            g_glyph_overflow[ins].spr    = spr;
+            __atomic_fetch_add(&g_glyph_overflow_count, 1u, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&g_glyph_tagged_count,   1u, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&g_glyph_ovf_mtx);
+            return;
+        }
+    }
+    /* Probe window exhausted: reuse first tombstone if found, otherwise warn once (NO full scan) */
+    if (first_tomb != DW8_GLYPH_OVF_CAP) {
+        g_glyph_overflow[first_tomb].tex_va = tex_va;
+        g_glyph_overflow[first_tomb].spr    = spr;
+        __atomic_fetch_add(&g_glyph_overflow_count, 1u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_glyph_tagged_count,   1u, __ATOMIC_RELAXED);
+    } else if (!g_glyph_ovf_full_warned) {
+        g_glyph_ovf_full_warned = 1;
+        fprintf(stderr,
+                "[d3d9] WARN: g_glyph_overflow[%u] probe window (%u) full; leaving tex=0x%08X untagged\n",
+                DW8_GLYPH_OVF_CAP, DW8_GLYPH_OVF_MAX_PROBE, tex_va);
+    }
+    pthread_mutex_unlock(&g_glyph_ovf_mtx);
+}
+
+/* Single-threaded D3D9 shutdown only (do NOT call from dev_Reset). */
+static void d3d9_glyph_tag_clear_all(void) {
+    for (uint32_t i = 0u; i < DW8_COM_GLYPH_LUT_LEN; ++i) {
+        __atomic_store_n(&g_com_glyph_lut[i], 0u, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_lock(&g_glyph_ovf_mtx);
+    memset(g_glyph_overflow, 0, sizeof(g_glyph_overflow));
+    g_glyph_ovf_full_warned = 0;
+    __atomic_store_n(&g_glyph_overflow_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_glyph_tagged_count,   0u, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_glyph_ovf_mtx);
+}
+
+/* Test/observability accessors for host_pc/smoke_test.c (WP-A1) */
+uint32_t dw8_d3d9_get_glyph_tagged_count(void) {
+    return __atomic_load_n(&g_glyph_tagged_count, __ATOMIC_ACQUIRE);
+}
+uint32_t dw8_d3d9_get_glyph_overflow_count(void) {
+    return __atomic_load_n(&g_glyph_overflow_count, __ATOMIC_ACQUIRE);
+}
+uint64_t dw8_d3d9_get_state_cache_epoch(void) {
+    uint64_t ep;
+    pthread_mutex_lock(&g_sc_mtx);
+    ep = g_sc.epoch;
+    pthread_mutex_unlock(&g_sc_mtx);
+    return ep;
+}
+int32_t dw8_d3d9_test_glyph_tag_get(uint32_t tex_va) {
+    return d3d9_glyph_tag_get(tex_va);
+}
+void dw8_d3d9_test_glyph_tag_set(uint32_t tex_va, int32_t spr) {
+    d3d9_glyph_tag_set(tex_va, spr);
+}
+void dw8_d3d9_test_glyph_tag_scrub(uint32_t tex_va) {
+    d3d9_glyph_tag_scrub(tex_va);
+}
+uint32_t dw8_d3d9_test_glyph_ovf_slot(uint32_t tex_va) {
+    return d3d9_glyph_ovf_slot(tex_va);
+}
+uint32_t dw8_d3d9_test_glyph_ovf_raw_va(uint32_t slot) {
+    uint32_t va = 0u;
+    if (slot < DW8_GLYPH_OVF_CAP) {
+        pthread_mutex_lock(&g_glyph_ovf_mtx);
+        va = g_glyph_overflow[slot].tex_va;
+        pthread_mutex_unlock(&g_glyph_ovf_mtx);
+    }
+    return va;
+}
+int dw8_d3d9_test_glyph_ovf_warned(void) {
+    int w;
+    pthread_mutex_lock(&g_glyph_ovf_mtx);
+    w = g_glyph_ovf_full_warned;
+    pthread_mutex_unlock(&g_glyph_ovf_mtx);
+    return w;
+}
+void dw8_d3d9_test_glyph_tag_clear_all(void) {
+    d3d9_glyph_tag_clear_all();
+}
+void dw8_d3d9_test_set_glyph_id_cb(int (*cb)(uint32_t, uint32_t, uint32_t, const void *)) {
+    g_d3d9_test_glyph_id_cb = cb;
 }
 
 #define DW8_D3D9_MIP_LOCK_CAP 128u
@@ -1570,7 +1806,8 @@ static void tex_UnlockRect(CPU *c) {
 #endif
     if (level > 0u) {
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
-        if (dw8_vk_active_fast() && is_valid_guest_com_va_c(self)) {
+        if (dw8_vk_active_fast() && is_valid_guest_com_va_c(self) &&
+            g_vtbl_texture != 0u && rd32(self + 0x00u) == g_vtbl_texture) {
             uint32_t bsz = 0u;
             uint32_t buf = d3d9_mip_lock_peek(self, level, &bsz);
             if (buf != 0u) {
@@ -1598,11 +1835,17 @@ static void tex_UnlockRect(CPU *c) {
         uint32_t need_sz = 0;
         uint32_t pitch = d3d9_calc_pitch(fmt, w, h, &need_sz);
         (void)pitch;
-        if (fmt == 21u && buf != 0u && w > 0u && w <= 128u && h > 0u && h <= 64u &&
+        if (g_vtbl_texture != 0u && rd32(self + 0x00u) == g_vtbl_texture &&
+            fmt == 21u && buf != 0u && w > 0u && w <= 128u && h > 0u && h <= 64u &&
             (uint64_t)w * (uint64_t)h * 4ull <= (uint64_t)bsz) {
-            int spr = dw8_rp6_identify_pack7_tex(w, h, w * 4u, DW8_PTR(buf));
-            __atomic_store_n((uint32_t *)DW8_PTR(self + 0x1Cu),
-                             (uint32_t)(int32_t)spr, __ATOMIC_RELEASE);
+            int32_t old_spr = d3d9_glyph_tag_get(self);
+            int32_t spr     = __builtin_expect(g_d3d9_test_glyph_id_cb != NULL, 0)
+                              ? (int32_t)g_d3d9_test_glyph_id_cb(w, h, w * 4u, DW8_PTR(buf))
+                              : (int32_t)dw8_rp6_identify_pack7_tex(w, h, w * 4u, DW8_PTR(buf));
+            d3d9_glyph_tag_set(self, spr);
+            if (old_spr != spr) {
+                d3d9_sc_scrub_destroyed_obj(self);
+            }
         }
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
         if (dw8_vk_active_fast() && buf != 0u && w > 0u && h > 0u && need_sz <= bsz) {
@@ -2764,10 +3007,29 @@ static void dev_UpdateTexture(CPU *c) {
 #endif
     (void)self;
     if (is_valid_guest_com_va_c(src) && is_valid_guest_com_va_c(dst)) {
-        uint32_t spr = __atomic_load_n((const uint32_t *)DW8_PTR(src + 0x1Cu), __ATOMIC_RELAXED);
-        __atomic_store_n((uint32_t *)DW8_PTR(dst + 0x1Cu), spr, __ATOMIC_RELEASE);
+        uint32_t src_vtbl = rd32(src + 0x00u);
+        uint32_t dst_vtbl = rd32(dst + 0x00u);
+        if (g_vtbl_texture != 0u &&
+            src_vtbl == g_vtbl_texture &&
+            dst_vtbl == g_vtbl_texture) {
+            int32_t old_spr = d3d9_glyph_tag_get(dst);
+            int32_t src_spr = d3d9_glyph_tag_get(src);
+            d3d9_glyph_tag_set(dst, src_spr);
+            if (old_spr != src_spr) {
+                d3d9_sc_scrub_destroyed_obj(dst);
+            }
+        } else if (g_vtbl_texture != 0u && dst_vtbl == g_vtbl_texture) {
+            int32_t old_spr = d3d9_glyph_tag_get(dst);
+            if (old_spr >= DW8_GLYPH_SPR_MIN && old_spr <= DW8_GLYPH_SPR_MAX) {
+                d3d9_glyph_tag_scrub(dst);
+                d3d9_sc_scrub_destroyed_obj(dst);
+            }
+        }
 #if !defined(DW8_ENABLE_DXVK_NATIVE) && defined(DW8_ENABLE_VK_ADRENO)
-        if (dw8_vk_active_fast()) {
+        if (dw8_vk_active_fast() &&
+            g_vtbl_texture != 0u &&
+            src_vtbl == g_vtbl_texture &&
+            dst_vtbl == g_vtbl_texture) {
             uint32_t sbuf = rd32(src + 0x04u), sbsz = rd32(src + 0x08u);
             uint32_t w = rd32(src + 0x0Cu), h = rd32(src + 0x10u), fmt = rd32(src + 0x14u);
             uint32_t need_sz = 0;
@@ -3187,9 +3449,15 @@ static void dev_GetTexture(CPU *c) {
 }
 static void dev_SetTexture(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), stage = DW8_ARG(c, 1), tex = DW8_ARG(c, 2);
-    if (is_valid_guest_com_va_c(tex)) {
-        int32_t spr = (int32_t)__atomic_load_n((const uint32_t *)DW8_PTR(tex + 0x1Cu), __ATOMIC_ACQUIRE);
-        if (__builtin_expect(spr >= 114 && spr <= 160, 0)) {
+    /* L1: zero-overhead early exit before touching COM header or LUT */
+    if (__builtin_expect(__atomic_load_n(&g_glyph_tagged_count, __ATOMIC_RELAXED) != 0u, 0) &&
+        is_valid_guest_com_va_c(tex) &&
+        /* L2: COM header hot cache-line filter (2D D3DFMT_A8R8G8B8 = 21 only) */
+        rd32(tex + 0x00u) == g_vtbl_texture &&
+        rd32(tex + 0x14u) == 21u) {
+        /* L3/L4: O(1) lock-free COM LUT, or bounded 64-probe overflow tombstone table */
+        int32_t spr = d3d9_glyph_tag_get(tex);
+        if (__builtin_expect(spr >= DW8_GLYPH_SPR_MIN && spr <= DW8_GLYPH_SPR_MAX, 0)) {
             tex = rp6_glyph_get_or_create_tex(self, tex, spr);
         }
     }
@@ -4769,6 +5037,7 @@ void dw8_d3d9_shutdown(void) {
     pthread_mutex_unlock(&g_vk_fmv_mtx);
 #endif
     dw8_d3d9_ctab_shutdown();
+    d3d9_glyph_tag_clear_all();
 
     g_vtbl_surface    = 0;
     g_vtbl_texture    = 0;

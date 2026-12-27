@@ -40,7 +40,19 @@ __attribute__((weak)) extern uint32_t dw8_seh_get_safeseh_count(void);
 #include <unistd.h>
 #include <zlib.h>
 
-extern void dw8_d3d9_get_state_filter_stats(uint64_t *out_calls, uint64_t *out_hits);
+extern void     dw8_d3d9_get_state_filter_stats(uint64_t *out_calls, uint64_t *out_hits);
+extern void     dw8_d3d9_shutdown(void);
+extern uint32_t dw8_d3d9_get_glyph_tagged_count(void);
+extern uint32_t dw8_d3d9_get_glyph_overflow_count(void);
+extern uint64_t dw8_d3d9_get_state_cache_epoch(void);
+extern int32_t  dw8_d3d9_test_glyph_tag_get(uint32_t tex_va);
+extern void     dw8_d3d9_test_glyph_tag_set(uint32_t tex_va, int32_t spr);
+extern void     dw8_d3d9_test_glyph_tag_scrub(uint32_t tex_va);
+extern uint32_t dw8_d3d9_test_glyph_ovf_slot(uint32_t tex_va);
+extern uint32_t dw8_d3d9_test_glyph_ovf_raw_va(uint32_t slot);
+extern int      dw8_d3d9_test_glyph_ovf_warned(void);
+extern void     dw8_d3d9_test_glyph_tag_clear_all(void);
+extern void     dw8_d3d9_test_set_glyph_id_cb(int (*cb)(uint32_t, uint32_t, uint32_t, const void *));
 
 /* ---- Stub lifted function table for standalone smoke testing ---- */
 static uint32_t g_microtask_sum = 0;
@@ -196,10 +208,443 @@ const uint32_t g_dw8_lifted_count = 3u;
     } \
 } while (0)
 
+/* ---- WP-A1 (GAP-P0-01): D3D9 +0x1C header collision & 4-tier glyph LUT test ---- */
+static uint64_t wp_a1_fnv1a64(uint32_t w, uint32_t h, uint32_t pitch, const void *px) {
+    uint64_t hash = 0xCBF29CE484222325ULL;
+    const uint8_t *rows = (const uint8_t *)px;
+    uint32_t row_bytes = w * 4u;
+    for (uint32_t y = 0u; y < h; ++y) {
+        const uint8_t *p = rows + (size_t)y * (size_t)pitch;
+        for (uint32_t x = 0u; x < row_bytes; ++x) {
+            hash ^= (uint64_t)p[x];
+            hash *= 0x100000001B3ULL;
+        }
+    }
+    return hash;
+}
+
+static uint64_t g_wp_a1_target_hash = 0ull;
+static int wp_a1_glyph_id_cb(uint32_t w, uint32_t h, uint32_t pitch, const void *px) {
+    if (w == 32u && h == 32u && px != NULL) {
+        uint64_t hval = wp_a1_fnv1a64(w, h, pitch, px);
+        /* Match real Pack-7 #114 hash (0x4B55E2BB119DF1CEULL) or test sentinel hash */
+        if (hval == 0x4B55E2BB119DF1CEULL || (g_wp_a1_target_hash != 0ull && hval == g_wp_a1_target_hash)) {
+            return 114;
+        }
+    }
+    return -1;
+}
+
+static uint64_t wp_a1_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static int wp_a1_cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void wp_a1_release(CPU *c, uint32_t obj) {
+    if (!obj) return;
+    uint32_t fn = rd32(rd32(obj) + 2u * 4u);
+    push32(c, obj);
+    push32(c, 0x00401500u);
+    dispatch(c, fn);
+}
+
+static uint32_t wp_a1_create_tex2d(CPU *c, uint32_t dev, uint32_t w, uint32_t h, uint32_t fmt) {
+    uint32_t out_va = dw8_heap_alloc(4u, 1);
+    uint32_t fn = rd32(rd32(dev) + 23u * 4u);
+    push32(c, 0u); push32(c, out_va); push32(c, 1u /* D3DPOOL_MANAGED */);
+    push32(c, fmt); push32(c, 0u); push32(c, 1u); push32(c, h); push32(c, w);
+    push32(c, dev); push32(c, 0x00401504u);
+    dispatch(c, fn);
+    uint32_t tex = rd32(out_va);
+    dw8_heap_free(out_va);
+    return tex;
+}
+
+static uint32_t wp_a1_create_voltex(CPU *c, uint32_t dev, uint32_t w, uint32_t h, uint32_t depth, uint32_t fmt) {
+    uint32_t out_va = dw8_heap_alloc(4u, 1);
+    uint32_t fn = rd32(rd32(dev) + 24u * 4u);
+    push32(c, 0u); push32(c, out_va); push32(c, 1u /* D3DPOOL_MANAGED */);
+    push32(c, fmt); push32(c, 0u); push32(c, 1u); push32(c, depth); push32(c, h); push32(c, w);
+    push32(c, dev); push32(c, 0x00401508u);
+    dispatch(c, fn);
+    uint32_t vt = rd32(out_va);
+    dw8_heap_free(out_va);
+    return vt;
+}
+
+static uint32_t wp_a1_create_cubetex(CPU *c, uint32_t dev, uint32_t edge, uint32_t fmt) {
+    uint32_t out_va = dw8_heap_alloc(4u, 1);
+    uint32_t fn = rd32(rd32(dev) + 25u * 4u);
+    push32(c, 0u); push32(c, out_va); push32(c, 1u /* D3DPOOL_MANAGED */);
+    push32(c, fmt); push32(c, 0u); push32(c, 1u); push32(c, edge);
+    push32(c, dev); push32(c, 0x0040150Cu);
+    dispatch(c, fn);
+    uint32_t ct = rd32(out_va);
+    dw8_heap_free(out_va);
+    return ct;
+}
+
+static uint32_t wp_a1_vol_get_depth(CPU *c, uint32_t vt, uint32_t level) {
+    uint32_t desc_va = dw8_heap_alloc(32u, 1);
+    uint32_t fn = rd32(rd32(vt) + 17u * 4u);
+    push32(c, desc_va); push32(c, level); push32(c, vt);
+    push32(c, 0x00401510u);
+    dispatch(c, fn);
+    uint32_t depth = rd32(desc_va + 24u);
+    dw8_heap_free(desc_va);
+    return depth;
+}
+
+static void wp_a1_update_tex(CPU *c, uint32_t dev, uint32_t src, uint32_t dst) {
+    uint32_t fn = rd32(rd32(dev) + 31u * 4u);
+    push32(c, dst); push32(c, src); push32(c, dev);
+    push32(c, 0x00401514u);
+    dispatch(c, fn);
+}
+
+static void wp_a1_set_tex(CPU *c, uint32_t dev, uint32_t stage, uint32_t tex) {
+    uint32_t fn = rd32(rd32(dev) + 65u * 4u);
+    push32(c, tex); push32(c, stage); push32(c, dev);
+    push32(c, 0x00401518u);
+    dispatch(c, fn);
+}
+
+static uint32_t wp_a1_get_tex(CPU *c, uint32_t dev, uint32_t stage) {
+    uint32_t out_va = dw8_heap_alloc(4u, 1);
+    uint32_t fn = rd32(rd32(dev) + 64u * 4u);
+    push32(c, out_va); push32(c, stage); push32(c, dev);
+    push32(c, 0x0040151Cu);
+    dispatch(c, fn);
+    uint32_t tex = rd32(out_va);
+    dw8_heap_free(out_va);
+    return tex;
+}
+
+static void wp_a1_fill_and_unlock_tex2d(CPU *c, uint32_t tex, uint32_t w, uint32_t h, uint8_t pattern) {
+    uint32_t lr_va = dw8_heap_alloc(8u, 1);
+    uint32_t fn_lock   = rd32(rd32(tex) + 19u * 4u);
+    uint32_t fn_unlock = rd32(rd32(tex) + 20u * 4u);
+    push32(c, 0u); push32(c, 0u); push32(c, lr_va); push32(c, 0u); push32(c, tex);
+    push32(c, 0x00401520u);
+    dispatch(c, fn_lock);
+    uint32_t pitch = rd32(lr_va + 0u);
+    uint32_t bits  = rd32(lr_va + 4u);
+    dw8_heap_free(lr_va);
+    if (bits != 0u) {
+        for (uint32_t y = 0u; y < h; ++y) {
+            memset(DW8_PTR(bits + y * pitch), (int)(pattern ? (pattern + (y & 7u)) : 0u), (size_t)w * 4u);
+        }
+    }
+    push32(c, 0u); push32(c, tex);
+    push32(c, 0x00401524u);
+    dispatch(c, fn_unlock);
+}
+
+static void wp_a1_reset_dev(CPU *c, uint32_t dev) {
+    uint32_t pp_va = dw8_heap_alloc(64u, 1);
+    wr32(pp_va + 0x00u, 320u);
+    wr32(pp_va + 0x04u, 240u);
+    wr32(pp_va + 0x08u, 21u);
+    wr32(pp_va + 0x0Cu, 1u);
+    wr32(pp_va + 0x20u, 1u); /* windowed */
+    wr32(pp_va + 0x24u, 1u); /* EnableAutoDepthStencil */
+    wr32(pp_va + 0x28u, 75u);
+    uint32_t fn = rd32(rd32(dev) + 16u * 4u);
+    push32(c, pp_va); push32(c, dev);
+    push32(c, 0x00401528u);
+    dispatch(c, fn);
+    dw8_heap_free(pp_va);
+}
+
+static int test_d3d9_com_header_no_glyph_collision(CPU *cpu, uint32_t dev_obj) {
+    printf("=== WP-A1: test_d3d9_com_header_no_glyph_collision ===\n");
+    uint32_t esp0 = cpu->esp;
+    int saved_layout = dw8_ui_get_glyph_layout();
+    dw8_ui_set_glyph_layout(DW8_UI_GLYPH_LAYOUT_XBOX);
+    dw8_d3d9_test_glyph_tag_clear_all();
+    CHECK(dw8_d3d9_get_glyph_tagged_count() == 0u && dw8_d3d9_get_glyph_overflow_count() == 0u,
+          "WP-A1 init: glyph LUT and overflow counts are 0");
+
+    /* Group 1: VolumeTexture boundary depths (114 / 128 / 160) */
+    const uint32_t test_depths[3] = {114u, 128u, 160u};
+    uint32_t vts[3] = {0u, 0u, 0u};
+    for (int i = 0; i < 3; ++i) {
+        vts[i] = wp_a1_create_voltex(cpu, dev_obj, 8u, 8u, test_depths[i], 21u);
+        wp_a1_set_tex(cpu, dev_obj, 0u, vts[i]);
+        uint32_t got = wp_a1_get_tex(cpu, dev_obj, 0u);
+        uint32_t d = wp_a1_vol_get_depth(cpu, vts[i], 0u);
+        wp_a1_release(cpu, got);
+        CHECK(vts[i] != 0u && got == vts[i] && d == test_depths[i] &&
+              dw8_d3d9_test_glyph_tag_get(vts[i]) == -1,
+              "WP-A1 G1: VolumeTexture depth 114/128/160 not misidentified as Pack-7 glyph");
+    }
+
+    /* Group 2: dev_UpdateTexture cross-type isolation */
+    uint32_t vt64 = wp_a1_create_voltex(cpu, dev_obj, 8u, 8u, 64u, 21u);
+    uint32_t t2d  = wp_a1_create_tex2d(cpu, dev_obj, 32u, 32u, 21u);
+    wp_a1_update_tex(cpu, dev_obj, vts[1] /* depth=128 */, vt64);
+    CHECK(wp_a1_vol_get_depth(cpu, vt64, 0u) == 64u && rd32(vt64 + 0x1Cu) == 64u,
+          "WP-A1 G2a: UpdateTexture(voltex_128, voltex_64) preserves depth 64");
+    wp_a1_update_tex(cpu, dev_obj, vts[1] /* depth=128 */, t2d);
+    CHECK(rd32(t2d + 0x1Cu) == 0xFFFFFFFFu &&
+          dw8_d3d9_test_glyph_tag_get(t2d) == -1 &&
+          dw8_d3d9_get_glyph_tagged_count() == 0u,
+          "WP-A1 G2b: UpdateTexture(voltex_128, tex2d_32x32) does not taint tex2d");
+
+    /* Group 3: CubeTexture immunity */
+    uint32_t cube = wp_a1_create_cubetex(cpu, dev_obj, 16u, 21u);
+    CHECK(rd32(cube + 0x1Cu) == 0xFFFFFFFFu, "WP-A1 G3a: CubeTexture +0x1C starts at 0xFFFFFFFF");
+    wp_a1_update_tex(cpu, dev_obj, vts[1] /* depth=128 */, cube);
+    CHECK(rd32(cube + 0x1Cu) == 0xFFFFFFFFu && dw8_d3d9_test_glyph_tag_get(cube) == -1,
+          "WP-A1 G3b: UpdateTexture(voltex_128, cube) does not corrupt CubeTexture +0x1C");
+
+    /* Group 4: Pack-7 #114 Texture2D replacement, dev_Reset retention, and g_sc.epoch bump */
+    uint8_t zero_buf[32u * 32u * 4u];
+    uint8_t pat_buf[32u * 32u * 4u];
+    memset(zero_buf, 0, sizeof(zero_buf));
+    for (uint32_t y = 0u; y < 32u; ++y) {
+        memset(pat_buf + y * 128u, (int)(0xA0u + (y & 7u)), 128u);
+    }
+    CHECK(dw8_ui_identify_pack7_tex(32u, 32u, 128u, zero_buf) == -1,
+          "WP-A1 G4a: Real dw8_ui_identify_pack7_tex rejects zeroed 32x32 texture");
+
+    g_wp_a1_target_hash = wp_a1_fnv1a64(32u, 32u, 128u, pat_buf);
+    dw8_d3d9_test_set_glyph_id_cb(wp_a1_glyph_id_cb);
+    uint64_t ep0 = dw8_d3d9_get_state_cache_epoch();
+    wp_a1_fill_and_unlock_tex2d(cpu, t2d, 32u, 32u, 0xA0u);
+    uint64_t ep1 = dw8_d3d9_get_state_cache_epoch();
+    CHECK(rd32(t2d + 0x1Cu) == 0xFFFFFFFFu &&
+          dw8_d3d9_get_glyph_tagged_count() == 1u &&
+          dw8_d3d9_test_glyph_tag_get(t2d) == 114 &&
+          ep1 > ep0,
+          "WP-A1 G4b: Pack-7 #114 unlock keeps +0x1C==0xFFFFFFFF, sets LUT tag=114, bumps g_sc.epoch");
+
+    /* Verify Texture2D -> VolumeTexture/CubeTexture cross-type UpdateTexture ignores tagged src */
+    wp_a1_update_tex(cpu, dev_obj, t2d, vt64);
+    wp_a1_update_tex(cpu, dev_obj, t2d, cube);
+    CHECK(wp_a1_vol_get_depth(cpu, vt64, 0u) == 64u &&
+          rd32(cube + 0x1Cu) == 0xFFFFFFFFu &&
+          dw8_d3d9_test_glyph_tag_get(vt64) == -1 &&
+          dw8_d3d9_test_glyph_tag_get(cube) == -1,
+          "WP-A1 G2c/G3c: UpdateTexture(tagged tex2d -> vol/cube) does not leak glyph tag");
+
+    /* Verify Texture2D -> Texture2D copies tag via side-table (not +0x1C), and vol->tex2d scrubs dst */
+    uint32_t t2d_dst = wp_a1_create_tex2d(cpu, dev_obj, 32u, 32u, 21u);
+    wp_a1_update_tex(cpu, dev_obj, t2d, t2d_dst);
+    CHECK(rd32(t2d_dst + 0x1Cu) == 0xFFFFFFFFu &&
+          dw8_d3d9_test_glyph_tag_get(t2d_dst) == 114 &&
+          dw8_d3d9_get_glyph_tagged_count() == 2u,
+          "WP-A1 G2d: UpdateTexture(tex2d -> tex2d) copies tag via LUT while +0x1C stays 0xFFFFFFFF");
+    wp_a1_update_tex(cpu, dev_obj, vts[1], t2d_dst);
+    CHECK(dw8_d3d9_test_glyph_tag_get(t2d_dst) == -1 &&
+          dw8_d3d9_get_glyph_tagged_count() == 1u,
+          "WP-A1 G2e: UpdateTexture(voltex_128 -> tagged tex2d) scrubs dst tag cleanly");
+
+    wp_a1_set_tex(cpu, dev_obj, 0u, t2d);
+    uint32_t rep = wp_a1_get_tex(cpu, dev_obj, 0u);
+    wp_a1_release(cpu, rep);
+    CHECK(rep != 0u && rep != t2d,
+          "WP-A1 G4c: SetTexture/GetTexture replaces tagged Pack-7 #114 Texture2D");
+
+    /* Verify dev_Reset preserves source LUT tag */
+    wp_a1_reset_dev(cpu, dev_obj);
+    CHECK(dw8_d3d9_get_glyph_tagged_count() == 1u &&
+          dw8_d3d9_test_glyph_tag_get(t2d) == 114,
+          "WP-A1 G4d: dev_Reset preserves LUT tag for surviving managed Texture2D");
+
+    /* Zero out t2d and re-unlock: must clear tag, bump g_sc.epoch, return original tex2d */
+    uint64_t ep2 = dw8_d3d9_get_state_cache_epoch();
+    wp_a1_fill_and_unlock_tex2d(cpu, t2d, 32u, 32u, 0x00u);
+    uint64_t ep3 = dw8_d3d9_get_state_cache_epoch();
+    wp_a1_set_tex(cpu, dev_obj, 0u, t2d);
+    uint32_t orig_got = wp_a1_get_tex(cpu, dev_obj, 0u);
+    wp_a1_release(cpu, orig_got);
+    CHECK(dw8_d3d9_get_glyph_tagged_count() == 0u &&
+          dw8_d3d9_test_glyph_tag_get(t2d) == -1 &&
+          ep3 > ep2 &&
+          orig_got == t2d,
+          "WP-A1 G4e: Re-unlocking cleared tex2d scrubs tag, bumps g_sc.epoch, restores original tex2d");
+
+    /* Group 5: Recycled COM slot reuse */
+    wp_a1_fill_and_unlock_tex2d(cpu, t2d, 32u, 32u, 0xA0u);
+    CHECK(dw8_d3d9_get_glyph_tagged_count() == 1u, "WP-A1 G5a: tagged tex2d prior to release");
+    uint32_t old_t2d_va = t2d;
+    wp_a1_set_tex(cpu, dev_obj, 0u, 0u);
+    wp_a1_release(cpu, t2d);
+    CHECK(dw8_d3d9_get_glyph_tagged_count() == 0u &&
+          dw8_d3d9_test_glyph_tag_get(old_t2d_va) == -1,
+          "WP-A1 G5b: releasing tagged tex2d scrubs LUT tag immediately");
+    uint32_t reused = wp_a1_create_voltex(cpu, dev_obj, 8u, 8u, 128u, 21u);
+    wp_a1_set_tex(cpu, dev_obj, 0u, reused);
+    uint32_t reused_got = wp_a1_get_tex(cpu, dev_obj, 0u);
+    wp_a1_release(cpu, reused_got);
+    CHECK(reused == old_t2d_va &&
+          dw8_d3d9_test_glyph_tag_get(reused) == -1 &&
+          dw8_d3d9_get_glyph_tagged_count() == 0u &&
+          wp_a1_vol_get_depth(cpu, reused, 0u) == 128u &&
+          reused_got == reused,
+          "WP-A1 G5c: recycled COM slot reused as VolumeTexture(128) has no stale glyph tag");
+
+    dw8_d3d9_test_set_glyph_id_cb(NULL);
+    g_wp_a1_target_hash = 0ull;
+
+    /* Group 6a: 1,000,000 untagged A8R8G8B8 2D dev_SetTexture calls microbenchmark */
+    {
+        const uint32_t N = 1000000u;
+        const int ROUNDS = 5;
+        uint32_t fn_set = rd32(rd32(dev_obj) + 65u * 4u);
+        uint32_t bench_untagged = wp_a1_create_tex2d(cpu, dev_obj, 64u, 64u, 21u);
+        uint32_t bench_tagged   = wp_a1_create_tex2d(cpu, dev_obj, 32u, 32u, 21u);
+        uint64_t t_base[5], t_act[5];
+
+        /* Warm up state cache on stage 0 with bench_untagged */
+        wp_a1_set_tex(cpu, dev_obj, 0u, bench_untagged);
+        for (uint32_t i = 0u; i < 10000u; ++i) {
+            push32(cpu, bench_untagged); push32(cpu, 0u); push32(cpu, dev_obj);
+            push32(cpu, 0x00401530u); dispatch(cpu, fn_set);
+        }
+
+        for (int r = 0; r < ROUNDS; ++r) {
+            /* Baseline: g_glyph_tagged_count == 0 (L1 early exit / zero-lookup baseline) */
+            dw8_d3d9_test_glyph_tag_scrub(bench_tagged);
+            uint64_t t0 = wp_a1_mono_ns();
+            for (uint32_t i = 0u; i < N; ++i) {
+                push32(cpu, bench_untagged); push32(cpu, 0u); push32(cpu, dev_obj);
+                push32(cpu, 0x00401530u); dispatch(cpu, fn_set);
+            }
+            uint64_t t1 = wp_a1_mono_ns();
+            t_base[r] = t1 - t0;
+
+            /* Active: g_glyph_tagged_count == 1 (disables L1, forces L2+L3 lookup on every call) */
+            dw8_d3d9_test_glyph_tag_set(bench_tagged, 114);
+            uint64_t t2 = wp_a1_mono_ns();
+            for (uint32_t i = 0u; i < N; ++i) {
+                push32(cpu, bench_untagged); push32(cpu, 0u); push32(cpu, dev_obj);
+                push32(cpu, 0x00401530u); dispatch(cpu, fn_set);
+            }
+            uint64_t t3 = wp_a1_mono_ns();
+            t_act[r] = t3 - t2;
+        }
+        dw8_d3d9_test_glyph_tag_scrub(bench_tagged);
+        wp_a1_set_tex(cpu, dev_obj, 0u, 0u);
+        wp_a1_release(cpu, bench_tagged);
+        wp_a1_release(cpu, bench_untagged);
+
+        qsort(t_base, ROUNDS, sizeof(uint64_t), wp_a1_cmp_u64);
+        qsort(t_act,  ROUNDS, sizeof(uint64_t), wp_a1_cmp_u64);
+        double base_ns  = (double)t_base[ROUNDS / 2] / (double)N;
+        double act_ns   = (double)t_act[ROUNDS / 2]  / (double)N;
+        double delta_ns = act_ns - base_ns;
+        double delta_pct = (base_ns > 0.0) ? (delta_ns / base_ns) * 100.0 : 0.0;
+        printf("  [WP-A1 BENCH] 1M untagged A8R8G8B8 2D dev_SetTexture (5-round median): "
+               "base=%.2f ns/call, active=%.2f ns/call, delta=%+.2f ns/call (%+.2f%%)\n",
+               base_ns, act_ns, delta_ns, delta_pct);
+        /* Note: Under ASan/UBSan builds timing is instrumentation-bound; assert hard gate in -O3 */
+#if defined(__SANITIZE_ADDRESS__)
+        printf("  [WP-A1 BENCH] (ASan build detected; hard timing gate enforced in -O3 build)\n");
+#elif defined(__has_feature) && __has_feature(address_sanitizer)
+        printf("  [WP-A1 BENCH] (ASan build detected; hard timing gate enforced in -O3 build)\n");
+#else
+        CHECK(delta_pct < 5.0 || delta_ns < 3.0,
+              "WP-A1 G6a: dev_SetTexture L2/L3 overhead < 5% or < 3 ns/call");
+#endif
+    }
+
+    /* Group 6b: 65-collision g_glyph_overflow tombstone test (T0..T64) */
+    {
+        dw8_d3d9_test_glyph_tag_clear_all();
+        uint32_t target_slot = dw8_d3d9_test_glyph_ovf_slot(DW8_HEAP_BASE);
+        uint32_t coll[65];
+        uint32_t found = 0u;
+        for (uint32_t va = DW8_HEAP_BASE; va < DW8_HEAP_END && found < 65u; va += 16u) {
+            if (dw8_d3d9_test_glyph_ovf_slot(va) == target_slot) {
+                coll[found++] = va;
+            }
+        }
+        CHECK(found == 65u, "WP-A1 G6b-0: constructed 65 colliding overflow VAs >= DW8_COM_ARENA_END");
+
+        /* (1) Insert T0, T1, T2; scrub T1 -> tombstone; T2 still hits */
+        dw8_d3d9_test_glyph_tag_set(coll[0], 114);
+        dw8_d3d9_test_glyph_tag_set(coll[1], 115);
+        dw8_d3d9_test_glyph_tag_set(coll[2], 116);
+        CHECK(dw8_d3d9_get_glyph_overflow_count() == 3u &&
+              dw8_d3d9_get_glyph_tagged_count() == 3u &&
+              dw8_d3d9_test_glyph_tag_get(coll[2]) == 116,
+              "WP-A1 G6b-1a: inserted T0..T2 into overflow probe chain");
+
+        dw8_d3d9_test_glyph_tag_scrub(coll[1]);
+        uint32_t slot1 = (target_slot + 1u) & 1023u;
+        CHECK(dw8_d3d9_test_glyph_ovf_raw_va(slot1) == 0xFFFFFFFFu &&
+              dw8_d3d9_get_glyph_overflow_count() == 2u &&
+              dw8_d3d9_get_glyph_tagged_count() == 2u &&
+              dw8_d3d9_test_glyph_tag_get(coll[1]) == -1 &&
+              dw8_d3d9_test_glyph_tag_get(coll[2]) == 116,
+              "WP-A1 G6b-1b: scrub(T1) writes TOMBSTONE without breaking T2 lookup");
+
+        /* (2) Insert T3 -> reuses tombstone slot1 */
+        dw8_d3d9_test_glyph_tag_set(coll[3], 117);
+        CHECK(dw8_d3d9_test_glyph_ovf_raw_va(slot1) == coll[3] &&
+              dw8_d3d9_test_glyph_tag_get(coll[3]) == 117 &&
+              dw8_d3d9_get_glyph_overflow_count() == 3u &&
+              dw8_d3d9_get_glyph_tagged_count() == 3u,
+              "WP-A1 G6b-2: insert(T3) reuses TOMBSTONE slot and preserves exact counts");
+
+        /* (3) Fill remaining 61 slots (total 64 live entries filling probe window 0..63),
+         * then insert 65th colliding VA (coll[1] recycled as 65th unique VA) -> warns once & returns -1 */
+        for (uint32_t i = 4u; i < 65u; ++i) {
+            int32_t spr = 114 + (int32_t)(i % 47u);
+            dw8_d3d9_test_glyph_tag_set(coll[i], spr);
+        }
+        CHECK(dw8_d3d9_get_glyph_overflow_count() == 64u &&
+              dw8_d3d9_get_glyph_tagged_count() == 64u &&
+              dw8_d3d9_test_glyph_ovf_warned() == 0,
+              "WP-A1 G6b-3a: filled all 64 overflow probe slots without warning");
+
+        dw8_d3d9_test_glyph_tag_set(coll[1], 120); /* 65th distinct VA in full 64-probe window */
+        CHECK(dw8_d3d9_test_glyph_ovf_warned() == 1 &&
+              dw8_d3d9_test_glyph_tag_get(coll[1]) == -1 &&
+              dw8_d3d9_get_glyph_overflow_count() == 64u &&
+              dw8_d3d9_get_glyph_tagged_count() == 64u,
+              "WP-A1 G6b-3b: 65th collision warns once, leaves untagged (-1), no full-table scan");
+
+        /* (4) Scrub all 64 live entries -> counts return strictly to 0 */
+        dw8_d3d9_test_glyph_tag_scrub(coll[0]);
+        dw8_d3d9_test_glyph_tag_scrub(coll[2]);
+        dw8_d3d9_test_glyph_tag_scrub(coll[3]);
+        for (uint32_t i = 4u; i < 65u; ++i) {
+            dw8_d3d9_test_glyph_tag_scrub(coll[i]);
+        }
+        CHECK(dw8_d3d9_get_glyph_overflow_count() == 0u &&
+              dw8_d3d9_get_glyph_tagged_count() == 0u,
+              "WP-A1 G6b-4: scrubbing all 64 overflow entries returns both counts to 0");
+    }
+
+    wp_a1_release(cpu, t2d_dst);
+    wp_a1_release(cpu, cube);
+    wp_a1_release(cpu, vt64);
+    wp_a1_release(cpu, reused);
+    for (int i = 0; i < 3; ++i) wp_a1_release(cpu, vts[i]);
+    dw8_ui_set_glyph_layout(saved_layout);
+    CHECK(cpu->esp == esp0, "WP-A1 exact ESP balance restored");
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    const char *exe_path = (argc > 1)
-        ? argv[1]
-        : "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8/Launch.exe";
+    const char *exe_path = "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8/Launch.exe";
+    const char *only_test = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--test") == 0 && i + 1 < argc) {
+            only_test = argv[++i];
+        } else {
+            exe_path = argv[i];
+        }
+    }
 
     /* Default to 4-thread VCOMP pool for deterministic MT smoke testing unless overridden */
     setenv("DW8_VCOMP_THREADS", "4", 0);
@@ -287,6 +732,18 @@ int main(int argc, char **argv) {
     dispatch(&cpu, fn_present);
     CHECK(cpu.eax == DW8_S_OK && cpu.esp == esp0,
           "IDirect3DDevice9::Present succeeded with exact ESP balance");
+
+    /* 6b. WP-A1 D3D9 +0x1C header collision & 4-tier lock-free glyph LUT verification */
+    if (test_d3d9_com_header_no_glyph_collision(&cpu, dev_obj) != 0) {
+        return 1;
+    }
+    if (only_test && strcmp(only_test, "d3d9_com_header_no_glyph_collision") == 0) {
+        dw8_d3d9_shutdown();
+        dw8_dispatch_shutdown();
+        dw8_mem_shutdown();
+        printf("=== TEST %s PASSED ===\n", only_test);
+        return 0;
+    }
 
     /* 7. Test d3dx9_43.dll!D3DXMatrixMultiply wired to d3dx9_math.cpp */
     uint32_t m_a = dw8_heap_alloc(64, 1);
@@ -1246,7 +1703,7 @@ int main(int argc, char **argv) {
         dw8_ui_set_glyph_layout(saved_glyph);
 
 #ifdef DW8_ENABLE_KTGL_HOOK
-        /* M3: ktgl_hook 5-pass classification, 16:10 Hor+ projection, dirty UBO coalescing */
+        /* M3: ktgl_hook 5-pass classification, 16:10 viewport (pending Phase B Vert+), dirty UBO coalescing */
         CHECK(dw8_ktgl_hook_init() >= 0, "M3 ktgl_hook initialized");
         dw8_ktgl_begin_frame(3040u, 1904u);
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_SHADOW_LSP);
@@ -1256,7 +1713,7 @@ int main(int argc, char **argv) {
             proj_in[0] = 1.0f; proj_in[5] = 1.7777778f; proj_in[10] = 1.0f; proj_in[11] = 1.0f; proj_in[14] = -0.1f;
             int fixed = dw8_ktgl_on_set_transform(3u /* D3DTS_PROJECTION */, proj_in, proj_out);
             CHECK(fixed == 0 && proj_out[0] == proj_in[0],
-                  "M3 ktgl_hook keeps 16:10 Hor+ disabled by default for deferred lighting alignment");
+                  "M3 ktgl_hook keeps 16:10 projection override (pending Phase B Vert+) disabled by default for deferred lighting alignment");
         }
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_EFFECT);
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_POST_EFFECT);
