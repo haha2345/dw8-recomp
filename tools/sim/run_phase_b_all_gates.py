@@ -3986,11 +3986,375 @@ def _run_m2_2_checks(ctx: dict) -> List[dict]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# M2.5 Checks: 16:10 Vert+ Source Camera Probe, DIRECT_CALL_WRAPPERS Hook,
+#              25,899-Function Deterministic Re-Lift Equivalence & Live dzn
+#              Center 3040x1710 SSIM + MENU_2D |ΔY| + Lavapipe VVL
+# ---------------------------------------------------------------------------
+
+def check_m25_cam_probe_and_wrapper_wiring(repo_root: Path) -> dict:
+    errs: List[str] = []
+    probe_p = repo_root / "tests" / "fixtures" / "phase_b_cam_probe.json"
+    lift_p = repo_root / "tools" / "lift" / "dw8_lift.py"
+    kh_p = repo_root / "runtime" / "ktgl_hook" / "ktgl_hook.h"
+    kc_p = repo_root / "runtime" / "ktgl_hook" / "ktgl_hook.cpp"
+    sm_p = repo_root / "host_pc" / "smoke_test.c"
+    spv_h = repo_root / "tools" / "shader_lift" / "sm3_spv_emit.h"
+
+    for req in (probe_p, lift_p, kh_p, kc_p, sm_p, spv_h):
+        if not req.is_file():
+            errs.append(f"missing {req.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.5", "cam_probe_and_vert_plus_wrapper_wiring", False, detail="; ".join(errs), scope_tier="core")
+
+    total_calls = 0
+    try:
+        pdata = json.loads(probe_p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        errs.append(f"invalid phase_b_cam_probe.json: {exc}")
+        pdata = None
+
+    if isinstance(pdata, dict):
+        if pdata.get("schema") != "dw8-phase-b-cam-probe/v1":
+            errs.append(f"probe.schema={pdata.get('schema')!r}")
+        req_scenes = {
+            "S1_FMV_BootSave",
+            "S2_StoryFactions_Camp",
+            "S3_XLCombat_VCOMP4",
+            "S4_FreeMode_WeatherStages",
+            "S5_Ambition_Tempering",
+        }
+        scenes = pdata.get("scenes")
+        if not isinstance(scenes, dict) or not req_scenes.issubset(set(scenes.keys())):
+            errs.append(f"probe.scenes missing required S1-S5 shards: got {sorted(scenes.keys()) if isinstance(scenes, dict) else None}")
+        emp = pdata.get("empirical_summary")
+        if not isinstance(emp, dict):
+            errs.append("probe missing empirical_summary")
+        else:
+            total_calls = int(emp.get("total_L_00515A60_calls", 0) or 0)
+            if total_calls < 1000:
+                errs.append(f"probe total_L_00515A60_calls={total_calls} < 1000")
+            base_asp = emp.get("base_3d_aspect_observed")
+            out_asp = emp.get("target_y700_output_aspect")
+            if not _is_finite_number(base_asp) or abs(float(base_asp) - (16.0 / 9.0)) > 0.01:
+                errs.append(f"probe base_3d_aspect_observed={base_asp!r} != 16/9")
+            if not _is_finite_number(out_asp) or abs(float(out_asp) - (3040.0 / 1904.0)) > 1e-3:
+                errs.append(f"probe target_y700_output_aspect={out_asp!r} != 3040/1904")
+        abi = ((pdata.get("static_abi_audit") or {}).get("L_00515A60") or {}).get("entry_stack_layout_before_prologue")
+        if not isinstance(abi, dict) or "[esp+0x04]" not in abi or "[esp+0x08]" not in abi:
+            errs.append("probe static_abi_audit missing L_00515A60 [esp+0x04]/[esp+0x08] entry stack layout")
+    elif pdata is not None:
+        errs.append("phase_b_cam_probe.json root is not an object")
+
+    lift_txt = lift_p.read_text(encoding="utf-8", errors="replace")
+    m_wrap = re.search(r"(?ms)^DIRECT_CALL_WRAPPERS\s*=\s*\{(.*?)\}", lift_txt)
+    if not m_wrap or not re.search(r"0x00515[Aa]60\s*:\s*[\"']dw8_ktgl_cam_persp_wrapper[\"']", m_wrap.group(1)):
+        errs.append("dw8_lift.py DIRECT_CALL_WRAPPERS missing 0x00515A60 -> dw8_ktgl_cam_persp_wrapper")
+
+    kh_txt = kh_p.read_text(encoding="utf-8", errors="replace")
+    kc_txt = kc_p.read_text(encoding="utf-8", errors="replace")
+    if "void dw8_ktgl_cam_persp_wrapper(CPU *c);" not in kh_txt:
+        errs.append("ktgl_hook.h missing dw8_ktgl_cam_persp_wrapper declaration")
+    for req_tok in ("dw8_ktgl_cam_persp_wrapper(CPU *c)", "DW8_KTGL_VERT_PLUS", "fovY > 0.3f && fovY < 2.5f", "std::atan", "std::tan"):
+        if req_tok not in kc_txt:
+            errs.append(f"ktgl_hook.cpp missing {req_tok}")
+
+    # Obsolete hor_plus code paths must be completely cleared from ktgl_hook.{h,cpp}
+    forbidden_hor_re = re.compile(
+        r"\b(?:hor_plus_enabled|hor_plus_proj_fixes|vs_hor_plus_fixes|get_hor_plus_ratio|"
+        r"is_d3d9_persp_16x9|dw8_ktgl_adjust_vs_proj_constants|DW8_ENABLE_HOR_PLUS|KTGL_HOR_PLUS)\b"
+    )
+    for fn_lbl, txt in (("ktgl_hook.h", kh_txt), ("ktgl_hook.cpp", kc_txt)):
+        hit = forbidden_hor_re.search(txt)
+        if hit:
+            errs.append(f"{fn_lbl} retains obsolete hor_plus symbol {hit.group(0)!r}")
+
+    # Redline: 64B push constant frozen
+    spv_txt = spv_h.read_text(encoding="utf-8", errors="replace")
+    if "static_assert(sizeof(dw8_vk_push_constants_t) == 64" not in spv_txt:
+        errs.append("sm3_spv_emit.h violated frozen 64B dw8_vk_push_constants_t static_assert")
+
+    sm_txt = sm_p.read_text(encoding="utf-8", errors="replace")
+    for req_sm in ("dw8_ktgl_cam_persp_wrapper(&cam_cpu)", "1e-5f", "DW8_KTGL_VERT_PLUS"):
+        if req_sm not in sm_txt:
+            errs.append(f"smoke_test.c missing {req_sm}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.5",
+        "cam_probe_and_vert_plus_wrapper_wiring",
+        ok,
+        detail=f"probe_calls={total_calls} wrapper=0x00515A60 hor_plus_cleared=1 pc_64b_frozen=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m25_relift_25899_equivalence(
+    repo_root: Path,
+    baseline_snapshot_path: Optional[Path] = None,
+    archive_path: Optional[Path] = None,
+    expected_funcs: int = 25901,
+    require_archive: bool = True,
+) -> dict:
+    errs: List[str] = []
+    chunks_dir = repo_root / "generated" / "chunks"
+    decls_p = chunks_dir / "dw8_lifted_decls.h"
+    if not decls_p.is_file():
+        return make_check("M2.5", "relift_25899_equivalence_rt04", False, detail=f"missing {decls_p}", scope_tier="core")
+
+    decls_txt = decls_p.read_text(encoding="utf-8", errors="replace")
+    if "extern void dw8_ktgl_cam_persp_wrapper(CPU *c);" not in decls_txt:
+        errs.append("dw8_lifted_decls.h missing extern void dw8_ktgl_cam_persp_wrapper(CPU *c);")
+
+    vce = _load_vce_module(repo_root)
+    if vce is None:
+        return make_check("M2.5", "relift_25899_equivalence_rt04", False, detail="missing verify_chunk_equivalence.py", scope_tier="core")
+
+    eff_archive: Optional[Path] = None
+    if require_archive:
+        eff_archive = archive_path if archive_path is not None else (repo_root / "build" / "lifted" / "libdw8_lifted.a")
+
+    cur_snap = None
+    try:
+        cur_snap = vce.build_snapshot(
+            chunks_dir=chunks_dir,
+            archive_path=eff_archive,
+            llvm_nm_bin=find_ndk_tool("llvm-nm"),
+            expected_count=expected_funcs,
+        )
+    except Exception as exc:
+        errs.append(f"current snapshot failed: {exc}")
+
+    # Verify L_005158A0 in generated chunks calls dw8_ktgl_cam_persp_wrapper(c) instead of L_00515A60(c)
+    if cur_snap is not None:
+        f_5158a0 = (cur_snap.get("functions") or {}).get("L_005158A0")
+        if f_5158a0 is None:
+            errs.append("L_005158A0 missing from lifted functions")
+        else:
+            if "L_00515A60" in (f_5158a0.get("direct_callees") or []):
+                errs.append("L_005158A0 still calls L_00515A60(c) directly instead of dw8_ktgl_cam_persp_wrapper(c)")
+            chk_name = f_5158a0.get("chunk")
+            if chk_name and (chunks_dir / chk_name).is_file():
+                chk_txt = (chunks_dir / chk_name).read_text(encoding="utf-8", errors="replace")
+                if "dw8_ktgl_cam_persp_wrapper(c);" not in chk_txt:
+                    errs.append(f"{chk_name} missing dw8_ktgl_cam_persp_wrapper(c); call site")
+
+    snap_cands = (
+        [baseline_snapshot_path]
+        if baseline_snapshot_path is not None
+        else [
+            repo_root / "build" / "lifted" / "m25_pre_chunk_snapshot.json",
+            repo_root / "build" / "lifted" / "m21_pre_chunk_snapshot.json",
+        ]
+    )
+    base_p = next((p for p in snap_cands if p is not None and p.is_file()), None)
+    note = ""
+    if cur_snap is not None:
+        if base_p is None:
+            errs.append("missing pre-M2.5 / pre-M2.1 baseline chunk snapshot JSON under build/lifted/")
+        else:
+            try:
+                base_snap = json.loads(base_p.read_text(encoding="utf-8"))
+                same_chunk_count = (
+                    (base_snap.get("summary") or {}).get("chunk_file_count")
+                    == (cur_snap.get("summary") or {}).get("chunk_file_count")
+                )
+                # Enforce identical per-function chunk boundaries whenever baseline already has 79 chunks
+                first_fn = next(iter((base_snap.get("functions") or {}).values()), {})
+                enforce_bounds = bool(same_chunk_count and "chunk" in first_fn)
+                rep = vce.compare_snapshots(
+                    baseline=base_snap,
+                    current=cur_snap,
+                    allowed_wrappers=["0x00515A60"],
+                    require_archive=require_archive,
+                    expected_count=expected_funcs,
+                    require_identical_chunk_boundaries=enforce_bounds,
+                )
+                if not rep["ok"]:
+                    errs.extend(rep["errors"])
+                else:
+                    min_exact = max(0, expected_funcs - 2) if expected_funcs > 0 else 0
+                    if rep["exact_sha256_matches"] < min_exact:
+                        errs.append(f"exact_sha256_matches={rep['exact_sha256_matches']} < {min_exact}")
+                    bad_exempt = [
+                        e.get("function")
+                        for e in rep.get("exempted_functions", [])
+                        if e.get("function") not in ("L_005158A0", "L_00515A60")
+                    ]
+                    if bad_exempt:
+                        errs.append(f"unexpected exempted functions: {bad_exempt}")
+                    note = (
+                        f"exact={rep['exact_sha256_matches']}/{rep['total_functions']} "
+                        f"exempt={[e.get('function') for e in rep.get('exempted_functions', [])]} "
+                        f"chunks={rep['baseline_chunks']}->{rep['current_chunks']} "
+                        f"same_bounds={enforce_bounds} nm_extern={rep['nm_extern_symbols_matched']}"
+                    )
+            except Exception as exc:
+                errs.append(f"equivalence comparison failed ({base_p}): {exc}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.5",
+        "relift_25899_equivalence_rt04",
+        ok,
+        detail=note if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m25_dzn_ssim_menu2d_and_vvl(
+    repo_root: Path,
+    visual_report_path: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+) -> dict:
+    errs: List[str] = []
+    vis_p = (
+        visual_report_path
+        if visual_report_path is not None
+        else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "m25_dzn_visual_report.json")
+    )
+    if not vis_p.is_file():
+        return make_check("M2.5", "dzn_center_3040x1710_ssim_menu2d_and_vvl", False, detail=f"missing {vis_p}", scope_tier="core")
+
+    best_ssim = 0.0
+    max_menu_dy = 999.0
+    try:
+        vrep = json.loads(vis_p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return make_check("M2.5", "dzn_center_3040x1710_ssim_menu2d_and_vvl", False, detail=f"invalid visual report JSON: {exc}", scope_tier="core")
+
+    if vrep.get("schema") != "dw8-m25-dzn-visual-report/v1":
+        errs.append(f"visual.schema={vrep.get('schema')!r}")
+    disp = str(vrep.get("display") or "")
+    if ":99" not in disp or "3040x1904" not in disp:
+        errs.append(f"visual.display={disp!r} (mandatory Xvfb :99 3040x1904x24)")
+    icd = str(vrep.get("vulkan_icd") or "")
+    if "dzn_icd.json" not in icd:
+        errs.append(f"visual.vulkan_icd={icd!r} (expected RTX 4090 Dozen dzn_icd.json)")
+
+    menu_d = vrep.get("menu_2d")
+    if not isinstance(menu_d, dict) or not menu_d:
+        errs.append("visual.menu_2d empty or invalid")
+    else:
+        max_menu_dy = 0.0
+        for mk, mv in menu_d.items():
+            if not isinstance(mv, dict):
+                errs.append(f"menu_2d.{mk} invalid")
+                continue
+            dy = mv.get("mean_abs_delta_y_255")
+            if mv.get("resolution") != "3040x1904":
+                errs.append(f"menu_2d.{mk}.resolution={mv.get('resolution')!r} != '3040x1904'")
+            if not _is_finite_number(dy) or float(dy) < 0.0 or float(dy) >= 2.0:
+                errs.append(f"menu_2d.{mk} |ΔY|={dy!r}/255 >= 2.0")
+            else:
+                max_menu_dy = max(max_menu_dy, float(dy))
+
+    s3d_d = vrep.get("scene_3d_center_3040x1710")
+    if not isinstance(s3d_d, dict) or not s3d_d:
+        errs.append("visual.scene_3d_center_3040x1710 empty or invalid")
+    else:
+        passing_3d = 0
+        for sk, sv in s3d_d.items():
+            if not isinstance(sv, dict):
+                errs.append(f"scene_3d.{sk} invalid")
+                continue
+            if sv.get("output_resolution") != "3040x1904" or sv.get("center_crop_size") != "3040x1710":
+                errs.append(f"scene_3d.{sk} bad crop/res ({sv.get('output_resolution')}, {sv.get('center_crop_size')})")
+                continue
+            ssim_v = sv.get("ssim_center_3040x1710")
+            unaligned_mad = sv.get("unaligned_full_3040x1904_mad_255")
+            top_nb = sv.get("top_97px_expanded_non_black_pct")
+            bot_nb = sv.get("bottom_97px_expanded_non_black_pct")
+            if not _is_finite_number(ssim_v) or float(ssim_v) < 0.95:
+                errs.append(f"scene_3d.{sk} ssim_center_3040x1710={ssim_v!r} < 0.95")
+                continue
+            if not _is_finite_number(unaligned_mad) or float(unaligned_mad) <= 1.0:
+                errs.append(f"scene_3d.{sk} unaligned_full_3040x1904_mad_255={unaligned_mad!r} <= 1.0 (Vert+ no-op!)")
+                continue
+            if not _is_finite_number(top_nb) or float(top_nb) <= 50.0 or not _is_finite_number(bot_nb) or float(bot_nb) <= 50.0:
+                errs.append(f"scene_3d.{sk} letterbox/black top_97px={top_nb!r}% bot_97px={bot_nb!r}% <= 50%")
+                continue
+            passing_3d += 1
+            best_ssim = max(best_ssim, float(ssim_v))
+        if passing_3d == 0 and not errs:
+            errs.append("0 passing 3D scenes in scene_3d_center_3040x1710")
+
+    # Check live VVL VUID == 0 & sim_violations == 0
+    vvl_cands = (
+        [vvl_summary_path]
+        if vvl_summary_path is not None
+        else [
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "vvl_sim_run_summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ]
+    )
+    vvl_p = next((p for p in vvl_cands if p is not None and p.is_file()), None)
+    vvl_note = "vvl_unchecked"
+    if vvl_p is None:
+        errs.append("missing live VVL summary JSON (run --mode vvl)")
+    else:
+        try:
+            vj = json.loads(vvl_p.read_text(encoding="utf-8"))
+            vuid = None
+            sviol = 0
+            if isinstance(vj.get("results"), list):
+                for r in vj["results"]:
+                    if isinstance(r, dict) and r.get("id") in (EXPECTED_VVL_SIM_KIT_PROFILE_ID, EXPECTED_VVL_MATRIX_SCENARIO_ID):
+                        if r.get("status") != "PASS":
+                            errs.append(f"VVL {r.get('id')} status={r.get('status')!r}")
+                        m = r.get("metrics") or r.get("parsed") or {}
+                        vuid = m.get("vuid_errors", m.get("max_vuid", r.get("vuid", r.get("vuid_errors"))))
+                        sviol = m.get("sim_violations", r.get("sim_viol", r.get("sim_violations", 0))) or 0
+                        break
+            if vuid is None and isinstance(vj.get("fast_track"), list):
+                for r in vj["fast_track"]:
+                    if isinstance(r, dict) and r.get("id") in (EXPECTED_VVL_SIM_KIT_PROFILE_ID, EXPECTED_VVL_MATRIX_SCENARIO_ID):
+                        if r.get("status") != "PASS":
+                            errs.append(f"VVL {r.get('id')} status={r.get('status')!r}")
+                        p = r.get("parsed") or {}
+                        vuid = p.get("max_vuid", p.get("vuid_errors"))
+                        sviol = p.get("sim_violations", 0) or 0
+                        break
+            if vuid is None and isinstance(vj.get("scenarios"), dict):
+                sc = vj["scenarios"].get(EXPECTED_VVL_MATRIX_SCENARIO_ID) or vj["scenarios"].get(EXPECTED_VVL_SIM_KIT_PROFILE_ID)
+                if isinstance(sc, dict):
+                    vuid = sc.get("vuid_errors", sc.get("max_vuid"))
+                    sviol = sc.get("sim_violations", 0) or 0
+            if vuid is None:
+                errs.append(f"VVL scenario entry missing in {vvl_p}")
+            elif int(vuid) != 0 or int(sviol) != 0:
+                errs.append(f"VVL vuid={vuid} sim_viol={sviol} (expected 0/0)")
+            else:
+                vvl_note = f"vuid={int(vuid)} sim_viol={int(sviol)}"
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {vvl_p}: {exc}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.5",
+        "dzn_center_3040x1710_ssim_menu2d_and_vvl",
+        ok,
+        detail=f"center_3040x1710_ssim={best_ssim:.4f} menu_2d_max_dy={max_menu_dy:.4f}/255 {vvl_note}" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def _run_m2_5_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m25_cam_probe_and_wrapper_wiring(repo_root),
+        check_m25_relift_25899_equivalence(repo_root),
+        check_m25_dzn_ssim_menu2d_and_vvl(repo_root, vvl_summary_path=ctx.get("vvl_summary")),
+    ]
+
+
 MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
     "M2.2": _run_m2_2_checks,
     "M2.3": _run_m2_3_checks,
+    "M2.5": _run_m2_5_checks,
     "M2.6a": _run_m2_6a_checks,
     "M2.6b": _run_m2_6b_checks,
     "M2.7": _run_m2_7_checks,

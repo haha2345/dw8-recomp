@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.10` ✅，`10/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.3`/`M2.5`–`M2.10` ✅，`11/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -60,9 +60,9 @@
   - **改动**：新 `runtime/vk_adreno/vk_pso_prewarm.{h,cpp}`；改 `vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`；同步 `m3` 三方注册表（`gen_pso_recipes.py` 归 Stretch）。
   - **DoD**：六维指纹（`vendorID/deviceID/driverVersion/pipelineCacheUUID[16]`）严限 `.cache`/`.cache.meta`（UUID 翻转自愈 PASS）；锁外私有 `VkPipelineCache`+`vkMergePipelineCaches`（挂 `PSO_PREWARM` 豁免，`VUID==0`、6 线程 **`>=3.0×`**）；保 `"D8V2"` CRC32C 坏尾容错 `user_learned.dw8vk`（截断注入 PASS、W2 `pso_misses==0`）。
 
-- [ ] **`M2.5`：`16:10 Vert+` 相机探针与确定性重 lift 挂接（`WP-B4` | `P1-05`, `D-14`）**
-  - **改动**：新 `tests/fixtures/phase_b_cam_probe.json`；改 `dw8_lift.py:173`、`verify_chunk_equivalence.py`、`ktgl_hook.{h,cpp}`、`smoke_test.c:1712`；重跑 `dw8_lift.py`。
-  - **DoD**：探针固化 `L_00515A60`/`L_00515AF0` 参数；`DIRECT_CALL_WRAPPERS` 挂 `dw8_ktgl_cam_persp_wrapper` 保水平 FOV 重写 `Vert+` `(fovY', aspect')`（零着色器/64B PC 改动，清 `hor_plus`）。重跑 `dw8_lift.py` 过 `verify_chunk_equivalence.py --allow-wrapper 0x00515A60`（除 `decls.h`、`L_005158A0` 调点与 `L_00515A60` EFLAGS 外 `25,899` 函数全等）；`smoke_test` `<1e-5`、`dzn` 中心 `3040×1710` **`SSIM>=0.95`**、`MENU_2D |ΔY|<2/255`、`VUID==0`。
+- [x] **`M2.5`：`16:10 Vert+` 相机探针与确定性重 lift 挂接（`WP-B4` | `P1-05`, `D-14`）**
+  - **改动**：新 `tests/fixtures/phase_b_cam_probe.json`；改 `dw8_lift.py`、`verify_chunk_equivalence.py`、`ktgl_hook.{h,cpp}`、`smoke_test.c`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；重跑 `dw8_lift.py`。
+  - **实测 PASS**：探针实采 `20,004` 次 `L_00515A60`；`DIRECT_CALL_WRAPPERS` 挂 `dw8_ktgl_cam_persp_wrapper`（零着色器/64B PC 改动，清 `hor_plus`）；重 lift 过 `--allow-wrapper 0x00515A60`（**`25,900/25,901`** 全等、`79→79` 零边界漂移）；`smoke_test` **`1.192e-7 < 1e-5`**；`dzn` `3040×1710` **`SSIM=0.991892`**、`MENU_2D |ΔY|=0.000237/255`；`--mode vvl` `103.78s` `VUID=0`；`M2.0..2.5` `42/42`、`test_phase_b` `53/53` PASS。
 
 - [x] **`M2.6a`：D3D9 格式表、子资源偏移与原生 BC1–5 完备（`WP-B5a` | `P1-09`, `NEW-B05/15`）**
   - **改动**：新 `d3d9_fmt_table.{h,c}`、`tests/host_d3d9_bc_test.cpp`；改 `d3d9_shim.c`、`vk_adreno_{internal.h,core.cpp,ops.cpp}`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m2` 三方注册表（`synced=33`）。

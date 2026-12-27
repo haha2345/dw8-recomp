@@ -18,6 +18,7 @@ DW8_WEAK_ORIG void L_00546890_orig(CPU *c);
 DW8_WEAK_ORIG void L_0054C060_orig(CPU *c);
 DW8_WEAK_ORIG void L_00820100_orig(CPU *c);
 DW8_WEAK_ORIG void L_009B7620_orig(CPU *c);
+DW8_WEAK_ORIG void L_00515A60(CPU *c);
 __attribute__((weak)) dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va);
 }
 
@@ -56,7 +57,7 @@ struct KtglState {
     dw8_ktgl_pass_kind_t cur_pass = DW8_KTGL_PASS_UNKNOWN;
     int scene_3d_ended = 0;
     int hex_dof_active = 0;
-    int hor_plus_enabled = 0;
+    int vert_plus_enabled = 1;
     int hex_dof_replace_enabled = 0;
     int ultra_quality_enabled = 1;
     int force_orig = 0;
@@ -117,69 +118,43 @@ inline void enforce_ultra_quality_globals() {
     g_ktgl.stats.ultra_quality_enforced++;
 }
 
-inline float get_hor_plus_ratio() {
-    const float cur_aspect = (g_ktgl.out_h > 0u)
-                                 ? (static_cast<float>(g_ktgl.out_w) / static_cast<float>(g_ktgl.out_h))
-                                 : (kDefOutW / kDefOutH);
-    if (cur_aspect <= 0.1f || !std::isfinite(cur_aspect)) return 1.0f;
-    return kRefAspect16x9 / cur_aspect;
-}
+/* Exact standalone fallback matching L_00515A60 (dw8_chunk_053.c) instruction-for-instruction
+ * for standalone unit/smoke harnesses that do not link libdw8_lifted.a. */
+void eval_cam_persp_rh_fallback(CPU *c) {
+    const float fov   = rdf32(c->esp + 4u);
+    const float asp   = rdf32(c->esp + 8u);
+    const float zn    = rdf32(c->esp + 12u);
+    const float zf    = rdf32(c->esp + 16u);
+    const float scale = rdf32(c->esp + 20u);
+    const uint32_t out_va = c->esi;
 
-/* Tightly identify a 16:9 D3D9 LH/RH perspective projection matrix in either
- * row-major (v * M) or column-major (transposed M^T * v) layout.
- * Rejects ortho, UI, view, rotation, light, and affine skinning/bone matrices. */
-bool is_d3d9_persp_16x9(const float *m) {
-    for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(m[i])) return false;
+    const float half_fov = static_cast<float>(static_cast<double>(fov) * 0.5);
+    const float tan_half = static_cast<float>(std::tan(static_cast<double>(half_fov)));
+    const float y_scale  = static_cast<float>(1.0 / (static_cast<double>(tan_half) * static_cast<double>(scale)));
+    const float x_scale  = static_cast<float>(static_cast<double>(y_scale) / static_cast<double>(asp));
+    const float z_22     = static_cast<float>(static_cast<double>(zf) / (static_cast<double>(zn) - static_cast<double>(zf)));
+    const float z_32     = static_cast<float>(static_cast<double>(zn) * static_cast<double>(z_22));
+
+    if (out_va != 0u) {
+        wrf32(out_va + 0x00u, x_scale);
+        wrf32(out_va + 0x04u, 0.0f);
+        wrf32(out_va + 0x08u, 0.0f);
+        wrf32(out_va + 0x0Cu, 0.0f);
+        wrf32(out_va + 0x10u, 0.0f);
+        wrf32(out_va + 0x14u, y_scale);
+        wrf32(out_va + 0x18u, 0.0f);
+        wrf32(out_va + 0x1Cu, 0.0f);
+        wrf32(out_va + 0x20u, 0.0f);
+        wrf32(out_va + 0x24u, 0.0f);
+        wrf32(out_va + 0x28u, z_22);
+        wrf32(out_va + 0x2Cu, -1.0f);
+        wrf32(out_va + 0x30u, 0.0f);
+        wrf32(out_va + 0x34u, 0.0f);
+        wrf32(out_va + 0x38u, z_32);
+        wrf32(out_va + 0x3Cu, 0.0f);
     }
-
-    const float ax = std::fabs(m[0]);   /* m[0][0] = yScale / aspect */
-    const float ay = std::fabs(m[5]);   /* m[1][1] = yScale = cot(fovY/2) */
-    if (ax < 0.25f || ax > 6.0f || ay < 0.30f || ay > 8.0f) return false;
-    if (std::fabs(m[15]) > 1e-4f) return false; /* reject ortho/affine (m[3][3] == 1) */
-
-    const float aspect = ay / ax;
-    if (aspect < 1.70f || aspect > 1.85f) return false;
-
-    const float m10_abs = std::fabs(m[10]);
-    if (m10_abs < 0.95f || m10_abs > 1.15f) return false;
-
-    /* Shared zero entries for both row-major and column-major D3D9 perspective */
-    if (std::fabs(m[1]) > 1e-4f || std::fabs(m[3]) > 1e-4f ||
-        std::fabs(m[4]) > 1e-4f || std::fabs(m[7]) > 1e-4f) {
-        return false;
-    }
-
-    /* Row-major D3D9 perspective (D3DXMatrixPerspectiveFovLH / RH):
-     *   m[10] = zf/(zf-zn) (LH) or zf/(zn-zf) (RH)
-     *   m[11] = +1 (LH) or -1 (RH)   => m[10]*m[11] > 0
-     *   m[14] = -zn*zf/(zf-zn) < 0 (LH) or zn*zf/(zn-zf) < 0 (RH) */
-    const bool row_major_ok =
-        (std::fabs(m[2])  <= 1e-4f) &&
-        (std::fabs(m[6])  <= 1e-4f) &&
-        (std::fabs(m[8])  <= 1e-3f) && /* allow small sub-pixel TAA jitter */
-        (std::fabs(m[9])  <= 1e-3f) &&
-        (std::fabs(m[12]) <= 1e-4f) &&
-        (std::fabs(m[13]) <= 1e-4f) &&
-        (std::fabs(std::fabs(m[11]) - 1.0f) <= 0.01f) &&
-        ((m[10] * m[11]) > 0.0f) &&
-        (m[14] < -1e-3f);
-    if (row_major_ok) return true;
-
-    /* Column-major (transposed) D3D9 perspective uploaded to VS constants:
-     *   m[14] = +1 (LH) or -1 (RH)   => m[10]*m[14] > 0
-     *   m[11] = -zn*zf/(zf-zn) < 0 (LH) or zn*zf/(zn-zf) < 0 (RH) */
-    const bool col_major_ok =
-        (std::fabs(m[2])  <= 1e-3f) && /* allow small sub-pixel TAA jitter */
-        (std::fabs(m[6])  <= 1e-3f) &&
-        (std::fabs(m[8])  <= 1e-4f) &&
-        (std::fabs(m[9])  <= 1e-4f) &&
-        (std::fabs(m[12]) <= 1e-4f) &&
-        (std::fabs(m[13]) <= 1e-4f) &&
-        (std::fabs(std::fabs(m[14]) - 1.0f) <= 0.01f) &&
-        ((m[10] * m[14]) > 0.0f) &&
-        (m[11] < -1e-3f);
-    return col_major_ok;
+    c->eax = out_va;
+    c->esp += 4u;
 }
 
 uint32_t read_guest_u32(uint32_t va) {
@@ -352,9 +327,9 @@ int dw8_ktgl_hook_init(void) {
     if (g_ktgl.initialized) return static_cast<int>(g_ktgl.desc_count);
 
     g_ktgl.force_orig = env_truthy("DW8_FORCE_ORIG");
-    /* Default OFF: Hor+ modifies VS Proj without PS InvViewProj (breaks deferred lighting alignment).
+    /* M2.5 / D-14: 16:10 Vert+ source-level camera hook (L_00515A60) enabled by default (1).
      * Default OFF: HexDOF replace hijacks subsequent CPostEffectSystem draws incl. HDR Tone-Mapping. */
-    g_ktgl.hor_plus_enabled = env_truthy("DW8_ENABLE_HOR_PLUS") && !g_ktgl.force_orig;
+    g_ktgl.vert_plus_enabled = env_enabled_default_on("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
     g_ktgl.hex_dof_replace_enabled = env_truthy("DW8_ENABLE_HEX_DOF_REPLACE") && !g_ktgl.force_orig;
     g_ktgl.ultra_quality_enabled = env_enabled_default_on("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
     g_ktgl.lod_scale = env_float_clamped("DW8_LOD_SCALE", 1.65f, 0.5f, 4.0f);
@@ -512,6 +487,7 @@ void dw8_ktgl_begin_frame(uint32_t out_w, uint32_t out_h) {
     g_ktgl.hex_dof_active = 0;
     if (!g_ktgl.initialized) {
         g_ktgl.force_orig = env_truthy("DW8_FORCE_ORIG");
+        g_ktgl.vert_plus_enabled = env_enabled_default_on("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
         g_ktgl.ultra_quality_enabled = env_enabled_default_on("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
     }
     enforce_ultra_quality_globals();
@@ -570,68 +546,65 @@ int dw8_ktgl_is_hex_dof_active(void) {
     return v;
 }
 
-int dw8_ktgl_on_set_transform(uint32_t state_type, const float *mat4x4, float *out_fixed_mat4x4) {
-    /* D3DTS_PROJECTION == 3 */
-    if (state_type != 3u || !mat4x4 || !out_fixed_mat4x4) return 0;
-    std::memcpy(out_fixed_mat4x4, mat4x4, 16u * sizeof(float));
+void dw8_ktgl_cam_persp_wrapper(CPU *c) {
+    if (!c || !g_dw8_mem_base) return;
 
-    if (!g_ktgl.hor_plus_enabled || g_ktgl.force_orig || dw8_hook_is_disabled("KTGL_HOR_PLUS")) {
-        return 0;
-    }
-    if (g_ktgl.cur_pass == DW8_KTGL_PASS_UI_2D ||
-        g_ktgl.cur_pass == DW8_KTGL_PASS_POST_EFFECT ||
-        g_ktgl.cur_pass == DW8_KTGL_PASS_SHADOW_LSP) {
-        return 0;
-    }
-    if (!is_d3d9_persp_16x9(mat4x4)) {
-        return 0;
+    const bool vert_plus_on =
+        !g_ktgl.force_orig &&
+        !env_truthy("DW8_FORCE_ORIG") &&
+        env_enabled_default_on("DW8_KTGL_VERT_PLUS") &&
+        !dw8_hook_is_disabled("KTGL_VERT_PLUS");
+
+    if (vert_plus_on) {
+        const float fovY   = rdf32(c->esp + 4u);
+        const float aspect = rdf32(c->esp + 8u);
+        const double out_w = (g_ktgl.out_w > 0u && g_ktgl.out_h > 0u)
+                                 ? static_cast<double>(g_ktgl.out_w)
+                                 : static_cast<double>(kDefOutW);
+        const double out_h = (g_ktgl.out_w > 0u && g_ktgl.out_h > 0u)
+                                 ? static_cast<double>(g_ktgl.out_h)
+                                 : static_cast<double>(kDefOutH);
+        const double a_out = out_w / out_h;
+
+        /* Empirical S1-S5 probe (tests/fixtures/phase_b_cam_probe.json):
+         * Main 3D world/battle/camp/cutscene cameras pass aspect = 16/9 (1.7777778f)
+         * and 0.3f < fovY < 2.5f (0.3294..0.6981 rad), while square 1:1 offscreen/icon
+         * cameras pass aspect = 1.0f and ultra-narrow frustums pass fovY <= 0.3f (0.27925 rad). */
+        if (std::isfinite(fovY) && fovY > 0.3f && fovY < 2.5f &&
+            std::isfinite(aspect) &&
+            std::fabs(aspect - kRefAspect16x9) <= 0.08f &&
+            static_cast<double>(aspect) > a_out + 1e-4) {
+            const double a_base = static_cast<double>(aspect);
+            const double fovy_prime =
+                2.0 * std::atan(std::tan(0.5 * static_cast<double>(fovY)) * (a_base / a_out));
+            wrf32(c->esp + 4u, static_cast<float>(fovy_prime));
+            wrf32(c->esp + 8u, static_cast<float>(a_out));
+            g_ktgl.stats.vert_plus_cam_fixes++;
+        } else {
+            g_ktgl.stats.vert_plus_cam_bypassed++;
+        }
+    } else {
+        g_ktgl.stats.vert_plus_cam_bypassed++;
     }
 
-    /* Hor+ correction for 16:10 (3040x1904) vs DW8's 16:9 baseline projection:
-     * keep vertical FOV constant (m[1][1]), scale horizontal cotangent m[0][0] by (16/9)/(out_w/out_h). */
-    const float ratio = get_hor_plus_ratio();
-    if (ratio < 0.999f || ratio > 1.001f) {
-        out_fixed_mat4x4[0] *= ratio;
-        g_ktgl.stats.hor_plus_proj_fixes++;
-        return 1;
+    dw8_lifted_fn real_orig = L_00515A60;
+    if (!real_orig && dw8_dispatch_find_lifted) {
+        real_orig = dw8_dispatch_find_lifted(0x00515A60u);
     }
-    return 0;
+    if (real_orig && real_orig != dw8_ktgl_cam_persp_wrapper) {
+        real_orig(c);
+        return;
+    }
+    eval_cam_persp_rh_fallback(c);
 }
 
-int dw8_ktgl_adjust_vs_proj_constants(uint32_t start, const float *in_vec4,
-                                      uint32_t count, float *out_vec4) {
-    (void)start;
-    if (!in_vec4 || !out_vec4 || count == 0u) return 0;
-    if (in_vec4 != out_vec4) {
-        std::memcpy(out_vec4, in_vec4, static_cast<size_t>(count) * 4u * sizeof(float));
+int dw8_ktgl_on_set_transform(uint32_t state_type, const float *mat4x4, float *out_fixed_mat4x4) {
+    (void)state_type;
+    if (!mat4x4 || !out_fixed_mat4x4) return 0;
+    if (mat4x4 != out_fixed_mat4x4) {
+        std::memcpy(out_fixed_mat4x4, mat4x4, 16u * sizeof(float));
     }
-    if (count < 4u || !g_ktgl.hor_plus_enabled || g_ktgl.force_orig ||
-        dw8_hook_is_disabled("KTGL_HOR_PLUS")) {
-        return 0;
-    }
-    if (g_ktgl.cur_pass != DW8_KTGL_PASS_GBUFFER_MODEL &&
-        g_ktgl.cur_pass != DW8_KTGL_PASS_EFFECT) {
-        return 0;
-    }
-
-    const float ratio = get_hor_plus_ratio();
-    if (ratio >= 0.999f && ratio <= 1.001f) {
-        return 0;
-    }
-
-    int adjusted = 0;
-    for (uint32_t i = 0u; i + 4u <= count; ) {
-        const float *m = out_vec4 + static_cast<size_t>(i) * 4u;
-        if (is_d3d9_persp_16x9(m)) {
-            out_vec4[static_cast<size_t>(i) * 4u] *= ratio;
-            g_ktgl.stats.vs_hor_plus_fixes++;
-            adjusted = 1;
-            i += 4u;
-        } else {
-            i += 1u;
-        }
-    }
-    return adjusted;
+    return 0;
 }
 
 void dw8_ktgl_notify_draw(int has_rhw_decl, uint32_t primitive_count) {
@@ -650,12 +623,6 @@ void dw8_ktgl_const_set_vs_f(uint32_t start, const float *data, uint32_t count) 
     if (start + count > 256u) count = 256u - start;
     float *dst = &g_ktgl.consts.vs_c[start][0];
     std::memcpy(dst, data, count * 4u * sizeof(float));
-    if (g_ktgl.hor_plus_enabled && !g_ktgl.force_orig &&
-        !dw8_hook_is_disabled("KTGL_HOR_PLUS") &&
-        (g_ktgl.cur_pass == DW8_KTGL_PASS_GBUFFER_MODEL ||
-         g_ktgl.cur_pass == DW8_KTGL_PASS_EFFECT)) {
-        dw8_ktgl_adjust_vs_proj_constants(start, dst, count, dst);
-    }
     mark_dirty_range(g_ktgl.consts.dirty_vs_f, g_ktgl.consts.dirty_vs_min,
                      g_ktgl.consts.dirty_vs_max, g_ktgl.consts.vs_dirty_any, start, count, 256u);
     g_ktgl.consts.vs_generation++;

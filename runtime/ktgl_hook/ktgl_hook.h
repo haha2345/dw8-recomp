@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "../core/cpu.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,10 +48,10 @@ typedef struct dw8_ktgl_frame_stats {
     uint64_t ui_2d_draws;
     uint64_t const_coalesced_flushes;
     uint64_t const_raw_calls;
-    uint64_t hor_plus_proj_fixes;
+    uint64_t vert_plus_cam_fixes;
     uint32_t hooks_installed_mask;
     uint32_t hooks_disabled_mask;
-    uint64_t vs_hor_plus_fixes;
+    uint64_t vert_plus_cam_bypassed;
     uint64_t ultra_quality_enforced;
     uint64_t lod_hooks_active;
 } dw8_ktgl_frame_stats_t;
@@ -82,17 +83,23 @@ int dw8_ktgl_is_3d_scene_ended(void);
 int dw8_ktgl_is_ui_pass(void);
 int dw8_ktgl_is_hex_dof_active(void);
 
-/* Called by d3d9_shim on SetTransform(D3DTS_PROJECTION, mat).
- * Applies 16:10 (3040x1904) Hor+ projection correction vs DW8's hardcoded 16:9 FOV
- * during 3D scene passes; returns 1 if out_fixed_mat4x4 was written, 0 if passthrough. */
-int dw8_ktgl_on_set_transform(uint32_t state_type, const float *mat4x4, float *out_fixed_mat4x4);
+/* Source-level KTGL perspective camera projection builder hook (0x00515A60 -> DIRECT_CALL_WRAPPERS).
+ * Entry ABI (before L_00515A60 prologue):
+ *   c->esi        = out_mat_va (row-major D3D9 RH 4x4 float matrix)
+ *   [c->esp+0x04] = fovY (radians)
+ *   [c->esp+0x08] = aspect (width / height, 16:9 = 1.7777778f for main 3D cameras)
+ *   [c->esp+0x0C] = zn
+ *   [c->esp+0x10] = zf
+ *   [c->esp+0x14] = scale
+ * When DW8_KTGL_VERT_PLUS=1 (default ON), 0.3f < fovY < 2.5f, and aspect matches 16:9 (> A_out),
+ * rewrites fovY' = 2*atan(tan(fovY/2) * aspect / A_out) and aspect' = A_out (3040/1904),
+ * preserving horizontal FOV (m00) and expanding vertical FOV (+11.35%, m11 *= A_out / A_base)
+ * with zero shader or 64B push-constant modifications. */
+void dw8_ktgl_cam_persp_wrapper(CPU *c);
 
-/* Adjust contiguous D3D9 vertex-shader float constants for 16:10 (3040x1904) Hor+
- * when a 4x4 perspective projection matrix (~16:9) is uploaded during GBUFFER_MODEL
- * or EFFECT passes (never UI_2D, POST_EFFECT, or SHADOW_LSP).
- * Safe for in-place use (in_vec4 == out_vec4). Returns 1 if adjusted, 0 if passthrough. */
-int dw8_ktgl_adjust_vs_proj_constants(uint32_t start, const float *in_vec4,
-                                      uint32_t count, float *out_vec4);
+/* Legacy FFP SetTransform(D3DTS_PROJECTION) notification hook; pure passthrough (returns 0)
+ * now that 16:10 Vert+ operates at the KTGL camera projection builder source (L_00515A60). */
+int dw8_ktgl_on_set_transform(uint32_t state_type, const float *mat4x4, float *out_fixed_mat4x4);
 
 /* Called by d3d9_shim before/after draws to classify 2D UI vs 3D if guest hooks are bypassed. */
 void dw8_ktgl_notify_draw(int has_rhw_decl, uint32_t primitive_count);

@@ -1717,7 +1717,7 @@ int main(int argc, char **argv) {
         dw8_ui_set_glyph_layout(saved_glyph);
 
 #ifdef DW8_ENABLE_KTGL_HOOK
-        /* M3: ktgl_hook 5-pass classification, 16:10 viewport (pending Phase B Vert+), dirty UBO coalescing */
+        /* M3 / Phase B M2.5: ktgl_hook 5-pass classification, 16:10 Vert+ source camera hook (<1e-5), dirty UBO coalescing */
         CHECK(dw8_ktgl_hook_init() >= 0, "M3 ktgl_hook initialized");
         dw8_ktgl_begin_frame(3040u, 1904u);
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_SHADOW_LSP);
@@ -1727,7 +1727,123 @@ int main(int argc, char **argv) {
             proj_in[0] = 1.0f; proj_in[5] = 1.7777778f; proj_in[10] = 1.0f; proj_in[11] = 1.0f; proj_in[14] = -0.1f;
             int fixed = dw8_ktgl_on_set_transform(3u /* D3DTS_PROJECTION */, proj_in, proj_out);
             CHECK(fixed == 0 && proj_out[0] == proj_in[0],
-                  "M3 ktgl_hook keeps 16:10 projection override (pending Phase B Vert+) disabled by default for deferred lighting alignment");
+                  "M2.5 ktgl_hook legacy SetTransform override stays pure passthrough (Vert+ moved to L_00515A60)");
+        }
+        {
+            /* M2.5 (D-14): Verify dw8_ktgl_cam_persp_wrapper math precision < 1e-5, DW8_KTGL_VERT_PLUS=0 bypass, and guards */
+            const char *prev_vp_env = getenv("DW8_KTGL_VERT_PLUS");
+            char saved_vp_buf[32];
+            int had_prev_vp = 0;
+            if (prev_vp_env) {
+                snprintf(saved_vp_buf, sizeof(saved_vp_buf), "%s", prev_vp_env);
+                had_prev_vp = 1;
+            }
+
+            uint32_t cam_Scratch = dw8_heap_alloc(512u, 1);
+            CHECK(cam_Scratch != 0u, "M2.5 allocated guest scratch for camera wrapper test");
+            if (cam_Scratch != 0u) {
+                const uint32_t mat_orig_va = cam_Scratch;
+                const uint32_t mat_vert_va = cam_Scratch + 64u;
+                const uint32_t mat_grd_va  = cam_Scratch + 128u;
+                const uint32_t stk_top_va  = cam_Scratch + 480u;
+
+                const float fovY_in   = 0.69813168f; /* 40 deg observed in S2/S3/S4/S5 */
+                const float aspect_in = 16.0f / 9.0f;
+                const float zn_in     = 64.0f;
+                const float zf_in     = 80000.0f;
+                const float scale_in  = 1.0f;
+                const double a_base   = (double)aspect_in;
+                const double a_out    = 3040.0 / 1904.0;
+                const double sy_exp   = a_out / a_base;
+
+                CPU cam_cpu;
+                float m_orig[16] = {0}, m_vert[16] = {0};
+
+                /* 1) DW8_KTGL_VERT_PLUS=0 bypass -> exact unmodified 16:9 RH perspective matrix */
+                setenv("DW8_KTGL_VERT_PLUS", "0", 1);
+                memset(&cam_cpu, 0, sizeof(cam_cpu));
+                cam_cpu.esp = stk_top_va - 24u;
+                cam_cpu.esi = mat_orig_va;
+                wr32(cam_cpu.esp + 0u,  0x005159A6u);
+                wrf32(cam_cpu.esp + 4u,  fovY_in);
+                wrf32(cam_cpu.esp + 8u,  aspect_in);
+                wrf32(cam_cpu.esp + 12u, zn_in);
+                wrf32(cam_cpu.esp + 16u, zf_in);
+                wrf32(cam_cpu.esp + 20u, scale_in);
+                dw8_ktgl_cam_persp_wrapper(&cam_cpu);
+                for (uint32_t k = 0; k < 16u; ++k) m_orig[k] = rdf32(mat_orig_va + k * 4u);
+                const float exp_m11_orig = (float)(1.0 / tan(0.5 * (double)fovY_in));
+                const float exp_m00_orig = (float)((double)exp_m11_orig / a_base);
+                CHECK(cam_cpu.eax == mat_orig_va && cam_cpu.esp == (stk_top_va - 20u) &&
+                      fabsf(m_orig[0] - exp_m00_orig) < 1e-5f &&
+                      fabsf(m_orig[5] - exp_m11_orig) < 1e-5f &&
+                      m_orig[11] == -1.0f && m_orig[15] == 0.0f,
+                      "M2.5 DW8_KTGL_VERT_PLUS=0 bypasses wrapper unmodified (< 1e-5)");
+
+                /* 2) DW8_KTGL_VERT_PLUS=1 (and default unset) -> preserves m00, scales m11 by A_out/A_base (~0.898109) */
+                unsetenv("DW8_KTGL_VERT_PLUS");
+                dw8_ktgl_frame_stats_t st_before, st_after;
+                dw8_ktgl_get_stats(&st_before);
+                memset(&cam_cpu, 0, sizeof(cam_cpu));
+                cam_cpu.esp = stk_top_va - 24u;
+                cam_cpu.esi = mat_vert_va;
+                wr32(cam_cpu.esp + 0u,  0x005159A6u);
+                wrf32(cam_cpu.esp + 4u,  fovY_in);
+                wrf32(cam_cpu.esp + 8u,  aspect_in);
+                wrf32(cam_cpu.esp + 12u, zn_in);
+                wrf32(cam_cpu.esp + 16u, zf_in);
+                wrf32(cam_cpu.esp + 20u, scale_in);
+                dw8_ktgl_cam_persp_wrapper(&cam_cpu);
+                dw8_ktgl_get_stats(&st_after);
+                for (uint32_t k = 0; k < 16u; ++k) m_vert[k] = rdf32(mat_vert_va + k * 4u);
+
+                const float err_m00 = fabsf(m_vert[0] - m_orig[0]);
+                const float err_m11 = fabsf(m_vert[5] - (float)((double)m_orig[5] * sy_exp));
+                const float err_m22 = fabsf(m_vert[10] - m_orig[10]);
+                const float err_m32 = fabsf(m_vert[14] - m_orig[14]);
+                float max_vert_err = err_m00;
+                if (err_m11 > max_vert_err) max_vert_err = err_m11;
+                if (err_m22 > max_vert_err) max_vert_err = err_m22;
+                if (err_m32 > max_vert_err) max_vert_err = err_m32;
+                printf("  [M2.5] Vert+ 16:10 math: m00=%.7f (orig=%.7f) m11=%.7f (orig*sy=%.7f) max_err=%.3e\n",
+                       m_vert[0], m_orig[0], m_vert[5], (float)((double)m_orig[5] * sy_exp), max_vert_err);
+                CHECK(max_vert_err < 1e-5f &&
+                      m_vert[11] == -1.0f && m_vert[15] == 0.0f &&
+                      st_after.vert_plus_cam_fixes == st_before.vert_plus_cam_fixes + 1u,
+                      "M2.5 DW8_KTGL_VERT_PLUS=1 preserves horizontal FOV & expands vertical FOV +11.35% (< 1e-5)");
+
+                /* 3) Guards: fovY <= 0.3f (0.27925f), fovY >= 2.5f (2.60f), and aspect == 1.0f (square RT) untouched */
+                const float guard_cases[3][2] = {
+                    { 0.27925268f, 16.0f / 9.0f },
+                    { 2.60f,       16.0f / 9.0f },
+                    { 1.04719758f, 1.0f         }
+                };
+                int guards_ok = 1;
+                for (int gi = 0; gi < 3; ++gi) {
+                    memset(&cam_cpu, 0, sizeof(cam_cpu));
+                    cam_cpu.esp = stk_top_va - 24u;
+                    cam_cpu.esi = mat_grd_va;
+                    wr32(cam_cpu.esp + 0u,  0x005159A6u);
+                    wrf32(cam_cpu.esp + 4u,  guard_cases[gi][0]);
+                    wrf32(cam_cpu.esp + 8u,  guard_cases[gi][1]);
+                    wrf32(cam_cpu.esp + 12u, 1.0f);
+                    wrf32(cam_cpu.esp + 16u, 5000.0f);
+                    wrf32(cam_cpu.esp + 20u, 1.0f);
+                    dw8_ktgl_cam_persp_wrapper(&cam_cpu);
+                    /* Stack args at entry_esp+4..8 (now cam_cpu.esp+0..4 after 4B ret pop) must remain untouched */
+                    if (rdf32(stk_top_va - 20u) != guard_cases[gi][0] ||
+                        rdf32(stk_top_va - 16u) != guard_cases[gi][1]) {
+                        guards_ok = 0;
+                    }
+                }
+                dw8_ktgl_get_stats(&st_before);
+                CHECK(guards_ok && st_before.vert_plus_cam_fixes == st_after.vert_plus_cam_fixes,
+                      "M2.5 Vert+ 0.3 < fovY < 2.5 & 1:1 square-aspect guards bypass untouched");
+
+                dw8_heap_free(cam_Scratch);
+            }
+            if (had_prev_vp) setenv("DW8_KTGL_VERT_PLUS", saved_vp_buf, 1);
+            else unsetenv("DW8_KTGL_VERT_PLUS");
         }
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_EFFECT);
         dw8_ktgl_enter_pass(DW8_KTGL_PASS_POST_EFFECT);

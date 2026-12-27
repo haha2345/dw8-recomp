@@ -187,6 +187,7 @@ def parse_chunks_directory(chunks_dir: Path) -> dict:
             "ic_slots": ic_count,
             "kinds": kinds,
             "direct_callees": callees,
+            "chunk": next(iter(chunk_owners)),
         }
 
     if duplicate_mains:
@@ -327,6 +328,7 @@ def compare_snapshots(
     allowed_wrappers: Optional[List[str]] = None,
     require_archive: bool = True,
     expected_count: int = DEFAULT_EXPECTED_FUNCS,
+    require_identical_chunk_boundaries: bool = False,
 ) -> dict:
     errs: List[str] = []
     if baseline.get("schema") != SNAPSHOT_SCHEMA:
@@ -374,10 +376,16 @@ def compare_snapshots(
     exempted_diffs: List[dict] = []
     unexpected_mismatches: List[str] = []
     exempt_insn_trace_failures: List[str] = []
+    chunk_boundary_drifts: List[str] = []
 
     for fn in sorted(base_keys & cur_keys):
         b_meta = base_funcs[fn]
         c_meta = cur_funcs[fn]
+        if require_identical_chunk_boundaries:
+            b_chk = b_meta.get("chunk")
+            c_chk = c_meta.get("chunk")
+            if b_chk and c_chk and b_chk != c_chk:
+                chunk_boundary_drifts.append(f"{fn}:{b_chk}->{c_chk}")
         if b_meta.get("sha256") == c_meta.get("sha256"):
             exact_matches += 1
         elif fn in exempt_eligible:
@@ -396,6 +404,10 @@ def compare_snapshots(
         else:
             unexpected_mismatches.append(fn)
 
+    if chunk_boundary_drifts:
+        errs.append(
+            f"chunk boundary drift ({len(chunk_boundary_drifts)}): {chunk_boundary_drifts[:10]}"
+        )
     if exempt_insn_trace_failures:
         errs.append("wrapper-exempted function x86 trace mismatch: " + "; ".join(exempt_insn_trace_failures[:10]))
     if unexpected_mismatches:
@@ -461,6 +473,7 @@ def compare_snapshots(
         "nm_ic_bss_symbols_matched": nm_ic_bss_matched,
         "baseline_chunks": (baseline.get("summary") or {}).get("chunk_file_count"),
         "current_chunks": (current.get("summary") or {}).get("chunk_file_count"),
+        "chunk_boundary_drifts": chunk_boundary_drifts[:25],
         "current_max_chunk_bytes": (current.get("summary") or {}).get("max_chunk_bytes"),
         "errors": errs,
     }
@@ -580,6 +593,26 @@ def run_self_test() -> int:
         rep_nm_fail = compare_snapshots(snap_a, snap_b, require_archive=True, expected_count=3)
         assert rep_nm_fail["ok"] is False and any("llvm-nm" in e for e in rep_nm_fail["errors"]), rep_nm_fail
 
+        # 6. Identical chunk boundaries check: 3->1 repacking fails when require_identical_chunk_boundaries=True,
+        #    while same-chunk wrapper re-lift passes!
+        rep_drift = compare_snapshots(
+            snap_base, snap_cur, require_archive=False, expected_count=3, require_identical_chunk_boundaries=True
+        )
+        assert rep_drift["ok"] is False and any("chunk boundary drift" in e for e in rep_drift["errors"]), rep_drift
+        (cur_dir / "dw8_chunk_000.c").write_text(f1, encoding="utf-8")
+        (cur_dir / "dw8_chunk_001.c").write_text(f2_wrap, encoding="utf-8")
+        (cur_dir / "dw8_chunk_002.c").write_text(f3_eflags, encoding="utf-8")
+        snap_same_chunks = build_snapshot(cur_dir, archive_path=None, expected_count=3)
+        rep_same_chunks = compare_snapshots(
+            snap_base,
+            snap_same_chunks,
+            allowed_wrappers=["0x00515A60"],
+            require_archive=False,
+            expected_count=3,
+            require_identical_chunk_boundaries=True,
+        )
+        assert rep_same_chunks["ok"] is True and rep_same_chunks["exact_sha256_matches"] == 1, rep_same_chunks
+
     print("[OK] verify_chunk_equivalence.py self-test: PASS (repack + IC norm + fault injection + --allow-wrapper + llvm-nm)")
     return 0
 
@@ -598,6 +631,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         default=[],
         help="Hex VA (e.g. 0x00515A60) of DIRECT_CALL_WRAPPERS target allowed to differ in call-sites & callee EFLAGS",
+    )
+    ap.add_argument(
+        "--require-identical-chunk-boundaries",
+        action="store_true",
+        help="Require every function to reside in the exact same dw8_chunk_NNN.c file as baseline",
     )
     ap.add_argument("--json", action="store_true", help="Print comparison report as JSON")
     ap.add_argument("--self-test", action="store_true", help="Run built-in double-blind unit tests")
@@ -647,6 +685,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             allowed_wrappers=args.allow_wrapper,
             require_archive=(not args.skip_archive),
             expected_count=args.expected_count,
+            require_identical_chunk_boundaries=args.require_identical_chunk_boundaries,
         )
         if args.json:
             print(json.dumps(report, indent=2))

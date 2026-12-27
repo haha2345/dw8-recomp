@@ -2039,6 +2039,182 @@ class TestM210Checks(unittest.TestCase):
             self.assertEqual(pb.check_m210_same_handle_surface_resized(root)["status"], "FAIL")
 
 
+class TestM25VertPlusGates(unittest.TestCase):
+    def _stage_m25_fixture(self, root: Path) -> None:
+        rels = [
+            "tests/fixtures/phase_b_cam_probe.json",
+            "tools/lift/dw8_lift.py",
+            "tools/lift/verify_chunk_equivalence.py",
+            "runtime/ktgl_hook/ktgl_hook.h",
+            "runtime/ktgl_hook/ktgl_hook.cpp",
+            "host_pc/smoke_test.c",
+            "tools/shader_lift/sm3_spv_emit.h",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def _valid_visual_report(self, **overrides: object) -> dict:
+        rep: dict = {
+            "schema": "dw8-m25-dzn-visual-report/v1",
+            "display": "Xvfb :99 (3040x1904x24)",
+            "vulkan_icd": "/home/xx/.local/y700_sim_dzn/dzn_icd.json",
+            "backend": "WSL2_DZN_HW_GPU (RTX 4090 Mesa Dozen)",
+            "menu_2d": {
+                "S1_boot_menu": {
+                    "file": "y700_S1_FMV_BootSave_boot_menu.png",
+                    "resolution": "3040x1904",
+                    "mean_abs_delta_y_255": 0.012,
+                    "pass": True,
+                }
+            },
+            "scene_3d_center_3040x1710": {
+                "S3_cutscene_pre": {
+                    "file": "y700_S3_XLCombat_VCOMP4_cutscene_pre.png",
+                    "output_resolution": "3040x1904",
+                    "center_crop_window": [0, 97, 3040, 1807],
+                    "center_crop_size": "3040x1710",
+                    "ssim_center_3040x1710": 0.985,
+                    "unaligned_full_3040x1904_mad_255": 8.4,
+                    "top_97px_expanded_non_black_pct": 98.5,
+                    "bottom_97px_expanded_non_black_pct": 99.1,
+                    "pass": True,
+                }
+            },
+            "overall_pass": True,
+        }
+        rep.update(overrides)
+        return rep
+
+    def test_m25_probe_and_wrapper_wiring_double_blind(self) -> None:
+        self.assertEqual(pb.check_m25_cam_probe_and_wrapper_wiring(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m25_fixture(root)
+            self.assertEqual(pb.check_m25_cam_probe_and_wrapper_wiring(root)["status"], "PASS")
+
+            # Fault 1: re-introduce obsolete hor_plus_enabled into ktgl_hook.cpp -> MUST FAIL
+            kc = root / "runtime/ktgl_hook/ktgl_hook.cpp"
+            orig_kc = kc.read_text(encoding="utf-8")
+            kc.write_text(orig_kc + "\nstatic int hor_plus_enabled = 0;\n", encoding="utf-8")
+            self.assertEqual(pb.check_m25_cam_probe_and_wrapper_wiring(root)["status"], "FAIL")
+            kc.write_text(orig_kc, encoding="utf-8")
+
+            # Fault 2: drop 0x00515A60 from DIRECT_CALL_WRAPPERS -> MUST FAIL
+            lp = root / "tools/lift/dw8_lift.py"
+            orig_lp = lp.read_text(encoding="utf-8")
+            lp.write_text(orig_lp.replace("0x00515A60", "0x00515AF0"), encoding="utf-8")
+            self.assertEqual(pb.check_m25_cam_probe_and_wrapper_wiring(root)["status"], "FAIL")
+            lp.write_text(orig_lp, encoding="utf-8")
+
+            # Fault 3: break 64B push constant redline -> MUST FAIL
+            spv = root / "tools/shader_lift/sm3_spv_emit.h"
+            orig_spv = spv.read_text(encoding="utf-8")
+            spv.write_text(orig_spv.replace("== 64", "== 80"), encoding="utf-8")
+            self.assertEqual(pb.check_m25_cam_probe_and_wrapper_wiring(root)["status"], "FAIL")
+            spv.write_text(orig_spv, encoding="utf-8")
+
+    def test_m25_relift_equivalence_double_blind(self) -> None:
+        vce = pb._load_vce_module(REPO_ROOT)
+        self.assertIsNotNone(vce)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(REPO_ROOT / "tools/lift/verify_chunk_equivalence.py", root / "tools/lift/verify_chunk_equivalence.py")
+            f1 = "void L_00401000(CPU * __restrict c)\n{\n    c->eax += 1u; /* 00401000: add eax, 1 */\n}\n"
+            f2_base = "void L_005158A0(CPU * __restrict c)\n{\n    push32(c, 0x005159A6u); L_00515A60(c); /* 005159A1: call 0x515a60 */\n}\n"
+            f2_wrap = "void L_005158A0(CPU * __restrict c)\n{\n    push32(c, 0x005159A6u); dw8_ktgl_cam_persp_wrapper(c); /* 005159A1: call 0x515a60 */\n}\n"
+            f3 = "void L_00515A60(CPU * __restrict c)\n{\n    c->eax = c->esi; /* 00515A87: mov eax, esi */\n}\n"
+            tbl = (
+                '#include "cpu.h"\nconst dw8_func_entry_t g_dw8_lifted_funcs[] = {\n'
+                "    { 0x00401000u, L_00401000 },\n"
+                "    { 0x005158A0u, L_005158A0 },\n"
+                "    { 0x00515A60u, L_00515A60 },\n};\n"
+            )
+            base_dir = root / "base_chunks"
+            base_dir.mkdir()
+            (base_dir / "dw8_chunk_000.c").write_text(f1, encoding="utf-8")
+            (base_dir / "dw8_chunk_001.c").write_text(f2_base, encoding="utf-8")
+            (base_dir / "dw8_chunk_002.c").write_text(f3, encoding="utf-8")
+            (base_dir / "dw8_lifted_table.c").write_text(tbl, encoding="utf-8")
+            snap_p = root / "m25_pre.json"
+            snap_p.write_text(json.dumps(vce.build_snapshot(base_dir, archive_path=None, expected_count=3)), encoding="utf-8")
+
+            cur_dir = root / "generated" / "chunks"
+            cur_dir.mkdir(parents=True)
+            (cur_dir / "dw8_lifted_decls.h").write_text("extern void dw8_ktgl_cam_persp_wrapper(CPU *c);\n", encoding="utf-8")
+            (cur_dir / "dw8_chunk_000.c").write_text(f1, encoding="utf-8")
+            (cur_dir / "dw8_chunk_001.c").write_text(f2_wrap, encoding="utf-8")
+            (cur_dir / "dw8_chunk_002.c").write_text(f3, encoding="utf-8")
+            (cur_dir / "dw8_lifted_table.c").write_text(tbl, encoding="utf-8")
+
+            # Positive control: identical chunk boundaries + wrapper call site -> PASS
+            ok_res = pb.check_m25_relift_25899_equivalence(
+                root, baseline_snapshot_path=snap_p, expected_funcs=3, require_archive=False
+            )
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: chunk boundary drift (L_00401000 & L_005158A0 swapped chunks) -> MUST FAIL
+            (cur_dir / "dw8_chunk_000.c").write_text(f2_wrap, encoding="utf-8")
+            (cur_dir / "dw8_chunk_001.c").write_text(f1, encoding="utf-8")
+            drift_res = pb.check_m25_relift_25899_equivalence(
+                root, baseline_snapshot_path=snap_p, expected_funcs=3, require_archive=False
+            )
+            self.assertEqual(drift_res["status"], "FAIL")
+            self.assertIn("chunk boundary drift", drift_res["detail"])
+
+            # Fault 2: untouched function L_00401000 mutated -> MUST FAIL
+            (cur_dir / "dw8_chunk_000.c").write_text(f1.replace("1u", "2u"), encoding="utf-8")
+            (cur_dir / "dw8_chunk_001.c").write_text(f2_wrap, encoding="utf-8")
+            mut_res = pb.check_m25_relift_25899_equivalence(
+                root, baseline_snapshot_path=snap_p, expected_funcs=3, require_archive=False
+            )
+            self.assertEqual(mut_res["status"], "FAIL")
+            self.assertIn("L_00401000", mut_res["detail"])
+
+    def test_m25_dzn_ssim_menu2d_and_vvl_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vis_p = root / "m25_dzn_visual_report.json"
+            vvl_p = root / "vvl_summary.json"
+            vis_p.write_text(json.dumps(self._valid_visual_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "status": "PASS", "metrics": {"vuid_errors": 0, "sim_violations": 0}}]}),
+                encoding="utf-8",
+            )
+            # Positive control
+            ok_res = pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: WSLg :0 instead of Xvfb :99 -> MUST FAIL
+            vis_p.write_text(json.dumps(self._valid_visual_report(display=":0 (1470x923)")), encoding="utf-8")
+            self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+            # Fault 2: center 3040x1710 SSIM < 0.95 -> MUST FAIL
+            bad_ssim = self._valid_visual_report()
+            bad_ssim["scene_3d_center_3040x1710"]["S3_cutscene_pre"]["ssim_center_3040x1710"] = 0.89
+            vis_p.write_text(json.dumps(bad_ssim), encoding="utf-8")
+            self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+            # Fault 3: MENU_2D |ΔY| >= 2/255 -> MUST FAIL
+            bad_menu = self._valid_visual_report()
+            bad_menu["menu_2d"]["S1_boot_menu"]["mean_abs_delta_y_255"] = 2.4
+            vis_p.write_text(json.dumps(bad_menu), encoding="utf-8")
+            self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+            # Fault 4: Vert+ no-op (unaligned_full_3040x1904_mad_255 == 0.0) or black letterbox bars -> MUST FAIL
+            bad_noop = self._valid_visual_report()
+            bad_noop["scene_3d_center_3040x1710"]["S3_cutscene_pre"]["unaligned_full_3040x1904_mad_255"] = 0.0
+            vis_p.write_text(json.dumps(bad_noop), encoding="utf-8")
+            self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+            # Fault 5: VVL VUID > 0 -> MUST FAIL
+            vis_p.write_text(json.dumps(self._valid_visual_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "status": "PASS", "metrics": {"vuid_errors": 1, "sim_violations": 0}}]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -1,0 +1,515 @@
+{
+  "schema": "dw8-phase-b-cam-probe/v1",
+  "milestone": "M2.5",
+  "git_baseline_commit": "f593547",
+  "timestamp_utc": "2026-12-28T05:32:00Z",
+  "environment": {
+    "display": "Xvfb :99 (3040x1904x24)",
+    "vulkan_icd": "~/.local/y700_sim_dzn/dzn_icd.json (RTX 4090 Mesa Dozen)",
+    "registry_resolution_id": 10,
+    "registry_logical_res": "1920x1200",
+    "native_output_res": "3040x1904"
+  },
+  "static_abi_audit": {
+    "L_005158A0": {
+      "chunk_file": "generated/chunks/dw8_chunk_027.c",
+      "role": "KTGL camera projection dispatcher ([esi+0x14c]==0 -> perspective L_00515A60; !=0 -> orthographic L_00515AF0)",
+      "direct_call_sites_to_L_00515A60": [
+        "0x005159A1 (ret_va=0x005159A6)"
+      ],
+      "direct_call_sites_to_L_00515AF0": [
+        "0x0051595E (ret_va=0x00515963)"
+      ]
+    },
+    "L_00515A60": {
+      "chunk_file": "generated/chunks/dw8_chunk_053.c",
+      "calling_convention": "custom __cdecl + ESI=out_mat_va (returns EAX=ESI, callee pops 4B ret_va only; caller cleans 0x14B args via add esp, 0x14)",
+      "entry_stack_layout_before_prologue": {
+        "[esp+0x00]": "ret_va (0x005159A6)",
+        "[esp+0x04]": "fovY (float, radians) -> [ebp+0x08] after push ebp; mov ebp, esp",
+        "[esp+0x08]": "aspect (float, width/height) -> [ebp+0x0C] after prologue",
+        "[esp+0x0C]": "zn (float, near plane) -> [ebp+0x10] after prologue",
+        "[esp+0x10]": "zf (float, far plane) -> [ebp+0x14] after prologue",
+        "[esp+0x14]": "scale (float, 1.0f) -> [ebp+0x18] after prologue",
+        "register_esi": "out_mat_va (guest VA of row-major D3D9 RH 4x4 float matrix)"
+      },
+      "pe_constants_verified": {
+        "0x00A216D8_f64": 0.5,
+        "0x00A011F4_f32": -1.0
+      },
+      "matrix_formula_verified": {
+        "m11_offset_0x14": "1.0f / (tan(fovY * 0.5) * scale)",
+        "m00_offset_0x00": "m11 / aspect",
+        "m22_offset_0x28": "zf / (zn - zf)",
+        "m23_offset_0x2C": "-1.0f",
+        "m32_offset_0x38": "zn * zf / (zn - zf)",
+        "m33_offset_0x3C": "0.0f"
+      }
+    },
+    "L_00515AF0": {
+      "chunk_file": "generated/chunks/dw8_chunk_063.c",
+      "calling_convention": "custom __cdecl + ECX=out_mat_va (orthographic D3DXMatrixOrthoRH: m00=2/w, m11=2/h, m22=1/(zn-zf), m32=zn/(zn-zf), m33=1/scale)",
+      "pe_constants_verified": {
+        "0x00A21688_f64": 2.0
+      },
+      "needs_vert_plus_hook": false
+    }
+  },
+  "empirical_summary": {
+    "scenes_probed": [
+      "S1_FMV_BootSave",
+      "S2_StoryFactions_Camp",
+      "S3_XLCombat_VCOMP4",
+      "S4_FreeMode_WeatherStages",
+      "S5_Ambition_Tempering"
+    ],
+    "total_L_00515A60_calls": 20004,
+    "total_L_00515AF0_calls": 0,
+    "distinct_observed_aspects": [
+      1.0,
+      1.777778
+    ],
+    "base_3d_aspect_observed": 1.77777779,
+    "base_3d_aspect_exact_ratio": "16:9",
+    "target_y700_output_aspect": 1.59663866,
+    "target_y700_output_ratio": "3040:1904",
+    "vert_plus_sy_scale": 0.89810924,
+    "vert_plus_vertical_expansion_pct": 11.345,
+    "vert_plus_16x9_eligible_calls": 13002,
+    "square_1x1_bypassed_calls": 6998,
+    "fovy_guard_bypassed_calls": 4,
+    "observed_16x9_fovy_range_rad": [
+      0.32943729,
+      0.69813168
+    ],
+    "sample_40deg_transform": {
+      "fovY_in_rad": 0.69813168,
+      "aspect_in": 1.77777779,
+      "fovY_out_rad": 0.76959324,
+      "aspect_out": 1.59663866,
+      "m00_preserved": 1.54545605,
+      "m11_in": 2.74747753,
+      "m11_out": 2.46753488
+    },
+    "key_findings": [
+      "Despite registry Resolution=10 (1920x1200), Launch.exe exclusively passes aspect=1.77777779 (16:9) to L_00515A60 for all main 3D world/combat/camp/cutscene cameras, and aspect=1.0 for square 1:1 offscreen/icon targets.",
+      "93.75%-100% of VS 4x4 matrix constant uploads in S2-S5 are CPU pre-multiplied ViewProj/WVP matrices (raw_16x9=0 in S2/S4, 4917/78618 in S3, 707/39617 in S5), confirming ERR-B01 and proving source-level L_00515A60 hooking is mandatory.",
+      "L_00515A60 is frequently invoked during CPU camera tick while cur_pass is UI_2D or UNKNOWN; filtering by (0.3f < fovY < 2.5f && fabsf(aspect - 16.0f/9.0f) <= 0.08f && aspect > A_out) cleanly transforms 100% of 16:9 3D cameras while leaving aspect=1.0 square RTs, fovY<=0.3 narrow frustums (0.27925268 rad in S4/S5), and 2D menus untouched.",
+      "L_00515AF0 is pure orthographic (m33=1, m23=0) with 0 hits across S1-S5 and requires no Vert+ hook."
+    ]
+  },
+  "scenes": {
+    "S1_FMV_BootSave": {
+      "frames_rendered": 860,
+      "peak_draws": 61,
+      "vs_const_4x4_uploads": 124,
+      "vs_raw_persp_16x9_hits": 0,
+      "vs_raw_persp_16x10_hits": 0,
+      "L_00515A60": {
+        "total_calls": 0,
+        "non_finite_calls": 0,
+        "vert_plus_16x9_eligible_calls": 0,
+        "square_1x1_bypassed_calls": 0,
+        "fovy_guard_bypassed_calls": 0,
+        "distinct_tuples": 0,
+        "pass_hits": {
+          "SHADOW_LSP": 0,
+          "GBUFFER_MODEL": 0,
+          "EFFECT": 0,
+          "POST_EFFECT": 0,
+          "UI_2D": 0,
+          "UNKNOWN": 0
+        },
+        "min": null,
+        "max": null,
+        "top_tuples": []
+      },
+      "L_00515AF0": {
+        "total_calls": 0,
+        "distinct_tuples": 0
+      }
+    },
+    "S2_StoryFactions_Camp": {
+      "frames_rendered": 2220,
+      "peak_draws": 91,
+      "vs_const_4x4_uploads": 2052,
+      "vs_raw_persp_16x9_hits": 0,
+      "vs_raw_persp_16x10_hits": 0,
+      "L_00515A60": {
+        "total_calls": 2682,
+        "non_finite_calls": 0,
+        "vert_plus_16x9_eligible_calls": 2,
+        "square_1x1_bypassed_calls": 2680,
+        "fovy_guard_bypassed_calls": 0,
+        "distinct_tuples": 3,
+        "pass_hits": {
+          "SHADOW_LSP": 0,
+          "GBUFFER_MODEL": 0,
+          "EFFECT": 0,
+          "POST_EFFECT": 3,
+          "UI_2D": 2678,
+          "UNKNOWN": 1
+        },
+        "min": {
+          "fovY": 0.69813168,
+          "aspect": 1.0,
+          "zn": 1.0,
+          "zf": 10.0,
+          "scale": 1.0
+        },
+        "max": {
+          "fovY": 1.04719758,
+          "aspect": 1.77777779,
+          "zn": 64.0,
+          "zf": 80000.0,
+          "scale": 1.0
+        },
+        "top_tuples": [
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 1.04719758,
+            "aspect": 1.0,
+            "zn": 1.0,
+            "zf": 5000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.7320509, 1.7320509],
+            "hits": 2679
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 2
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.78539819,
+            "aspect": 1.0,
+            "zn": 1.0,
+            "zf": 10.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.41421342, 2.41421342],
+            "hits": 1
+          }
+        ]
+      },
+      "L_00515AF0": {
+        "total_calls": 0,
+        "distinct_tuples": 0
+      }
+    },
+    "S3_XLCombat_VCOMP4": {
+      "frames_rendered": 2700,
+      "peak_draws": 2322,
+      "vs_const_4x4_uploads": 78618,
+      "vs_raw_persp_16x9_hits": 4917,
+      "vs_raw_persp_16x10_hits": 0,
+      "L_00515A60": {
+        "total_calls": 10330,
+        "non_finite_calls": 0,
+        "vert_plus_16x9_eligible_calls": 7576,
+        "square_1x1_bypassed_calls": 2754,
+        "fovy_guard_bypassed_calls": 0,
+        "distinct_tuples": 168,
+        "pass_hits": {
+          "SHADOW_LSP": 0,
+          "GBUFFER_MODEL": 6196,
+          "EFFECT": 0,
+          "POST_EFFECT": 3,
+          "UI_2D": 3699,
+          "UNKNOWN": 432
+        },
+        "min": {
+          "fovY": 0.32943729,
+          "aspect": 1.0,
+          "zn": 1.0,
+          "zf": 10.0,
+          "scale": 1.0
+        },
+        "max": {
+          "fovY": 1.04719758,
+          "aspect": 1.77777779,
+          "zn": 64.0,
+          "zf": 256000.0,
+          "scale": 1.0
+        },
+        "top_tuples": [
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 1.04719758,
+            "aspect": 1.0,
+            "zn": 1.0,
+            "zf": 5000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.7320509, 1.7320509],
+            "hits": 2753
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.43630981,
+            "aspect": 1.77777779,
+            "zn": 25.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.53740859, 4.51094866],
+            "hits": 1200
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.52359009,
+            "aspect": 1.77777779,
+            "zn": 30.000002,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.09931493, 3.73211551],
+            "hits": 1009
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.38397217,
+            "aspect": 1.77777779,
+            "zn": 30.000002,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.89381385, 5.14455795],
+            "hits": 895
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 542
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.43630981,
+            "aspect": 1.77777779,
+            "zn": 50.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.53740859, 4.51094866],
+            "hits": 520
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.43630981,
+            "aspect": 1.77777779,
+            "zn": 30.000002,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.53740859, 4.51094866],
+            "hits": 508
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.34906006,
+            "aspect": 1.77777779,
+            "zn": 30.000002,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [3.19015002, 5.67137766],
+            "hits": 192
+          }
+        ]
+      },
+      "L_00515AF0": {
+        "total_calls": 0,
+        "distinct_tuples": 0
+      }
+    },
+    "S4_FreeMode_WeatherStages": {
+      "frames_rendered": 2350,
+      "peak_draws": 126,
+      "vs_const_4x4_uploads": 297,
+      "vs_raw_persp_16x9_hits": 0,
+      "vs_raw_persp_16x10_hits": 0,
+      "L_00515A60": {
+        "total_calls": 4,
+        "non_finite_calls": 0,
+        "vert_plus_16x9_eligible_calls": 2,
+        "square_1x1_bypassed_calls": 0,
+        "fovy_guard_bypassed_calls": 2,
+        "distinct_tuples": 2,
+        "pass_hits": {
+          "SHADOW_LSP": 0,
+          "GBUFFER_MODEL": 0,
+          "EFFECT": 0,
+          "POST_EFFECT": 0,
+          "UI_2D": 4,
+          "UNKNOWN": 0
+        },
+        "min": {
+          "fovY": 0.27925268,
+          "aspect": 1.77777779,
+          "zn": 10.0,
+          "zf": 2700.0,
+          "scale": 1.0
+        },
+        "max": {
+          "fovY": 0.69813168,
+          "aspect": 1.77777779,
+          "zn": 64.0,
+          "zf": 80000.0,
+          "scale": 1.0
+        },
+        "top_tuples": [
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 2
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.27925268,
+            "aspect": 1.77777779,
+            "zn": 10.0,
+            "zf": 2700.0,
+            "scale": 1.0,
+            "out_m00_m11": [4.00239515, 7.11536932],
+            "hits": 2
+          }
+        ]
+      },
+      "L_00515AF0": {
+        "total_calls": 0,
+        "distinct_tuples": 0
+      }
+    },
+    "S5_Ambition_Tempering": {
+      "frames_rendered": 2350,
+      "peak_draws": 1070,
+      "vs_const_4x4_uploads": 39617,
+      "vs_raw_persp_16x9_hits": 707,
+      "vs_raw_persp_16x10_hits": 0,
+      "L_00515A60": {
+        "total_calls": 6988,
+        "non_finite_calls": 0,
+        "vert_plus_16x9_eligible_calls": 5422,
+        "square_1x1_bypassed_calls": 1564,
+        "fovy_guard_bypassed_calls": 2,
+        "distinct_tuples": 9,
+        "pass_hits": {
+          "SHADOW_LSP": 0,
+          "GBUFFER_MODEL": 1088,
+          "EFFECT": 0,
+          "POST_EFFECT": 5,
+          "UI_2D": 3119,
+          "UNKNOWN": 2776
+        },
+        "min": {
+          "fovY": 0.27925268,
+          "aspect": 1.0,
+          "zn": 1.0,
+          "zf": 10.0,
+          "scale": 1.0
+        },
+        "max": {
+          "fovY": 1.04719758,
+          "aspect": 1.77777779,
+          "zn": 64.0,
+          "zf": 256000.0,
+          "scale": 1.0
+        },
+        "top_tuples": [
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 4359
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 1.04719758,
+            "aspect": 1.0,
+            "zn": 1.0,
+            "zf": 5000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.7320509, 1.7320509],
+            "hits": 1473
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 40000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 711
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 256000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 176
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.77777779,
+            "zn": 64.0,
+            "zf": 8000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.54545605, 2.74747753],
+            "hits": 176
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.94813168,
+            "aspect": 1.0,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [1.94897032, 1.94897032],
+            "hits": 88
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.27925268,
+            "aspect": 1.77777779,
+            "zn": 10.0,
+            "zf": 2700.0,
+            "scale": 1.0,
+            "out_m00_m11": [4.00239515, 7.11536932],
+            "hits": 2
+          },
+          {
+            "ret_va": "0x005159A6",
+            "fovY": 0.69813168,
+            "aspect": 1.0,
+            "zn": 64.0,
+            "zf": 80000.0,
+            "scale": 1.0,
+            "out_m00_m11": [2.74747753, 2.74747753],
+            "hits": 2
+          }
+        ]
+      },
+      "L_00515AF0": {
+        "total_calls": 0,
+        "distinct_tuples": 0
+      }
+    }
+  }
+}

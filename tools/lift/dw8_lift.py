@@ -172,6 +172,7 @@ CRT_DIRECT_OVERRIDES = {
 # C wrapper hooks applied at direct call sites without suppressing lifting of the original VA
 DIRECT_CALL_WRAPPERS = {
     0x009C1380: "dw8_key_config_format_override",  # Key Config row label formatter
+    0x00515A60: "dw8_ktgl_cam_persp_wrapper",      # 16:10 Vert+ perspective camera builder (M2.5 / D-14)
 }
 
 TERMINATORS_NO_FALLTHROUGH = frozenset((
