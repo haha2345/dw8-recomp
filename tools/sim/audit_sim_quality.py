@@ -753,6 +753,7 @@ def compute_y700_budget_model(
     max_p99_ms: float = 17.5,
     check_warm_misses: bool = True,
     perf_model_path: str = "",
+    phase_a_baseline_path: str = "",
 ) -> dict:
     """Estimate sustained heavy-combat Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) metrics.
 
@@ -804,6 +805,7 @@ def compute_y700_budget_model(
 
     reasons: List[str] = []
     nav_warnings: List[str] = []
+    power_warnings: List[str] = []
     if not vk_logs:
         reasons.append("no [vk_adreno] telemetry lines parsed (refusing fabricated fallback)")
     if total_vuid != 0:
@@ -878,6 +880,7 @@ def compute_y700_budget_model(
             "overall_pass": False,
             "blocking_reasons": list(reasons),
             "nav_warnings": list(nav_warnings),
+            "power_warnings": list(power_warnings),
         }
         return {
             "rt": f"{rt_w}x{rt_h}" if (rt_w and rt_h) else "unknown",
@@ -902,6 +905,7 @@ def compute_y700_budget_model(
             "pass": False,
             "reasons": reasons,
             "nav_warnings": nav_warnings,
+            "power_warnings": power_warnings,
             "verdict": verdict,
         }
 
@@ -943,15 +947,56 @@ def compute_y700_budget_model(
 
     cal_ref_note = "2128x1332_guest3D->3040x1904_UI (real TB323FU calibrated v2)"
 
+    drs_active_any = any((lg.get("drs_level") or 0) > 0 for lg in all_logs)
+    is_native_3040 = (eff_3d_w == 3040 and eff_3d_h == 1904 and not drs_active_any)
+
     if est_power_w >= max_power_w:
-        reasons.append(f"est_power_w={est_power_w:.2f}W >= {max_power_w:.2f}W")
+        if phase_a_baseline_path and is_native_3040:
+            try:
+                with open(phase_a_baseline_path, "r", encoding="utf-8") as bf:
+                    bdata = json.load(bf)
+                bm = bdata["metrics"]
+                lim = bdata.get("regression_limits", {})
+                base_watts = float(bm["pred_y700_watts"])
+                base_gpu_ms = float(bm["pred_y700_gpu_ms"])
+                max_watts_pct = float(lim.get("pred_y700_watts_max_pct", 2.0))
+                max_gpu_pct = float(lim.get("pred_y700_gpu_ms_max_pct", 2.0))
+                watts_cap = base_watts * (1.0 + max_watts_pct / 100.0)
+                gpu_cap = base_gpu_ms * (1.0 + max_gpu_pct / 100.0)
+                watts_delta_pct = ((est_power_w - base_watts) / max(1e-6, base_watts)) * 100.0
+                gpu_delta_pct = ((est_adreno_gpu_ms - base_gpu_ms) / max(1e-6, base_gpu_ms)) * 100.0
+                exceeded = False
+                if est_power_w > watts_cap:
+                    reasons.append(
+                        f"est_power_w={est_power_w:.2f}W > baseline+tol={watts_cap:.2f}W "
+                        f"(baseline={base_watts:.2f}W, delta={watts_delta_pct:+.2f}% > +{max_watts_pct:.1f}%)"
+                    )
+                    exceeded = True
+                if est_adreno_gpu_ms > gpu_cap:
+                    reasons.append(
+                        f"est_adreno_gpu_ms={est_adreno_gpu_ms:.2f}ms > baseline+tol={gpu_cap:.2f}ms "
+                        f"(baseline={base_gpu_ms:.2f}ms, delta={gpu_delta_pct:+.2f}% > +{max_gpu_pct:.1f}%)"
+                    )
+                    exceeded = True
+                if not exceeded:
+                    power_warnings.append(
+                        f"Native 3040x1904 est_power_w={est_power_w:.2f}W exceeds {max_power_w:.2f}W Phase B-E budget "
+                        f"(M1.0.3 registered risk; M1.8.1 baseline={base_watts:.2f}W, delta={watts_delta_pct:+.2f}% <= +{max_watts_pct:.1f}% PASS; "
+                        f"gpu={est_adreno_gpu_ms:.2f}ms vs {base_gpu_ms:.2f}ms delta={gpu_delta_pct:+.2f}% <= +{max_gpu_pct:.1f}% PASS; "
+                        f"scheduled for Phase B/E Eco 60Hz + DRS + Tile/FDM)"
+                    )
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                reasons.append(f"invalid --phase-a-baseline {phase_a_baseline_path}: {exc}")
+        else:
+            reasons.append(f"est_power_w={est_power_w:.2f}W >= {max_power_w:.2f}W")
     if est_y700_p99_ms >= max_p99_ms:
         reasons.append(f"est_y700_p99_ms={est_y700_p99_ms:.2f}ms >= {max_p99_ms:.2f}ms")
 
     verdict = {
         "overall_pass": len(reasons) == 0,
-        "blocking_reasons": list(reasons),
-        "nav_warnings": list(nav_warnings),
+        "blocking_reasons": list(dict.fromkeys(reasons)),
+        "nav_warnings": list(dict.fromkeys(nav_warnings)),
+        "power_warnings": list(dict.fromkeys(power_warnings)),
     }
 
     return {
@@ -985,6 +1030,7 @@ def compute_y700_budget_model(
         "pass": verdict["overall_pass"],
         "reasons": reasons,
         "nav_warnings": nav_warnings,
+        "power_warnings": power_warnings,
         "verdict": verdict,
     }
 
@@ -1017,6 +1063,9 @@ def format_markdown_report(report: dict) -> str:
         ]
         if b["reasons"]:
             lines.append("Budget failures: " + "; ".join(b["reasons"]))
+            lines.append("")
+        if b.get("power_warnings"):
+            lines.append("Power budget advisory (Phase A native 3040x1904): " + "; ".join(b["power_warnings"]))
             lines.append("")
         if b.get("nav_warnings"):
             lines.append("Navigation warnings (Phase C nav hook pending): " + "; ".join(b["nav_warnings"]))
@@ -1202,6 +1251,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--max-power-w", type=float, default=7.0)
     ap.add_argument("--max-p99-ms", type=float, default=17.5)
     ap.add_argument("--perf-model", default="", help="Path to y700_calibrated_perf_model.json")
+    ap.add_argument("--phase-a-baseline", default="", help="Path to tests/fixtures/phase_a_perf_baseline.json (enables <=+2.0% native 3040x1904 Phase A power regression check)")
     ap.add_argument("--require-audio-energy", action="store_true")
     ap.add_argument("--json-out", default="", help="Write JSON audit report here")
     ap.add_argument("--md-out", default="", help="Write Markdown audit summary here")
@@ -1246,10 +1296,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_p99_ms=args.max_p99_ms,
             check_warm_misses=bool(warm_logs),
             perf_model_path=args.perf_model,
+            phase_a_baseline_path=args.phase_a_baseline,
         )
 
     blocking_reasons: List[str] = []
     nav_warnings: List[str] = []
+    power_warnings: List[str] = []
     for p in png_reports:
         if not p["pass"]:
             blocking_reasons.append(f"png:{os.path.basename(p['file'])}: " + "; ".join(p.get("reasons", ["failed"])))
@@ -1259,12 +1311,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if budget is not None:
         blocking_reasons.extend(budget.get("verdict", {}).get("blocking_reasons", []))
         nav_warnings.extend(budget.get("verdict", {}).get("nav_warnings", []))
+        power_warnings.extend(budget.get("verdict", {}).get("power_warnings", []))
 
     overall_pass = len(blocking_reasons) == 0
     verdict = {
         "overall_pass": overall_pass,
         "blocking_reasons": blocking_reasons,
         "nav_warnings": nav_warnings,
+        "power_warnings": power_warnings,
     }
 
     report = {

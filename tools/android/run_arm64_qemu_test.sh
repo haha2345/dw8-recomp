@@ -253,7 +253,7 @@ echo "[4/6] Running smoke_test_arm64 under QEMU AArch64..."
 SMOKE_LOG="${LOG_DIR}/smoke_test_arm64.log"
 SMOKE_START_MS="$(date +%s%3N)"
 set +e
-"${QEMU}" -L "${SYSROOT}" "${SMOKE_BIN}" "${GAME_DIR}/Launch.exe" 2>&1 | tee "${SMOKE_LOG}"
+DW8_QEMU_EMULATION=1 "${QEMU}" -L "${SYSROOT}" "${SMOKE_BIN}" "${GAME_DIR}/Launch.exe" 2>&1 | tee "${SMOKE_LOG}"
 SMOKE_RC="${PIPESTATUS[0]}"
 set -e
 SMOKE_END_MS="$(date +%s%3N)"
@@ -348,9 +348,40 @@ print("[M1.6.4b 2/3] non-x28 x28_poison (0xDEADBEEF00000000): PASS (x28_is_guest
 PY
 
 # (3) BOLT hot & .cold PC end-to-end symbolize_crash.py recovery
-BOLT_SO="$(find "${REPO_ROOT}/build/symbols" -name 'libdw8recomp.so.bolt.unstripped' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"
+BOLT_SO=""
+LATEST_BID_FILE="${REPO_ROOT}/build/symbols/LATEST_RELEASE_BOLT_BUILD_ID"
+if [[ -s "${LATEST_BID_FILE}" ]]; then
+    LATEST_BID="$(tr -d ' \t\r\n' < "${LATEST_BID_FILE}")"
+    CAND="${REPO_ROOT}/build/symbols/${LATEST_BID}/libdw8recomp.so.bolt.unstripped"
+    if [[ -f "${CAND}" ]]; then
+        BOLT_SO="${CAND}"
+    fi
+fi
+if [[ -z "${BOLT_SO}" ]]; then
+    BOLT_SO="$(python3 - "${REPO_ROOT}/build/symbols" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+best = None
+if root.is_dir():
+    for meta_p in root.glob("*/meta.json"):
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if meta.get("bolt_enabled") is True and meta.get("variant") == "release":
+            cand = meta_p.parent / "libdw8recomp.so.bolt.unstripped"
+            if cand.is_file():
+                mt = cand.stat().st_mtime
+                if best is None or mt > best[0]:
+                    best = (mt, str(cand))
+if best:
+    print(best[1])
+PY
+)"
+fi
 if [[ -z "${BOLT_SO}" || ! -f "${BOLT_SO}" ]]; then
-    echo "[ERR] M1.6.4b (3) No archived libdw8recomp.so.bolt.unstripped found under build/symbols/" >&2
+    echo "[ERR] M1.6.4b (3) No release BOLT libdw8recomp.so.bolt.unstripped found under build/symbols/" >&2
     exit 1
 fi
 BOLT_BID="$(basename "$(dirname "${BOLT_SO}")")"

@@ -496,8 +496,12 @@ def run_heavy_shard(
     prewarm_save_dir = os.path.join(shard_root, "prewarm")
     shots_dir = os.path.join(shard_root, "shots")
     log_path = os.path.join(shard_root, f"{spec.shard_id}.log")
-    for d in (writable_dir, prewarm_save_dir, shots_dir):
+    for d in (writable_dir, shots_dir):
         os.makedirs(d, exist_ok=True)
+    # Clear stale prewarm artifacts before cold Wave 1 harvest so reused --work-dir never leaks legacy .dw8vk
+    if wave == "wave1" and save_prewarm and os.path.isdir(prewarm_save_dir):
+        shutil.rmtree(prewarm_save_dir, ignore_errors=True)
+    os.makedirs(prewarm_save_dir, exist_ok=True)
     seed_save_dir(game_dir, writable_dir)
 
     # Serialize admission check slightly so concurrent workers don't stampede past guard
@@ -941,7 +945,9 @@ def write_matrix_reports(work_dir: str, summary: dict) -> None:
         "overall_pass": bool(summary.get("overall_pass", False)),
         "blocking_reasons": [],
         "nav_warnings": [],
+        "power_warnings": [],
     }
+    verdict.setdefault("power_warnings", [])
     verdict_str = "PASS" if verdict["overall_pass"] else "FAIL"
     summary["schema_version"] = "dw8-y700-matrix/v2"
     summary["verdict"] = verdict
@@ -963,6 +969,8 @@ def write_matrix_reports(work_dir: str, summary: dict) -> None:
     ]
     if verdict["blocking_reasons"]:
         lines.append("- **Blocking Reasons**: " + "; ".join(f"`{r}`" for r in verdict["blocking_reasons"]))
+    if verdict["power_warnings"]:
+        lines.append("- **Power Warnings (Phase A native 3040x1904 advisory)**: " + "; ".join(f"`{w}`" for w in verdict["power_warnings"]))
     if verdict["nav_warnings"]:
         lines.append("- **Navigation Warnings (non-blocking in Phase A)**: " + "; ".join(f"`{w}`" for w in verdict["nav_warnings"]))
     lines += [
@@ -1014,6 +1022,7 @@ def write_matrix_reports(work_dir: str, summary: dict) -> None:
         "---",
         f"- **Footer Authoritative Verdict**: `{verdict_str}`",
         f"- **Blocking Reasons ({len(verdict['blocking_reasons'])})**: " + ("; ".join(verdict["blocking_reasons"]) if verdict["blocking_reasons"] else "none"),
+        f"- **Power Warnings ({len(verdict['power_warnings'])})**: " + ("; ".join(verdict["power_warnings"]) if verdict["power_warnings"] else "none"),
         f"- **Navigation Warnings ({len(verdict['nav_warnings'])})**: " + ("; ".join(verdict["nav_warnings"]) if verdict["nav_warnings"] else "none"),
     ]
 
@@ -1039,8 +1048,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="Force CPU Lavapipe even if RTX 4090 DZN ICD is available")
     ap.add_argument("--skip-wave2", action="store_true", help="Skip Wave 2 warm verification")
     ap.add_argument("--skip-fast", action="store_true", help="Skip fast-track workers")
+    ap.add_argument("--phase-a-baseline", default="", help="Path to phase_a_perf_baseline.json (auto-loaded unless --strict-7w)")
+    ap.add_argument("--strict-7w", action="store_true", help="Enforce strict <7.0W budget even at native 3040x1904 in Phase A")
+    ap.add_argument("--reaudit-only", action="store_true", help="Re-audit existing wave1/wave2/fast logs & media in --work-dir without re-running game frames")
     ap.add_argument("--dry-run", action="store_true", help="Print plan and exit 0")
     args = ap.parse_args(argv)
+
+    default_baseline = os.path.join(REPO_ROOT, "tests", "fixtures", "phase_a_perf_baseline.json")
+    if args.strict_7w:
+        phase_a_baseline = ""
+    elif args.phase_a_baseline:
+        phase_a_baseline = args.phase_a_baseline
+    elif os.path.isfile(default_baseline):
+        phase_a_baseline = default_baseline
+    else:
+        phase_a_baseline = ""
 
     game_dir = resolve_game_dir(args.game_dir)
     host_bin = os.path.join(REPO_ROOT, "build", "host_pc", "dw8_host_y700")
@@ -1102,6 +1124,121 @@ def main(argv: Optional[List[str]] = None) -> int:
     fast_results: List[dict] = []
     merge_res: Optional[dict] = None
     audit_report: Optional[dict] = None
+
+    if args.reaudit_only:
+        existing_summary_path = os.path.join(args.work_dir, "matrix_summary.json")
+        if os.path.isfile(existing_summary_path):
+            with open(existing_summary_path, "r", encoding="utf-8") as ef:
+                existing = json.load(ef)
+            fast_results = existing.get("fast_track", [])
+            wave1_results = existing.get("wave1", [])
+            wave2_results = existing.get("wave2", [])
+            merge_res = existing.get("merged_cache")
+            t_elapsed_prev = float(existing.get("total_elapsed_s", 0.0))
+        else:
+            raise FileNotFoundError(f"--reaudit-only requires existing {existing_summary_path}")
+
+        seen_pngs = set()
+        png_files: List[str] = []
+        for r in (wave1_results + wave2_results):
+            for p in r.get("pngs", []):
+                if os.path.isfile(p) and p not in seen_pngs:
+                    seen_pngs.add(p)
+                    png_files.append(p)
+        wav_files = [w for r in (wave1_results + wave2_results) for w in r.get("wavs", []) if os.path.isfile(w)]
+        cold_logs = [audit_sim_quality.parse_sim_log(r["log_path"]) for r in wave1_results if os.path.isfile(r.get("log_path", ""))]
+        warm_logs = [audit_sim_quality.parse_sim_log(r["log_path"]) for r in wave2_results if os.path.isfile(r.get("log_path", ""))]
+        for fr in fast_results:
+            if fr["id"] == "S9_LavapipeVVL_StrictAudit" and os.path.isfile(fr.get("log_path", "")):
+                cold_logs.append(audit_sim_quality.parse_sim_log(fr["log_path"]))
+        png_reps = [audit_sim_quality.audit_png(p) for p in png_files]
+        wav_reps = [audit_sim_quality.audit_wav(w) for w in wav_files]
+        budget = audit_sim_quality.compute_y700_budget_model(
+            cold_logs, warm_logs=warm_logs, check_warm_misses=bool(warm_logs),
+            perf_model_path=SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
+            phase_a_baseline_path=phase_a_baseline,
+        )
+        aud_blocking = []
+        for p in png_reps:
+            if not p["pass"]:
+                aud_blocking.append(f"png:{os.path.basename(p['file'])}: " + "; ".join(p.get("reasons", ["failed"])))
+        for w in wav_reps:
+            if not w["pass"]:
+                aud_blocking.append(f"wav:{os.path.basename(w['file'])}: " + "; ".join(w.get("reasons", ["failed"])))
+        aud_blocking.extend(budget.get("verdict", {}).get("blocking_reasons", []))
+        aud_nav_warnings = list(budget.get("verdict", {}).get("nav_warnings", []))
+        aud_power_warnings = list(budget.get("verdict", {}).get("power_warnings", []))
+        audit_report = {
+            "overall_pass": len(aud_blocking) == 0,
+            "verdict": {
+                "overall_pass": len(aud_blocking) == 0,
+                "blocking_reasons": aud_blocking,
+                "nav_warnings": aud_nav_warnings,
+                "power_warnings": aud_power_warnings,
+            },
+            "pngs": png_reps,
+            "wavs": wav_reps,
+            "budget": budget,
+        }
+        blocking_reasons = []
+        nav_warnings = []
+        power_warnings = []
+        for r in fast_results:
+            if r["status"] == "FAIL":
+                blocking_reasons.append(f"fast:{r['id']}: {r.get('reason', 'FAIL')}")
+        for r in wave1_results:
+            if r["status"] != "PASS":
+                blocking_reasons.append(f"wave1:{r['id']}: {r.get('reason', r['status'])}")
+        if merge_res is None or merge_res.get("corrupt_entries", 1) != 0:
+            blocking_reasons.append("merged_cache: corrupt_entries != 0 or merge missing")
+        for r in wave2_results:
+            if r["status"] != "PASS":
+                blocking_reasons.append(f"wave2:{r['id']}: {r.get('reason', r['status'])}")
+        for bmsg in aud_blocking:
+            if bmsg not in blocking_reasons:
+                blocking_reasons.append(bmsg)
+        for nw in aud_nav_warnings:
+            if nw not in nav_warnings:
+                nav_warnings.append(nw)
+        for pw in aud_power_warnings:
+            if pw not in power_warnings:
+                power_warnings.append(pw)
+        verdict = {
+            "overall_pass": len(blocking_reasons) == 0,
+            "blocking_reasons": blocking_reasons,
+            "nav_warnings": nav_warnings,
+            "power_warnings": power_warnings,
+        }
+        summary = {
+            "schema_version": "dw8-y700-matrix/v2",
+            "overall_pass": verdict["overall_pass"],
+            "verdict": verdict,
+            "categories": len(SCENARIO_CATALOG),
+            "sub_scenarios": total_subscenarios,
+            "game_dir": existing.get("game_dir", game_dir),
+            "work_dir": args.work_dir,
+            "vk_backend": existing.get("vk_backend", "RTX4090_DZN" if is_hw_gpu else "LAVAPIPE_CPU"),
+            "workers": existing.get("workers", args.workers),
+            "lp_num_threads": existing.get("lp_num_threads", lp_threads),
+            "total_elapsed_s": t_elapsed_prev,
+            "phase_a_baseline": phase_a_baseline or None,
+            "fast_track": fast_results,
+            "wave1": wave1_results,
+            "merged_cache": merge_res,
+            "wave2": wave2_results,
+            "audit": audit_report,
+        }
+        write_matrix_reports(args.work_dir, summary)
+        try:
+            os.makedirs(MATRIX_MIRROR_DIR, exist_ok=True)
+            for fn in ("matrix_summary.json", "matrix_report.md", "preflight_assets.json"):
+                src_f = os.path.join(args.work_dir, fn)
+                if os.path.isfile(src_f):
+                    shutil.copy2(src_f, os.path.join(MATRIX_MIRROR_DIR, fn))
+        except OSError as exc:
+            print(f"[matrix][WARN] Mirror copy failed: {exc}")
+        print(audit_sim_quality.format_markdown_report(audit_report))
+        return 0 if verdict["overall_pass"] else 1
 
     try:
         xvfb.start()
@@ -1281,6 +1418,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         budget = audit_sim_quality.compute_y700_budget_model(
             cold_logs, warm_logs=warm_logs, check_warm_misses=bool(warm_logs),
             perf_model_path=SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
+            phase_a_baseline_path=phase_a_baseline,
         )
         aud_blocking: List[str] = []
         for p in png_reps:
@@ -1291,12 +1429,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 aud_blocking.append(f"wav:{os.path.basename(w['file'])}: " + "; ".join(w.get("reasons", ["failed"])))
         aud_blocking.extend(budget.get("verdict", {}).get("blocking_reasons", []))
         aud_nav_warnings = list(budget.get("verdict", {}).get("nav_warnings", []))
+        aud_power_warnings = list(budget.get("verdict", {}).get("power_warnings", []))
         audit_report = {
             "overall_pass": len(aud_blocking) == 0,
             "verdict": {
                 "overall_pass": len(aud_blocking) == 0,
                 "blocking_reasons": aud_blocking,
                 "nav_warnings": aud_nav_warnings,
+                "power_warnings": aud_power_warnings,
             },
             "pngs": png_reps,
             "wavs": wav_reps,
@@ -1309,6 +1449,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     blocking_reasons: List[str] = []
     nav_warnings: List[str] = []
+    power_warnings: List[str] = []
     for r in fast_results:
         if r["status"] == "FAIL":
             blocking_reasons.append(f"fast:{r['id']}: {r.get('reason', 'FAIL')}")
@@ -1329,11 +1470,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         for nw in audit_report.get("verdict", {}).get("nav_warnings", []):
             if nw not in nav_warnings:
                 nav_warnings.append(nw)
+        for pw in audit_report.get("verdict", {}).get("power_warnings", []):
+            if pw not in power_warnings:
+                power_warnings.append(pw)
 
     verdict = {
         "overall_pass": len(blocking_reasons) == 0,
         "blocking_reasons": blocking_reasons,
         "nav_warnings": nav_warnings,
+        "power_warnings": power_warnings,
     }
     overall_pass = verdict["overall_pass"]
 
@@ -1349,6 +1494,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "workers": args.workers,
         "lp_num_threads": lp_threads,
         "total_elapsed_s": round(time.monotonic() - t_start, 2),
+        "phase_a_baseline": phase_a_baseline or None,
         "fast_track": fast_results,
         "wave1": wave1_results,
         "merged_cache": merge_res,

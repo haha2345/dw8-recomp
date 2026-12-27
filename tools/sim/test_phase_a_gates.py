@@ -291,6 +291,62 @@ class TestAuditSimQualityFixtures(unittest.TestCase):
             self.assertFalse(b["pass"])
             self.assertTrue(any("+/-10%" in r for r in b["verdict"]["blocking_reasons"]))
 
+            # Fallback MAPE never fake 2.35 / 2.42
+            self.assertNotEqual(fx_budget["calibration_accuracy_pct"]["gpu_ms_mape_pct"], 2.35)
+            self.assertNotEqual(fx_budget["calibration_accuracy_pct"]["watts_mape_pct"], 2.42)
+
+            # --phase-a-baseline power advisory vs >+2.0% hard FAIL (native 3040x1904 only!)
+            base_file = tdp / "phase_a_base.json"
+            base_file.write_text(
+                json.dumps({
+                    "metrics": {"pred_y700_watts": 8.49, "pred_y700_gpu_ms": 12.87},
+                    "regression_limits": {"pred_y700_watts_max_pct": 2.0, "pred_y700_gpu_ms_max_pct": 2.0},
+                }),
+                encoding="utf-8",
+            )
+            # Compute exact model output for peak=2340, ib=835, rt3d=3040x1904 -> ~8.60W / 12.96ms (<= +2.0%)
+            lg_nat = _write_log(tdp / "S3_XLCombat_VCOMP4.log", [_vk_line(rt3d="3040x1904", drs=0), _stats_line(peak=2340, ib=835)])
+            b_strict = audit_sim_quality.compute_y700_budget_model([lg_nat])
+            self.assertFalse(b_strict["pass"], "Strict 7.0W default MUST still FAIL at native 3040x1904")
+            b_adv = audit_sim_quality.compute_y700_budget_model([lg_nat], phase_a_baseline_path=str(base_file))
+            self.assertTrue(b_adv["pass"], f"Expected <=+2.0% Phase A power advisory PASS: {b_adv}")
+            self.assertEqual(b_adv["verdict"]["blocking_reasons"], [])
+            self.assertEqual(len(b_adv["verdict"]["power_warnings"]), 1)
+            self.assertIn("M1.0.3", b_adv["verdict"]["power_warnings"][0])
+            self.assertIn("M1.8.1", b_adv["verdict"]["power_warnings"][0])
+
+            # Watts > +2.0% vs baseline -> HARD FAIL
+            base_low_w = tdp / "phase_a_base_low_w.json"
+            base_low_w.write_text(
+                json.dumps({
+                    "metrics": {"pred_y700_watts": 8.00, "pred_y700_gpu_ms": 12.87},
+                    "regression_limits": {"pred_y700_watts_max_pct": 2.0, "pred_y700_gpu_ms_max_pct": 2.0},
+                }),
+                encoding="utf-8",
+            )
+            b_wfail = audit_sim_quality.compute_y700_budget_model([lg_nat], phase_a_baseline_path=str(base_low_w))
+            self.assertFalse(b_wfail["pass"])
+            self.assertTrue(any("est_power_w=" in r and "baseline+tol" in r for r in b_wfail["verdict"]["blocking_reasons"]))
+
+            # GPU ms > +2.0% vs baseline -> HARD FAIL
+            base_low_g = tdp / "phase_a_base_low_g.json"
+            base_low_g.write_text(
+                json.dumps({
+                    "metrics": {"pred_y700_watts": 8.49, "pred_y700_gpu_ms": 12.00},
+                    "regression_limits": {"pred_y700_watts_max_pct": 2.0, "pred_y700_gpu_ms_max_pct": 2.0},
+                }),
+                encoding="utf-8",
+            )
+            b_gfail = audit_sim_quality.compute_y700_budget_model([lg_nat], phase_a_baseline_path=str(base_low_g))
+            self.assertFalse(b_gfail["pass"])
+            self.assertTrue(any("est_adreno_gpu_ms=" in r and "baseline+tol" in r for r in b_gfail["verdict"]["blocking_reasons"]))
+
+            # Non-native (drs=1 / 2584x1618) >= 7.0W -> STILL HARD FAIL even with baseline!
+            lg_drs1 = _write_log(tdp / "S3_XLCombat_VCOMP4.log", [_vk_line(rt3d="2584x1618", drs=1), _stats_line(peak=2800, ib=835)])
+            b_drs1 = audit_sim_quality.compute_y700_budget_model([lg_drs1], phase_a_baseline_path=str(base_file))
+            self.assertFalse(b_drs1["pass"])
+            self.assertTrue(any(">= 7.00W" in r for r in b_drs1["verdict"]["blocking_reasons"]))
+
         # 4. Check run_y700_parallel_matrix.py 13/41, schema_version, S3b, single verdict in JSON+MD
         out = subprocess.check_output(
             [sys.executable, str(SCRIPT_DIR / "run_y700_parallel_matrix.py"), "--dry-run"],
@@ -583,7 +639,7 @@ int main(void) {
                 env_vk["DW8_Y700_SIM_ALLOWLIST"] = env_pl["Y700_SIM_ALLOWLIST"]
                 env_vk["DW8_Y700_SIM_FAULT_INJECT"] = "io_uring,addr_2gb"
                 vk_cmd = [str(twin_bin)]
-                if shutil.which("flock"):
+                if shutil.which("flock") and os.environ.get("DW8_HEAVY_LOCK_HELD") != "1":
                     vk_cmd = ["flock", "-x", "/tmp/dw8_heavy_task.lock"] + vk_cmd
                 vr = subprocess.run(vk_cmd, env=env_vk, capture_output=True, text=True, timeout=120, check=False)
                 self.assertEqual(vr.returncode, 0, f"Lavapipe LD_PRELOAD smoke failed:\n{vr.stdout}\n{vr.stderr}")

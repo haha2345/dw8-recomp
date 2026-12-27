@@ -624,22 +624,28 @@ python3 "$SCRIPT_DIR/check_jni_exports.py" \
     --so "$CMAKE_DIR/libdw8recomp.so" \
     --llvm-nm "$NM_BIN"
 
-# Pre-strip symbol archival: build/symbols/<bolt-build-id>/
+# Pre-strip symbol archival: build/symbols/<build-id>/
 SYM_DIR="$REPO_ROOT/build/symbols/$BUILD_ID_BOLT"
 mkdir -p "$SYM_DIR"
-cp -f "$CMAKE_DIR/libdw8recomp.so.bolt" "$SYM_DIR/libdw8recomp.so.bolt.unstripped"
+if [[ "$ENABLE_BOLT" == "1" ]]; then
+    cp -f "$CMAKE_DIR/libdw8recomp.so.bolt" "$SYM_DIR/libdw8recomp.so.bolt.unstripped"
+    rm -f "$SYM_DIR/libdw8recomp.so.unstripped"
+else
+    cp -f "$CMAKE_DIR/libdw8recomp.so.prebolt" "$SYM_DIR/libdw8recomp.so.unstripped"
+    rm -f "$SYM_DIR/libdw8recomp.so.bolt.unstripped"
+fi
 cp -f "$CMAKE_DIR/libdw8recomp.so.prebolt" "$SYM_DIR/libdw8recomp.so.prebolt"
 if [[ -f "$FDATA_PATH" ]]; then
     cp -f "$FDATA_PATH" "$SYM_DIR/dw8_recomp.fdata"
 fi
 cp -f "$BOLT_LOG_PATH" "$SYM_DIR/bolt.log"
 
-python3 - "$REPO_ROOT" "$SYM_DIR" "$BUILD_ID_BOLT" "$BUILD_ID_PREBOLT" "$BUILD_TYPE" "$EXPECTED_NDK_VERSION" \
-          "$BOLT_MATCH_RATE" "$PROFDATA_PATH" \
+python3 - "$REPO_ROOT" "$SYM_DIR" "$BUILD_ID_BOLT" "$BUILD_ID_PREBOLT" "$BUILD_TYPE" "$ENABLE_BOLT" \
+          "$EXPECTED_NDK_VERSION" "$BOLT_MATCH_RATE" "$PROFDATA_PATH" \
           "$PREWARM_DIR/shaders_v1.dw8spv" "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" <<'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
-repo, sym_dir, bid, pre_bid, variant, ndk_ver, bolt_rate, profdata, spv, vk = sys.argv[1:]
+repo, sym_dir, bid, pre_bid, variant, enable_bolt, ndk_ver, bolt_rate, profdata, spv, vk = sys.argv[1:]
 def sha256(p):
     fp = Path(p)
     if not fp.is_file():
@@ -655,6 +661,7 @@ meta = {
     "build_id": bid,
     "prebolt_build_id": pre_bid,
     "variant": variant,
+    "bolt_enabled": (enable_bolt == "1"),
     "git_commit": commit,
     "git_dirty_count": dirty,
     "ndk_version": ndk_ver,
@@ -666,6 +673,11 @@ meta = {
 (Path(sym_dir) / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 print(f"    [OK] Archived symbols & meta.json -> {sym_dir}")
 PY
+
+if [[ "$ENABLE_BOLT" == "1" && "$BUILD_TYPE" == "release" ]]; then
+    printf '%s\n' "$BUILD_ID_BOLT" > "$REPO_ROOT/build/symbols/LATEST_RELEASE_BOLT_BUILD_ID"
+    echo "    [OK] Updated LATEST_RELEASE_BOLT_BUILD_ID -> $BUILD_ID_BOLT"
+fi
 
 # Gate 7: llvm-symbolizer smoke test on 1 hot L_* symbol AND 1 .cold split symbol (when BOLT enabled)
 if [[ "$ENABLE_BOLT" == "1" ]]; then
@@ -892,6 +904,12 @@ if [[ "$BUILD_ID_STAGED" != "$BUILD_ID_BOLT" ]]; then
     exit 1
 fi
 echo "[gate 6/9] NT_GNU_BUILD_ID match (bolt == staged): $BUILD_ID_STAGED (prebolt=$BUILD_ID_PREBOLT)"
+
+if [[ "$BUILD_TYPE" == "release" && "$ENABLE_BOLT" == "1" ]]; then
+    mkdir -p "$BUILD_ROOT/release_staged"
+    cp -f "$ABI_DIR/libdw8recomp.so" "$BUILD_ROOT/release_staged/libdw8recomp.so"
+    echo "    [OK] Preserved stripped release .so -> $BUILD_ROOT/release_staged/libdw8recomp.so"
+fi
 
 ANDROID_NDK_HOME="$NDK_HOME" DW8_REQUIRE_NDK_28=1 bash "$SCRIPT_DIR/check_arm64_isa.sh" "$ABI_DIR"/*.so
 echo "[gate 2/9] check_arm64_isa.sh (SVE=0 MOPS=0 CSSC=0): PASS"
