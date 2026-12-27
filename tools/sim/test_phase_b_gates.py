@@ -11,6 +11,7 @@ for every M2.0 gate in `tools/sim/run_phase_b_all_gates.py`.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import struct
 import tempfile
@@ -1193,7 +1194,7 @@ class TestM26aGatesDoubleBlind(unittest.TestCase):
         # Positive control on real repo
         real_res = pb.check_m26a_unified_fmt_table_and_three_way_sync(REPO_ROOT)
         self.assertEqual(real_res["status"], "PASS", real_res["detail"])
-        self.assertIn("synced=37", real_res["detail"])
+        self.assertIn("synced=38", real_res["detail"])
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2213,6 +2214,171 @@ class TestM25VertPlusGates(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(pb.check_m25_dzn_ssim_menu2d_and_vvl(root, visual_report_path=vis_p, vvl_summary_path=vvl_p)["status"], "FAIL")
+
+
+class TestM24PsoPrewarmGates(unittest.TestCase):
+    def _stage_m24_fixture(self, root: Path) -> None:
+        _stage_source_table_fixture(root)
+        rels = [
+            "runtime/vk_adreno/vk_pso_prewarm.h",
+            "runtime/vk_adreno/vk_pso_prewarm.cpp",
+            "runtime/vk_adreno/vk_adreno_internal.h",
+            "runtime/vk_adreno/vk_adreno_core.cpp",
+            "runtime/vk_adreno/vk_adreno_ops.cpp",
+            "tools/shader_lift/sm3_spv_emit.h",
+            "tools/sim/merge_prewarm_caches.py",
+            "tests/host_pso_prewarm_test.cpp",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def _valid_m24_report(self, **overrides: object) -> dict:
+        rep: dict = {
+            "schema": "dw8-m24-pso-prewarm-report/v1",
+            "driver_version": "0x06402008",
+            "uuid_flip_self_heal_pass": True,
+            "watchdog_pso_prewarm_exempt_pass": True,
+            "out_of_lock_verified": True,
+            "parallel_1t_ms": 210.0,
+            "parallel_6t_ms": 52.0,
+            "parallel_6t_speedup_x": 4.038,
+            "user_learned_bad_tail_truncation_pass": True,
+            "wave1_pso_misses": 4,
+            "wave2_pso_misses": 0,
+            "pre_compact_bytes": 8726400,
+            "post_compact_bytes": 6868,
+            "vuid_errors": 0,
+        }
+        rep.update(overrides)
+        return rep
+
+    def test_m24_registry_and_frozen_formats_double_blind(self) -> None:
+        res_real = pb.check_m24_three_way_registry_and_frozen_formats(REPO_ROOT)
+        self.assertEqual(res_real["status"], "PASS", res_real["detail"])
+        self.assertIn("synced=38", res_real["detail"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m24_fixture(root)
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "PASS")
+
+            # Fault 1: drop vk_pso_prewarm.cpp from build_apk.sh PGO_CXX_SRCS -> MUST FAIL (RT-03)
+            apk = root / "tools/android/build_apk.sh"
+            orig_apk = apk.read_text(encoding="utf-8")
+            apk.write_text(orig_apk.replace('"runtime/vk_adreno/vk_pso_prewarm.cpp"\n', ""), encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            apk.write_text(orig_apk, encoding="utf-8")
+
+            # Fault 2: add forbidden Stretch gen_pso_recipes.py -> MUST FAIL (RT-12)
+            stretch_p = root / "tools/shader_lift/gen_pso_recipes.py"
+            stretch_p.write_text("# forbidden stretch\n", encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            stretch_p.unlink()
+
+            # Fault 3: bump .dw8spv version to 3u -> MUST FAIL (RT-02)
+            spv_h = root / "tools/shader_lift/sm3_spv_emit.h"
+            orig_spv = spv_h.read_text(encoding="utf-8")
+            mut_spv = re.sub(r"(#\s*define\s+DW8_SPV_CACHE_VERSION\s+)2u\b", r"\g<1>3u", orig_spv)
+            self.assertNotEqual(mut_spv, orig_spv)
+            spv_h.write_text(mut_spv, encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            spv_h.write_text(orig_spv, encoding="utf-8")
+
+            # Fault 4: mutate frozen 64B "D8V2" PsoKey size or magic -> MUST FAIL (RT-06)
+            int_h = root / "runtime/vk_adreno/vk_adreno_internal.h"
+            orig_int = int_h.read_text(encoding="utf-8")
+            int_h.write_text(orig_int.replace("0x32563844u", "0x33563844u"), encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            int_h.write_text(orig_int, encoding="utf-8")
+
+            # Fault 5: remove DW8_WD_EXEMPT_PSO_PREWARM or atomic_file.h from vk_pso_prewarm.cpp -> MUST FAIL
+            pc = root / "runtime/vk_adreno/vk_pso_prewarm.cpp"
+            orig_pc = pc.read_text(encoding="utf-8")
+            pc.write_text(orig_pc.replace("DW8_WD_EXEMPT_PSO_PREWARM", "0u"), encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            pc.write_text(orig_pc.replace("dw8_atomic_write_file", "raw_write_forbidden"), encoding="utf-8")
+            self.assertEqual(pb.check_m24_three_way_registry_and_frozen_formats(root)["status"], "FAIL")
+            pc.write_text(orig_pc, encoding="utf-8")
+
+    def test_m24_merge_prewarm_user_learned_double_blind(self) -> None:
+        self.assertEqual(pb.check_m24_merge_prewarm_user_learned_crc32c(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mp_dst = root / "tools/sim/merge_prewarm_caches.py"
+            _copy_if_exists(REPO_ROOT / "tools/sim/merge_prewarm_caches.py", mp_dst)
+            self.assertEqual(pb.check_m24_merge_prewarm_user_learned_crc32c(root)["status"], "PASS")
+
+            # Fault 1: wrong CRC polynomial (CRC32 IEEE 0xEDB88320 instead of Castagnoli 0x82F63B78) -> MUST FAIL
+            orig_mp = mp_dst.read_text(encoding="utf-8")
+            mp_dst.write_text(orig_mp.replace("0x82F63B78", "0xEDB88320"), encoding="utf-8")
+            self.assertEqual(pb.check_m24_merge_prewarm_user_learned_crc32c(root)["status"], "FAIL")
+
+            # Fault 2: strict mode silently ignores bad_tail -> MUST FAIL
+            mp_dst.write_text(orig_mp.replace("if strict and ul_bad_tail:", "if False:"), encoding="utf-8")
+            self.assertEqual(pb.check_m24_merge_prewarm_user_learned_crc32c(root)["status"], "FAIL")
+            mp_dst.write_text(orig_mp, encoding="utf-8")
+
+    def test_m24_live_report_and_vvl_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _copy_if_exists(REPO_ROOT / "tests/host_pso_prewarm_test.cpp", root / "tests/host_pso_prewarm_test.cpp")
+            rep_p = root / "m24_pso_prewarm_report.json"
+            vvl_p = root / "vvl_summary.json"
+            rep_p.write_text(json.dumps(self._valid_m24_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "status": "PASS", "metrics": {"vuid_errors": 0, "sim_violations": 0}}]}),
+                encoding="utf-8",
+            )
+            # Positive control
+            ok_res = pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(
+                root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False
+            )
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: 6-thread speedup < 3.0x -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_m24_report(parallel_6t_speedup_x=2.45)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 2: Wave 2 pso_misses != 0 -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_m24_report(wave2_pso_misses=1)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 3: UUID-flip self-heal or out-of-lock or watchdog exemption false -> MUST FAIL
+            for bkey in ("uuid_flip_self_heal_pass", "watchdog_pso_prewarm_exempt_pass", "out_of_lock_verified"):
+                rep_p.write_text(json.dumps(self._valid_m24_report(**{bkey: False})), encoding="utf-8")
+                self.assertEqual(
+                    pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                    "FAIL",
+                )
+
+            # Fault 4: pre_compact_bytes <= 8 MiB -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_m24_report(pre_compact_bytes=1048576)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                "FAIL",
+            )
+
+            # Fault 5: VUID > 0 in report or VVL summary -> MUST FAIL
+            rep_p.write_text(json.dumps(self._valid_m24_report(vuid_errors=1)), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                "FAIL",
+            )
+            rep_p.write_text(json.dumps(self._valid_m24_report()), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "status": "PASS", "metrics": {"vuid_errors": 2, "sim_violations": 0}}]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                pb.check_m24_live_lavapipe_prewarm_speedup_and_self_heal(root, report_path=rep_p, vvl_summary_path=vvl_p, run_live_binary=False)["status"],
+                "FAIL",
+            )
 
 
 class TestVerdictSchemaAndHooks(unittest.TestCase):

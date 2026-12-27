@@ -1,4 +1,5 @@
 #include "vk_adreno_internal.h"
+#include "vk_pso_prewarm.h"
 #include "../core/dw8_abi.h"
 
 #include <algorithm>
@@ -416,6 +417,7 @@ void resolve_device_procs(VkDispatch &vk, VkDevice dev) {
     vk.pfn_vkCreatePipelineCache = load_dev_fn<PFN_vkCreatePipelineCache>(vk, dev, "vkCreatePipelineCache");
     vk.pfn_vkDestroyPipelineCache = load_dev_fn<PFN_vkDestroyPipelineCache>(vk, dev, "vkDestroyPipelineCache");
     vk.pfn_vkGetPipelineCacheData = load_dev_fn<PFN_vkGetPipelineCacheData>(vk, dev, "vkGetPipelineCacheData");
+    vk.pfn_vkMergePipelineCaches = load_dev_fn<PFN_vkMergePipelineCaches>(vk, dev, "vkMergePipelineCaches");
     vk.pfn_vkCreateDescriptorSetLayout = load_dev_fn<PFN_vkCreateDescriptorSetLayout>(vk, dev, "vkCreateDescriptorSetLayout");
     vk.pfn_vkDestroyDescriptorSetLayout = load_dev_fn<PFN_vkDestroyDescriptorSetLayout>(vk, dev, "vkDestroyDescriptorSetLayout");
     vk.pfn_vkCreatePipelineLayout = load_dev_fn<PFN_vkCreatePipelineLayout>(vk, dev, "vkCreatePipelineLayout");
@@ -855,14 +857,11 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
     return true;
 }
 
-bool init_device_objects(AdrenoBackend &b) {
-    /* Load PipelineCache + prewarm .dw8spv / .dw8vk BEFORE building PSOs */
+bool init_device_objects_locked(AdrenoBackend &b) {
+    /* Load PipelineCache (with 6D .cache.meta verification) + prewarm .dw8spv / .dw8vk / user_learned.dw8vk */
     dw8_vk_load_prewarm_caches(b.prewarm_dir.c_str());
 
-    if (b.pipeline_cache == VK_NULL_HANDLE) {
-        VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        b.vk.pfn_vkCreatePipelineCache(b.device, &pcci, nullptr, &b.pipeline_cache);
-    }
+    ensure_main_pipeline_cache_created(b);
 
     if (!init_descriptors_and_builtins(b)) return false;
 
@@ -959,17 +958,6 @@ bool init_device_objects(AdrenoBackend &b) {
         VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         sci.pNext = &stci;
         b.vk.pfn_vkCreateSemaphore(b.device, &sci, nullptr, &b.dma_timeline_sem);
-    }
-
-    /* Prewarm ShaderModules for every loaded .dw8spv entry */
-    for (auto &kv : b.prewarm_spv) {
-        CachedSpvEntry &ce = kv.second;
-        if (ce.module == VK_NULL_HANDLE && !ce.spv.empty()) {
-            VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            smci.codeSize = ce.spv.size() * sizeof(uint32_t);
-            smci.pCode = ce.spv.data();
-            b.vk.pfn_vkCreateShaderModule(b.device, &smci, nullptr, &ce.module);
-        }
     }
 
     if (!create_swapchain_only(b)) return false;
@@ -1092,10 +1080,12 @@ bool init_device_objects(AdrenoBackend &b) {
         }
     }
 
-    /* Prewarm built-in + manifest PSOs before frame 0 so pso_misses == 0 */
-    if (dw8_watchdog_set_exempt) dw8_watchdog_set_exempt(DW8_WD_EXEMPT_PSO_PREWARM, 1);
-    prewarm_builtin_psos(b);
-    if (dw8_watchdog_set_exempt) dw8_watchdog_set_exempt(DW8_WD_EXEMPT_PSO_PREWARM, 0);
+    return true;
+}
+
+bool init_device_objects(AdrenoBackend &b) {
+    if (!init_device_objects_locked(b)) return false;
+    parallel_prewarm_psos(b);
     start_enc_worker(b);
     return true;
 }
@@ -3008,6 +2998,31 @@ void dw8_vk_shutdown(void) {
     }
     b.enc_ring.shutdown();
     dw8_ktgl_hook_shutdown();
+    b.prewarm_pso_keys.clear();
+    b.prewarm_pso_attrs.clear();
+    b.pso_attrs.clear();
+    b.learned_pso_attrs.clear();
+    b.vdecls.clear();
+    b.loaded_pipeline_cache_blob.clear();
+    b.loaded_pipeline_cache_blob.shrink_to_fit();
+    b.pso_cache_loaded_valid = false;
+    b.pso_cache_self_heal_pending = false;
+    b.in_pso_prewarm = 0;
+    b.pso_cache_uuid_mismatches = 0;
+    b.pso_cache_self_heals = 0;
+    b.pso_prewarm_last_threads = 0;
+    b.pso_prewarm_last_compiled = 0;
+    b.pso_prewarm_merge_calls = 0;
+    b.pso_prewarm_last_ms = 0.0;
+    b.pso_prewarm_last_wd_exempt = false;
+    b.pso_prewarm_last_out_of_lock = false;
+    b.user_learned_loaded_records = 0;
+    b.user_learned_appended_records = 0;
+    b.user_learned_compactions = 0;
+    b.user_learned_bad_tail_truncations = 0;
+    b.user_learned_bad_tail_bytes = 0;
+    b.vuid_errors.store(0, std::memory_order_relaxed);
+    b.telemetry = dw8_vk_telemetry_t{};
     b.active = 0;
     b.initialized = 0;
 }
@@ -3018,7 +3033,7 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
                               uint32_t *out_dev_handle) {
     using namespace dw8::vk;
     AdrenoBackend &b = backend();
-    std::lock_guard<std::recursive_mutex> lk(b.mtx);
+    std::unique_lock<std::recursive_mutex> lk(b.mtx);
     if (!b.active) return 0;
 
     if (width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
@@ -3065,7 +3080,12 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
 
     if (b.device == VK_NULL_HANDLE) {
         if (!create_vulkan_device(b)) return 0;
-        if (!init_device_objects(b)) return 0;
+        if (!init_device_objects_locked(b)) return 0;
+        /* M2.4 / ERR-B04: Execute read-only VkShaderModule build + parallel PSO prewarm OUTSIDE b.mtx */
+        lk.unlock();
+        parallel_prewarm_psos(b);
+        lk.lock();
+        start_enc_worker(b);
     } else {
         end_rendering_if_active(b);
         flush_enc_worker(b);
@@ -3731,8 +3751,13 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                         ce.spv.resize(te.spv_word_count);
                         std::memcpy(ce.spv.data(), raw.data() + te.spv_byte_offset, te.spv_word_count * 4u);
                         SpvCacheKey key{ce.bytecode_hash64, ce.options_hash32};
+                        auto prev_it = b.prewarm_spv.find(key);
+                        if (prev_it != b.prewarm_spv.end()) {
+                            ce.module = prev_it->second.module;
+                        } else {
+                            b.telemetry.prewarm_spv_loaded++;
+                        }
                         b.prewarm_spv[key] = std::move(ce);
-                        b.telemetry.prewarm_spv_loaded++;
                     }
                     if (rejected_this_load > 4u) {
                         std::fprintf(stderr,
@@ -3744,27 +3769,10 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
         }
     }
 
-    /* 2. Load VkPipelineCache (.cache keyed dynamically to driverVersion) */
-    char cache_name[64];
-    std::snprintf(cache_name, sizeof(cache_name), "pipeline_cache_0x%08X.cache", drv_ver);
-    fs::path pcache_path = dir / cache_name;
-    if (!fs::is_regular_file(pcache_path) && b.sim_mode) {
-        pcache_path = dir / "pipeline_cache_0x8034A01F.cache";
-    }
-    if (b.device != VK_NULL_HANDLE && b.vk.pfn_vkCreatePipelineCache && fs::is_regular_file(pcache_path)) {
-        std::ifstream ifs(pcache_path, std::ios::binary | std::ios::ate);
-        auto sz = static_cast<size_t>(ifs.tellg());
-        ifs.seekg(0);
-        std::vector<uint8_t> data(sz);
-        ifs.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(sz));
-        VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        pcci.initialDataSize = data.size();
-        pcci.pInitialData = data.data();
-        if (b.pipeline_cache != VK_NULL_HANDLE) b.vk.pfn_vkDestroyPipelineCache(b.device, b.pipeline_cache, nullptr);
-        b.vk.pfn_vkCreatePipelineCache(b.device, &pcci, nullptr, &b.pipeline_cache);
-    }
+    /* 2. Load VkPipelineCache with 6D .cache.meta fingerprint verification & UUID-flip self-heal */
+    (void)load_driver_pipeline_cache_6d(b, prewarm_dir, expected_opt_hash32);
 
-    /* 3. Load PSO manifest (.dw8vk keyed dynamically to driverVersion) */
+    /* 3. Load PSO manifest (.dw8vk keyed dynamically to driverVersion, frozen 64B "D8V2" PsoKey) */
     char pso_name[64];
     std::snprintf(pso_name, sizeof(pso_name), "pso_manifest_0x%08X.dw8vk", drv_ver);
     fs::path pso_path = dir / pso_name;
@@ -3785,9 +3793,12 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                     uint32_t cnt = hdr[2];
                     size_t pos = 12u;
                     if (pos + cnt * sizeof(PsoKey) <= sz) {
-                        b.prewarm_pso_keys.resize(cnt);
-                        std::memcpy(b.prewarm_pso_keys.data(), pso_raw.data() + pos, cnt * sizeof(PsoKey));
+                        std::vector<PsoKey> manifest_keys(cnt);
+                        if (cnt > 0u) {
+                            std::memcpy(manifest_keys.data(), pso_raw.data() + pos, cnt * sizeof(PsoKey));
+                        }
                         pos += cnt * sizeof(PsoKey);
+                        std::vector<std::vector<VertexAttrDesc>> manifest_attrs(cnt);
                         if (pos + 4u <= sz) {
                             uint32_t vmagic = 0;
                             std::memcpy(&vmagic, pso_raw.data() + pos, 4u);
@@ -3800,11 +3811,22 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                                     if (acnt > 32u) break;
                                     size_t abytes = static_cast<size_t>(acnt) * sizeof(VertexAttrDesc);
                                     if (pos + abytes > sz) break;
-                                    std::vector<VertexAttrDesc> attrs(acnt);
-                                    if (acnt > 0) std::memcpy(attrs.data(), pso_raw.data() + pos, abytes);
+                                    if (acnt > 0) {
+                                        manifest_attrs[k].resize(acnt);
+                                        std::memcpy(manifest_attrs[k].data(), pso_raw.data() + pos, abytes);
+                                    }
                                     pos += abytes;
-                                    b.prewarm_pso_attrs[b.prewarm_pso_keys[k]] = std::move(attrs);
                                 }
+                            }
+                        }
+                        for (uint32_t k = 0; k < cnt; ++k) {
+                            const PsoKey &pk = manifest_keys[k];
+                            auto pit = b.prewarm_pso_attrs.find(pk);
+                            if (pit == b.prewarm_pso_attrs.end()) {
+                                b.prewarm_pso_keys.push_back(pk);
+                                b.prewarm_pso_attrs[pk] = std::move(manifest_attrs[k]);
+                            } else if (pit->second.empty() && !manifest_attrs[k].empty()) {
+                                pit->second = std::move(manifest_attrs[k]);
                             }
                         }
                     }
@@ -3812,6 +3834,9 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
             }
         }
     }
+
+    /* 4. Load user_learned.dw8vk ("D8V2" 64B PsoKey + CRC32C, with bad-tail truncation recovery) */
+    (void)load_user_learned_psos(b, prewarm_dir, expected_opt_hash32, strict_spv_opts);
     return 1;
 }
 
@@ -3847,22 +3872,16 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
         return true;
     };
 
-    if (b.device != VK_NULL_HANDLE && b.pipeline_cache != VK_NULL_HANDLE && b.vk.pfn_vkGetPipelineCacheData) {
-        size_t sz = 0;
-        if (b.vk.pfn_vkGetPipelineCacheData(b.device, b.pipeline_cache, &sz, nullptr) == VK_SUCCESS && sz > 0) {
-            std::vector<uint8_t> data(sz);
-            if (b.vk.pfn_vkGetPipelineCacheData(b.device, b.pipeline_cache, &sz, data.data()) == VK_SUCCESS) {
-                char cache_name[64];
-                std::snprintf(cache_name, sizeof(cache_name), "pipeline_cache_0x%08X.cache", drv_ver);
-                (void)atomic_write_cache(dir / cache_name, data.data(), sz, 0u);
-            }
-        }
-    }
+    const bool sim_q16_active = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
+    const bool allow_save_q16 = (env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV") != 0);
+    uint32_t active_opt_hash32 = 0u;
+    (void)make_runtime_spv_options(sim_q16_active, &active_opt_hash32);
+
+    /* Atomically persist driver VkPipelineCache (.cache) + 6D sidecar (.cache.meta) */
+    (void)save_driver_pipeline_cache_6d_atomic(b, prewarm_dir, active_opt_hash32);
 
     /* 1. Persist all prewarm + runtime-translated SPIR-V shaders to shaders_v1.dw8spv
      *    (NEVER overwrite production cache with PC-only OpQuantizeToF16 modules). */
-    const bool sim_q16_active = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
-    const bool allow_save_q16 = (env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV") != 0);
     if (!b.prewarm_spv.empty() && (!sim_q16_active || allow_save_q16)) {
         uint32_t fallback_opt_hash32 = 0u;
         (void)make_runtime_spv_options(sim_q16_active, &fallback_opt_hash32);
@@ -3927,6 +3946,12 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
         auto ait = b.prewarm_pso_attrs.find(pk);
         if (ait != b.prewarm_pso_attrs.end()) {
             merged_attrs[pk] = ait->second;
+        }
+    }
+    for (const auto &kv : b.learned_pso_attrs) {
+        auto mit = merged_attrs.find(kv.first);
+        if (mit == merged_attrs.end() || (mit->second.empty() && !kv.second.empty())) {
+            merged_attrs[kv.first] = kv.second;
         }
     }
     for (const auto &kv : b.pso_cache) {

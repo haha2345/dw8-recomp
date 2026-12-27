@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.3`/`M2.5`–`M2.10` ✅，`11/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.10` ✅，`12/13`，进入 `M2.11` 终态总签核）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -56,9 +56,9 @@
   - **改动**：新 `tools/shader_lift/test_extractor.py`；改 `extract_dw8_shaders.py`（复用 `tools/pack_dlc.py` `DW8DPK01` TOC）、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
   - **实测 PASS**：`LINKDATA0..3` `102` 块 `>16 MiB` 流式 `zlib`+`64 KiB` 窗口 **`skipped=0`**、`corrupt_chunks=0`；4 `.dpk` 全扫 **`12,137`** DLC；提取 **`1,037`** 唯一着色器（`+87` 新增，`1.09×`）；M2.2 `spirv-val` **`1037/1037`**（`OpTypeFloat 16=0`、`cube_ps=68 relaxed=0`）；峰值 RSS **`40.83 MiB`**；`test_extractor` `10/10`、`M2.0..2.3` `24/24`、`--phase-a` `32/32` PASS。
 
-- [ ] **`M2.4`：驱动 `.cache` 六维指纹、锁外多线程预编与 `user_learned`（`WP-B3` | `P1-07`）**
-  - **改动**：新 `runtime/vk_adreno/vk_pso_prewarm.{h,cpp}`；改 `vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`；同步 `m3` 三方注册表（`gen_pso_recipes.py` 归 Stretch）。
-  - **DoD**：六维指纹（`vendorID/deviceID/driverVersion/pipelineCacheUUID[16]`）严限 `.cache`/`.cache.meta`（UUID 翻转自愈 PASS）；锁外私有 `VkPipelineCache`+`vkMergePipelineCaches`（挂 `PSO_PREWARM` 豁免，`VUID==0`、6 线程 **`>=3.0×`**）；保 `"D8V2"` CRC32C 坏尾容错 `user_learned.dw8vk`（截断注入 PASS、W2 `pso_misses==0`）。
+- [x] **`M2.4`：驱动 `.cache` 六维指纹、锁外多线程预编与 `user_learned`（`WP-B3` | `P1-07`）**
+  - **改动**：新 `runtime/vk_adreno/vk_pso_prewarm.{h,cpp}`、`tests/host_pso_prewarm_test.cpp`；改 `vk_adreno_{internal.h,core.cpp,ops.cpp}`、`merge_prewarm_caches.py`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m3` 三方（`synced=38`）。
+  - **实测 PASS**：六维 `.cache.meta`（`atomic_file.h`）UUID 翻转自愈 PASS（保留 `"D8V2"` `.dw8vk`）；锁外私有 `VkPipelineCache`+`vkMergePipelineCaches`（挂 `PSO_PREWARM` 豁免，6 线程 **`4.46–5.25× >= 3.0×`**、`VUID=0`）；`"D8V2"` CRC32C 坏尾截断恢复+`8.73M→6.5KB` 原子压缩+W2 `pso_misses=0`；`--mode vvl` `104.15s` `VUID=0`；`M2.0..2.4` `45/45`、`test_phase_b` `56/56` PASS。
 
 - [x] **`M2.5`：`16:10 Vert+` 相机探针与确定性重 lift 挂接（`WP-B4` | `P1-05`, `D-14`）**
   - **改动**：新 `tests/fixtures/phase_b_cam_probe.json`；改 `dw8_lift.py`、`verify_chunk_equivalence.py`、`ktgl_hook.{h,cpp}`、`smoke_test.c`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；重跑 `dw8_lift.py`。

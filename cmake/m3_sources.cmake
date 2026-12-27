@@ -5,6 +5,7 @@ list(APPEND DW8_MOD_RUNTIME_SOURCES
     "${DW8_REPO_ROOT}/runtime/ktgl_hook/ktgl_hook.cpp"
     "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_adreno_core.cpp"
     "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_adreno_ops.cpp"
+    "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_pso_prewarm.cpp"
     "${DW8_REPO_ROOT}/tools/shader_lift/sm3_ir.cpp"
     "${DW8_REPO_ROOT}/tools/shader_lift/sm3_spv_emit.cpp"
 )
@@ -13,6 +14,7 @@ set_source_files_properties(
     "${DW8_REPO_ROOT}/runtime/ktgl_hook/ktgl_hook.cpp"
     "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_adreno_core.cpp"
     "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_adreno_ops.cpp"
+    "${DW8_REPO_ROOT}/runtime/vk_adreno/vk_pso_prewarm.cpp"
     "${DW8_REPO_ROOT}/tools/shader_lift/sm3_ir.cpp"
     "${DW8_REPO_ROOT}/tools/shader_lift/sm3_spv_emit.cpp"
     PROPERTIES COMPILE_OPTIONS "-std=c++20;-Wno-unused-parameter;-Wno-missing-field-initializers"

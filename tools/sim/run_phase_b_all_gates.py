@@ -2750,6 +2750,12 @@ def check_m26b_frozen_d8v2_64b_clear_gamma_rtsnap_depthbias(repo_root: Path) -> 
     if "two_sided_bits" not in pso_ex_body or "(1u << 6)" not in pso_ex_body or "b.render_states[189]" not in pso_ex_body:
         errs.append("get_or_build_pso_ex missing 17-bit two-sided stencil packing in depth_stencil_key[6..22]")
     build_pipe_body = _extract_c_func_body_m26a(o_clean, "build_pipeline_from_attrs") or ""
+    if "compile_graphics_pipeline_lockfree" in build_pipe_body:
+        build_pipe_body = (
+            build_pipe_body
+            + "\n"
+            + (_extract_c_func_body_m26a(o_clean, "compile_graphics_pipeline_lockfree") or "")
+        )
     for dtok in (
         "VK_DYNAMIC_STATE_BLEND_CONSTANTS",
         "VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK",
@@ -4349,11 +4355,397 @@ def _run_m2_5_checks(ctx: dict) -> List[dict]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# M2.4 Checks: 6D .cache.meta Self-Heal, Out-of-Lock Parallel Prewarm & user_learned.dw8vk
+# ---------------------------------------------------------------------------
+
+def check_m24_three_way_registry_and_frozen_formats(repo_root: Path) -> dict:
+    errs: List[str] = []
+    pre_h = repo_root / "runtime" / "vk_adreno" / "vk_pso_prewarm.h"
+    pre_cpp = repo_root / "runtime" / "vk_adreno" / "vk_pso_prewarm.cpp"
+    vk_int_h = repo_root / "runtime" / "vk_adreno" / "vk_adreno_internal.h"
+    vk_core = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    vk_ops = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+    spv_emit_h = repo_root / "tools" / "shader_lift" / "sm3_spv_emit.h"
+    m3_cm = repo_root / "cmake" / "m3_sources.cmake"
+    m3_sh = repo_root / "host_pc" / "modules.d" / "m3.sh"
+    apk_sh = repo_root / "tools" / "android" / "build_apk.sh"
+
+    for req in (pre_h, pre_cpp, vk_int_h, vk_core, vk_ops, spv_emit_h, m3_cm, m3_sh, apk_sh):
+        if not req.is_file():
+            errs.append(f"missing {req}")
+    if errs:
+        return make_check("M2.4", "three_way_registry_and_frozen_formats", False, detail="; ".join(errs), scope_tier="core")
+
+    # RT-12: Stretch gen_pso_recipes.py MUST remain excluded in Phase B
+    for forbidden_stretch in (
+        repo_root / "tools" / "shader_lift" / "gen_pso_recipes.py",
+        repo_root / "tools" / "sim" / "gen_pso_recipes.py",
+    ):
+        if forbidden_stretch.exists():
+            errs.append(f"forbidden Stretch script present (RT-12): {forbidden_stretch}")
+
+    # RT-03: 3-way registry check for runtime/vk_adreno/vk_pso_prewarm.cpp (synced >= 38)
+    rel_target = "runtime/vk_adreno/vk_pso_prewarm.cpp"
+    cm_srcs, _ = _extract_cmake_sources(m3_cm.read_text(encoding="utf-8", errors="replace"), {"DW8_MOD_RUNTIME_SOURCES"})
+    sh_srcs, _ = _extract_bash_array_sources(m3_sh.read_text(encoding="utf-8", errors="replace"), {"MOD_CXX_SOURCES"})
+    pgo_srcs, _ = _extract_bash_array_sources(apk_sh.read_text(encoding="utf-8", errors="replace"), {"PGO_CXX_SRCS"})
+    if rel_target not in cm_srcs:
+        errs.append(f"{rel_target} missing from cmake/m3_sources.cmake DW8_MOD_RUNTIME_SOURCES")
+    if rel_target not in sh_srcs:
+        errs.append(f"{rel_target} missing from host_pc/modules.d/m3.sh MOD_CXX_SOURCES")
+    if rel_target not in pgo_srcs:
+        errs.append(f"{rel_target} missing from tools/android/build_apk.sh PGO_CXX_SRCS")
+
+    sync_note = "m3_3way=ok"
+    if (repo_root / "CMakeLists.txt").is_file() and (repo_root / "host_pc" / "build_host.sh").is_file():
+        tw = check_three_way_source_table(repo_root)
+        if tw["status"] != "PASS":
+            errs.append(f"three_way_source_table_guard failed: {tw.get('detail')}")
+        else:
+            sm = re.search(r"synced=(\d+)", tw.get("detail", ""))
+            synced_n = int(sm.group(1)) if sm else 0
+            if synced_n < 38:
+                errs.append(f"three_way_source_table_guard synced={synced_n} < 38")
+            sync_note = f"synced={synced_n}"
+
+    # RT-02 & RT-06: Frozen .dw8spv v2 ("8SPV" 16B+64B) & frozen 64B "D8V2" PsoKey
+    spv_h_clean = _strip_c_comments_m26a(spv_emit_h.read_text(encoding="utf-8", errors="replace"))
+    if not re.search(r"#\s*define\s+DW8_SPV_CACHE_MAGIC\s+0x56505338u\b", spv_h_clean):
+        errs.append("sm3_spv_emit.h DW8_SPV_CACHE_MAGIC != 0x56505338u ('8SPV')")
+    if not re.search(r"#\s*define\s+DW8_SPV_CACHE_VERSION\s+2u\b", spv_h_clean):
+        errs.append("sm3_spv_emit.h DW8_SPV_CACHE_VERSION mutated away from frozen 2u (RT-02)")
+
+    int_clean = _strip_c_comments_m26a(vk_int_h.read_text(encoding="utf-8", errors="replace"))
+    if not re.search(r"\bkPrewarmMagicDw8Vk\s*=\s*0x32563844u\b", int_clean):
+        errs.append("vk_adreno_internal.h kPrewarmMagicDw8Vk != 0x32563844u ('D8V2', RT-06)")
+    if not re.search(r"static_assert\s*\(\s*sizeof\s*\(\s*PsoKey\s*\)\s*==\s*64\b", int_clean):
+        errs.append("vk_adreno_internal.h missing static_assert(sizeof(PsoKey) == 64) (RT-06)")
+    if "pfn_vkMergePipelineCaches" not in int_clean:
+        errs.append("vk_adreno_internal.h VkDispatch missing pfn_vkMergePipelineCaches")
+    pk_m = re.search(r"struct\s+PsoKey\s*\{(.*?)\}\s*;", int_clean, flags=re.DOTALL)
+    if not pk_m:
+        errs.append("vk_adreno_internal.h missing struct PsoKey")
+    elif re.search(r"\buuid\b", pk_m.group(1), flags=re.IGNORECASE):
+        errs.append("struct PsoKey illegally contains uuid field (violates RT-02/RT-06)")
+
+    # Verify M2.4 contracts in vk_pso_prewarm.{h,cpp}, vk_adreno_core.cpp, and vk_adreno_ops.cpp
+    ph_clean = _strip_c_comments_m26a(pre_h.read_text(encoding="utf-8", errors="replace"))
+    pc_clean = _strip_c_comments_m26a(pre_cpp.read_text(encoding="utf-8", errors="replace"))
+    core_clean = _strip_c_comments_m26a(vk_core.read_text(encoding="utf-8", errors="replace"))
+    ops_clean = _strip_c_comments_m26a(vk_ops.read_text(encoding="utf-8", errors="replace"))
+
+    for dim_tok in ("schema_ver", "vendorID", "deviceID", "driverVersion", "pipelineCacheUUID", "options_hash32"):
+        if dim_tok not in ph_clean:
+            errs.append(f"vk_pso_prewarm.h Dw8PipelineCacheMeta missing 6D field {dim_tok}")
+    if "0x4C524E31u" not in ph_clean and "0x4c524e31u" not in ph_clean.lower():
+        errs.append("vk_pso_prewarm.h missing kUserLearnedRecordMagic 0x4C524E31")
+    if "atomic_file.h" not in pc_clean or "dw8_atomic_write_file" not in pc_clean:
+        errs.append("vk_pso_prewarm.cpp must persist .cache/.cache.meta and user_learned compaction via atomic_file.h")
+    if "DW8_WD_EXEMPT_PSO_PREWARM" not in pc_clean:
+        errs.append("vk_pso_prewarm.cpp missing DW8_WD_EXEMPT_PSO_PREWARM watchdog exemption")
+    if "pfn_vkMergePipelineCaches" not in pc_clean:
+        errs.append("vk_pso_prewarm.cpp missing pfn_vkMergePipelineCaches merge step")
+    for env_sw in ('"DW8_PSO_UUID_CHECK"', '"DW8_PSO_USER_LEARNED"', '"DW8_PSO_PARALLEL_THREADS"'):
+        if env_sw not in pc_clean:
+            errs.append(f"vk_pso_prewarm.cpp missing runtime kill-switch {env_sw}")
+    if "load_driver_pipeline_cache_6d" not in core_clean or "save_driver_pipeline_cache_6d_atomic" not in core_clean:
+        errs.append("vk_adreno_core.cpp not wired to 6D .cache/.cache.meta load/save")
+    if "load_user_learned_psos" not in core_clean or "parallel_prewarm_psos" not in core_clean:
+        errs.append("vk_adreno_core.cpp not wired to load_user_learned_psos / parallel_prewarm_psos")
+    if "lk.unlock();" not in core_clean:
+        errs.append("vk_adreno_core.cpp dw8_vk_d3d9_create_device does not unlock b.mtx around parallel_prewarm_psos")
+    if "append_user_learned_pso_miss" not in ops_clean or "compile_graphics_pipeline_lockfree" not in ops_clean:
+        errs.append("vk_adreno_ops.cpp not wired to compile_graphics_pipeline_lockfree / append_user_learned_pso_miss")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.4",
+        "three_way_registry_and_frozen_formats",
+        ok,
+        detail=f"{sync_note} dw8spv_v2=frozen PsoKey=64B_D8V2 stretch_gen_pso=excluded" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m24_merge_prewarm_user_learned_crc32c(repo_root: Path) -> dict:
+    errs: List[str] = []
+    mp = _load_merge_prewarm_module(repo_root)
+    if mp is None:
+        return make_check("M2.4", "merge_prewarm_user_learned_crc32c", False, detail="missing tools/sim/merge_prewarm_caches.py", scope_tier="core")
+
+    for req_attr in ("compute_crc32c", "build_user_learned_record", "parse_user_learned", "USER_LEARNED_REC_MAGIC"):
+        if not hasattr(mp, req_attr):
+            errs.append(f"merge_prewarm_caches.py missing {req_attr}")
+    if errs:
+        return make_check("M2.4", "merge_prewarm_user_learned_crc32c", False, detail="; ".join(errs), scope_tier="core")
+
+    if mp.USER_LEARNED_REC_MAGIC != 0x4C524E31:
+        errs.append(f"USER_LEARNED_REC_MAGIC=0x{mp.USER_LEARNED_REC_MAGIC:08X} != 0x4C524E31")
+    crc_vec = mp.compute_crc32c(b"123456789")
+    if crc_vec != 0xE3069283:
+        errs.append(f"compute_crc32c('123456789')=0x{crc_vec:08X} != 0xE3069283")
+
+    if not errs:
+        with tempfile.TemporaryDirectory(prefix="dw8_m24_ul_merge_") as td:
+            tdp = Path(td)
+            shard = tdp / "shard1"
+            out_lenient = tdp / "out_lenient"
+            out_strict = tdp / "out_strict"
+            shard.mkdir()
+
+            pk1 = struct.pack("<QQ12I", 0x1001, 0x2001, 0xAA, 3, 44, 0, 0, 0, 1, 129, 0, 0, 7, 0)
+            pk2 = struct.pack("<QQ12I", 0x1002, 0x2002, 0xBB, 3, 44, 0, 0, 0, 1, 129, 2, 1, 7, 0)
+            pk_bad = struct.pack("<QQ12I", 0x9999, 0x8888, 0xCC, 3, 44, 0, 0, 0, 1, 129, 0, 0, 7, 0)
+            vatr1 = struct.pack("<5I", 0, 0, 0, 109, 16)
+            vatr2 = struct.pack("<10I", 0, 0, 0, 109, 32, 1, 0, 16, 109, 32)
+            opt_h = 0x35B791AB
+
+            r1 = mp.build_user_learned_record(pk1, opt_h, vatr1)
+            r2 = mp.build_user_learned_record(pk2, opt_h, vatr2)
+            r_dup = mp.build_user_learned_record(pk1, opt_h, vatr1)
+            r_bad_crc = bytearray(mp.build_user_learned_record(pk_bad, opt_h, vatr1))
+            r_bad_crc[-1] ^= 0xFF
+            r_trunc = mp.build_user_learned_record(pk_bad, opt_h, vatr1)[:33]
+
+            (shard / "user_learned.dw8vk").write_bytes(r1 + r2 + r_dup + bytes(r_bad_crc) + r_trunc)
+
+            # 1. Default non-strict merge MUST recover valid prefix (2 unique PSOs) and exit clean (corrupt_entries==0)
+            res_ok = mp.merge_prewarm_dirs([str(shard)], str(out_lenient), strict=False)
+            if res_ok.get("corrupt_entries") != 0:
+                errs.append(f"non-strict merge flagged bad tail as fatal corrupt_entries: {res_ok}")
+            if res_ok.get("user_learned_records_merged") != 3 or res_ok.get("user_learned_bad_tails") != 1:
+                errs.append(f"unexpected user_learned stats in non-strict merge: {res_ok}")
+            out_dw8vk = out_lenient / "pso_manifest_0x8034A01F.dw8vk"
+            if not out_dw8vk.is_file():
+                errs.append("merge_prewarm_dirs did not emit pso_manifest_0x8034A01F.dw8vk from user_learned.dw8vk")
+            else:
+                drv, pmap, pbad = mp.parse_pso_manifest(str(out_dw8vk))
+                if pbad != 0 or drv != 0x8034A01F or set(pmap.keys()) != {pk1, pk2}:
+                    errs.append(f"merged canonical D8V2 manifest mismatch: drv=0x{drv:08X} keys={len(pmap)} bad={pbad}")
+                elif pmap.get(pk1) != vatr1 or pmap.get(pk2) != vatr2:
+                    errs.append("merged canonical D8V2 manifest lost VATR vertex attribute descriptors")
+
+            # 2. Strict mode (--strict) MUST flag the corrupted tail
+            res_strict = mp.merge_prewarm_dirs([str(shard)], str(out_strict), strict=True)
+            if int(res_strict.get("corrupt_entries", 0)) <= 0:
+                errs.append(f"strict=True failed to flag user_learned.dw8vk corrupted tail: {res_strict}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.4",
+        "merge_prewarm_user_learned_crc32c",
+        ok,
+        detail="crc32c=0xE3069283 bad_tail_lenient=RECOVERED(2_D8V2_PSOs) bad_tail_strict=CAUGHT" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m24_live_lavapipe_prewarm_speedup_and_self_heal(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    report_path: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+    run_live_binary: bool = True,
+) -> dict:
+    errs: List[str] = []
+    test_cpp = repo_root / "tests" / "host_pso_prewarm_test.cpp"
+    if not test_cpp.is_file():
+        return make_check("M2.4", "lavapipe_vvl_parallel_speedup_uuid_and_learned", False, detail=f"missing {test_cpp}", scope_tier="core")
+
+    eff_report = (
+        report_path
+        if report_path is not None
+        else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "m24_pso_prewarm_report.json")
+    )
+
+    if run_live_binary and sys.platform.startswith("linux"):
+        test_bin = repo_root / "build" / "host_pc" / "host_pso_prewarm_test"
+        rt_a = repo_root / "build" / "host_pc" / "libdw8_runtime.a"
+        dbg_a = repo_root / "build" / "host_pc" / "libdw8_debug_obs.a"
+        eff_sk = sim_kit if sim_kit is not None else DEFAULT_SIM_KIT
+        sk_a = eff_sk / "build" / "liby700_sim.a" if eff_sk is not None else None
+        lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
+        if not lvp_icd.is_file():
+            lvp_icd = Path("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")
+
+        if (not test_bin.is_file() or test_cpp.stat().st_mtime > test_bin.stat().st_mtime) and rt_a.is_file() and dbg_a.is_file():
+            cxx = shutil.which("clang++") or "/usr/bin/clang++"
+            if Path(cxx).is_file():
+                cmd = [
+                    cxx, "-std=c++20", "-O2",
+                    f"-I{repo_root / 'runtime' / 'vk_adreno'}",
+                    f"-I{repo_root / 'runtime' / 'ktgl_hook'}",
+                    f"-I{repo_root / 'runtime' / 'core'}",
+                    f"-I{repo_root / 'runtime' / 'sim'}",
+                    f"-I{repo_root / 'runtime' / 'win32'}",
+                    f"-I{repo_root / 'runtime' / 'd3d9_bridge'}",
+                    f"-I{repo_root / 'runtime' / 'sched'}",
+                    f"-I{repo_root / 'runtime' / 'debug'}",
+                    f"-I{repo_root / 'tools' / 'shader_lift'}",
+                ]
+                if sk_a is not None and sk_a.is_file():
+                    cmd.extend(["-DDW8_USE_Y700_SIM_KIT=1", f"-I{eff_sk / 'include'}"])
+                cmd.extend(["-Wl,--gc-sections", str(test_cpp), str(rt_a), str(dbg_a)])
+                if sk_a is not None and sk_a.is_file():
+                    cmd.append(str(sk_a))
+                cmd.extend(["-lstdc++", "-lpthread", "-lm", "-ldl", "-lz", "-o", str(test_bin)])
+                cr = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
+                if cr.returncode != 0:
+                    errs.append(f"failed to compile host_pso_prewarm_test: {cr.stderr.strip()[-240:]}")
+
+        if not errs and test_bin.is_file() and lvp_icd.is_file():
+            eff_report.parent.mkdir(parents=True, exist_ok=True)
+            penv = os.environ.copy()
+            penv["VK_ICD_FILENAMES"] = str(lvp_icd)
+            penv["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+            penv["DW8_VK_VALIDATION"] = "1"
+            penv["DW8_Y700_SIM"] = "1"
+            if eff_sk is not None and (eff_sk / "device_profile" / "y700_vk_allowlist.txt").is_file():
+                penv["DW8_Y700_ALLOWLIST"] = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
+            rr = subprocess.run(
+                [str(test_bin), "--json-out", str(eff_report)],
+                env=penv, capture_output=True, text=True, timeout=120, check=False,
+            )
+            if rr.returncode != 0:
+                errs.append(
+                    f"host_pso_prewarm_test failed (rc={rr.returncode}): "
+                    f"{(rr.stdout + ' ' + rr.stderr).strip()[-240:]}"
+                )
+
+    rep_data = None
+    if not eff_report.is_file():
+        errs.append(f"missing M2.4 prewarm report JSON: {eff_report}")
+    else:
+        try:
+            rep_data = json.loads(eff_report.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errs.append(f"invalid M2.4 report JSON {eff_report}: {exc}")
+
+    speedup_x = 0.0
+    ms1 = 0.0
+    ms6 = 0.0
+    if isinstance(rep_data, dict):
+        if rep_data.get("schema") != "dw8-m24-pso-prewarm-report/v1":
+            errs.append(f"report.schema={rep_data.get('schema')!r}")
+        for bfield in (
+            "uuid_flip_self_heal_pass",
+            "watchdog_pso_prewarm_exempt_pass",
+            "out_of_lock_verified",
+            "user_learned_bad_tail_truncation_pass",
+        ):
+            if rep_data.get(bfield) is not True:
+                errs.append(f"report.{bfield}={rep_data.get(bfield)!r} != True")
+        spd = rep_data.get("parallel_6t_speedup_x")
+        t1 = rep_data.get("parallel_1t_ms")
+        t6 = rep_data.get("parallel_6t_ms")
+        if not _is_finite_number(t1) or float(t1) <= 0.0 or not _is_finite_number(t6) or float(t6) <= 0.0:
+            errs.append(f"invalid timings 1t={t1!r} 6t={t6!r}")
+        elif not _is_finite_number(spd) or float(spd) < 3.0:
+            errs.append(f"parallel_6t_speedup_x={spd!r} < 3.0x minimum target")
+        else:
+            speedup_x = float(spd)
+            ms1 = float(t1)
+            ms6 = float(t6)
+
+        w1_m = rep_data.get("wave1_pso_misses")
+        w2_m = rep_data.get("wave2_pso_misses")
+        if not isinstance(w1_m, int) or w1_m < 1:
+            errs.append(f"wave1_pso_misses={w1_m!r} < 1")
+        if not isinstance(w2_m, int) or w2_m != 0:
+            errs.append(f"wave2_pso_misses={w2_m!r} != 0")
+
+        pre_cb = rep_data.get("pre_compact_bytes")
+        post_cb = rep_data.get("post_compact_bytes")
+        if not isinstance(pre_cb, int) or pre_cb <= 8 * 1024 * 1024:
+            errs.append(f"pre_compact_bytes={pre_cb!r} <= 8 MiB (8388608)")
+        if not isinstance(post_cb, int) or post_cb <= 0 or post_cb >= 65536:
+            errs.append(f"post_compact_bytes={post_cb!r} out of expected compacted range (1..65535)")
+
+        vuids = rep_data.get("vuid_errors")
+        if not isinstance(vuids, int) or vuids != 0:
+            errs.append(f"report.vuid_errors={vuids!r} != 0")
+
+    # Cross-check live --mode vvl summary JSON (VUID == 0, sim_violations == 0)
+    vvl_cands = (
+        [vvl_summary_path]
+        if vvl_summary_path is not None
+        else [
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "vvl_sim_run_summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ]
+    )
+    vvl_p = next((p for p in vvl_cands if p is not None and p.is_file()), None)
+    vvl_note = "vvl_unchecked"
+    if vvl_p is None:
+        errs.append("missing live VVL summary JSON (run --mode vvl)")
+    else:
+        try:
+            vj = json.loads(vvl_p.read_text(encoding="utf-8"))
+            vuid = None
+            sviol = 0
+            if isinstance(vj.get("results"), list):
+                for r in vj["results"]:
+                    if isinstance(r, dict) and r.get("id") in (EXPECTED_VVL_SIM_KIT_PROFILE_ID, EXPECTED_VVL_MATRIX_SCENARIO_ID):
+                        if r.get("status") != "PASS":
+                            errs.append(f"VVL {r.get('id')} status={r.get('status')!r}")
+                        m = r.get("metrics") or r.get("parsed") or {}
+                        vuid = m.get("vuid_errors", m.get("max_vuid", r.get("vuid", r.get("vuid_errors"))))
+                        sviol = m.get("sim_violations", r.get("sim_viol", r.get("sim_violations", 0))) or 0
+                        break
+            if vuid is None and isinstance(vj.get("fast_track"), list):
+                for r in vj["fast_track"]:
+                    if isinstance(r, dict) and r.get("id") in (EXPECTED_VVL_SIM_KIT_PROFILE_ID, EXPECTED_VVL_MATRIX_SCENARIO_ID):
+                        if r.get("status") != "PASS":
+                            errs.append(f"VVL {r.get('id')} status={r.get('status')!r}")
+                        p = r.get("parsed") or {}
+                        vuid = p.get("max_vuid", p.get("vuid_errors"))
+                        sviol = p.get("sim_violations", 0) or 0
+                        break
+            if vuid is None:
+                errs.append(f"VVL scenario entry missing in {vvl_p}")
+            elif int(vuid) != 0 or int(sviol) != 0:
+                errs.append(f"VVL vuid={vuid} sim_viol={sviol} (expected 0/0)")
+            else:
+                vvl_note = f"vvl={int(vuid)} sim_viol={int(sviol)}"
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {vvl_p}: {exc}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.4",
+        "lavapipe_vvl_parallel_speedup_uuid_and_learned",
+        ok,
+        detail=(
+            f"speedup_6t={speedup_x:.2f}x(1T={ms1:.1f}ms->6T={ms6:.1f}ms) "
+            f"uuid_heal=PASS w2_misses=0 compact_8mib=PASS {vvl_note}"
+            if ok
+            else "; ".join(errs)
+        ),
+        scope_tier="core",
+    )
+
+
+def _run_m2_4_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m24_three_way_registry_and_frozen_formats(repo_root),
+        check_m24_merge_prewarm_user_learned_crc32c(repo_root),
+        check_m24_live_lavapipe_prewarm_speedup_and_self_heal(
+            repo_root,
+            sim_kit=ctx.get("sim_kit"),
+            vvl_summary_path=ctx.get("vvl_summary"),
+        ),
+    ]
+
+
 MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
     "M2.2": _run_m2_2_checks,
     "M2.3": _run_m2_3_checks,
+    "M2.4": _run_m2_4_checks,
     "M2.5": _run_m2_5_checks,
     "M2.6a": _run_m2_6a_checks,
     "M2.6b": _run_m2_6b_checks,

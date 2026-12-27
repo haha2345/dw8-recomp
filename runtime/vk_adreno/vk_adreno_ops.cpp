@@ -1,4 +1,5 @@
 #include "vk_adreno_internal.h"
+#include "vk_pso_prewarm.h"
 #include "../core/dw8_abi.h"
 #include "sm3_ir.h"
 
@@ -2416,10 +2417,19 @@ uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t byte
     return 0u;
 }
 
-static VkPipeline build_pipeline_from_attrs(AdrenoBackend &b, const PsoKey &key,
-                                          VkShaderModule vs_mod, VkShaderModule ps_mod,
-                                          const std::vector<VertexAttrDesc> &attrs) {
-    if (vs_mod == VK_NULL_HANDLE || ps_mod == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
+                                              VkDevice device,
+                                              VkPipelineLayout pipeline_layout,
+                                              VkPipelineCache target_cache,
+                                              const PsoKey &key,
+                                              VkShaderModule vs_mod,
+                                              VkShaderModule ps_mod,
+                                              const std::vector<VertexAttrDesc> &attrs) {
+    if (device == VK_NULL_HANDLE || pipeline_layout == VK_NULL_HANDLE ||
+        !vk.pfn_vkCreateGraphicsPipelines ||
+        vs_mod == VK_NULL_HANDLE || ps_mod == VK_NULL_HANDLE) {
+        return VK_NULL_HANDLE;
+    }
 
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -2589,10 +2599,22 @@ static VkPipeline build_pipeline_from_attrs(AdrenoBackend &b, const PsoKey &key,
     gpci.pDepthStencilState = &dss;
     gpci.pColorBlendState = &cb;
     gpci.pDynamicState = &ds;
-    gpci.layout = b.pipeline_layout;
+    gpci.layout = pipeline_layout;
 
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (b.vk.pfn_vkCreateGraphicsPipelines(b.device, b.pipeline_cache, 1, &gpci, nullptr, &pipe) == VK_SUCCESS) {
+    if (vk.pfn_vkCreateGraphicsPipelines(device, target_cache, 1, &gpci, nullptr, &pipe) != VK_SUCCESS) {
+        return VK_NULL_HANDLE;
+    }
+    return pipe;
+}
+
+static VkPipeline build_pipeline_from_attrs(AdrenoBackend &b, const PsoKey &key,
+                                            VkShaderModule vs_mod, VkShaderModule ps_mod,
+                                            const std::vector<VertexAttrDesc> &attrs) {
+    VkPipeline pipe = compile_graphics_pipeline_lockfree(
+        b.vk, b.device, b.pipeline_layout, b.pipeline_cache,
+        key, vs_mod, ps_mod, attrs);
+    if (pipe != VK_NULL_HANDLE) {
         b.pso_cache[key] = pipe;
         b.pso_attrs[key] = attrs;
     }
@@ -2777,18 +2799,20 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
         return it->second;
     }
 
-    /* Count genuine runtime miss */
-    b.telemetry.pso_misses++;
-    if (ops_env_truthy("DW8_VK_STRICT_ZERO_PSO_MISS")) {
-        std::fprintf(stderr,
-                     "[vk_adreno][STRICT_ZERO_PSO_MISS] miss #%llu vs=0x%016llx ps=0x%016llx "
-                     "vdecl=0x%08x topo=%u cf=%u df=%u rt=%u cull=%u ds=0x%08x blend=0x%08x pad=0x%08x\n",
-                     static_cast<unsigned long long>(b.telemetry.pso_misses),
-                     static_cast<unsigned long long>(key.vs_hash),
-                     static_cast<unsigned long long>(key.ps_hash),
-                     key.vdecl_hash, key.prim_topology, key.color_format, key.depth_format,
-                     key.rt_count, key.cull_mode, key.depth_stencil_key, key.blend_key, key._pad);
-        b.telemetry.sim_violations++;
+    /* Count genuine runtime miss (never count startup builtin prewarm) */
+    if (b.in_pso_prewarm == 0) {
+        b.telemetry.pso_misses++;
+        if (ops_env_truthy("DW8_VK_STRICT_ZERO_PSO_MISS")) {
+            std::fprintf(stderr,
+                         "[vk_adreno][STRICT_ZERO_PSO_MISS] miss #%llu vs=0x%016llx ps=0x%016llx "
+                         "vdecl=0x%08x topo=%u cf=%u df=%u rt=%u cull=%u ds=0x%08x blend=0x%08x pad=0x%08x\n",
+                         static_cast<unsigned long long>(b.telemetry.pso_misses),
+                         static_cast<unsigned long long>(key.vs_hash),
+                         static_cast<unsigned long long>(key.ps_hash),
+                         key.vdecl_hash, key.prim_topology, key.color_format, key.depth_format,
+                         key.rt_count, key.cull_mode, key.depth_stencil_key, key.blend_key, key._pad);
+            b.telemetry.sim_violations++;
+        }
     }
 
     std::vector<VertexAttrDesc> attrs;
@@ -2858,17 +2882,22 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
         }
     }
 
-    return build_pipeline_from_attrs(b, key, vs_mod, ps_mod, attrs);
+    VkPipeline pipe = build_pipeline_from_attrs(b, key, vs_mod, ps_mod, attrs);
+    if (pipe != VK_NULL_HANDLE && b.in_pso_prewarm == 0) {
+        (void)append_user_learned_pso_miss(b, key, attrs);
+    }
+    return pipe;
 }
 
 VkPipeline get_or_build_pso(AdrenoBackend &b, uint32_t prim_type, int use_builtin_hexdof) {
     return get_or_build_pso_ex(b, prim_type, use_builtin_hexdof, 0, 0, nullptr);
 }
 
-void prewarm_builtin_psos(AdrenoBackend &b) {
-    /* Pre-compile default fullscreen, HexDOF, CAS, SPATIAL_CR_CAS, and manifest PSOs before frame 0 so pso_misses stays 0.
+void prewarm_builtin_only_locked(AdrenoBackend &b) {
+    /* Pre-compile default fullscreen, HexDOF, CAS, SPATIAL_CR_CAS, and Gamma LUT PSOs before frame 0.
      * Legacy SGSR2 (0xBEEF0002ULL, rt_count=0) is SEALED in Phase A and removed from prewarm. */
     uint64_t saved_misses = b.telemetry.pso_misses;
+    b.in_pso_prewarm++;
     const uint32_t saved_vs = b.bound_vs;
     const uint32_t saved_ps = b.bound_ps;
     const uint32_t saved_vd = b.bound_vdecl;
@@ -2897,42 +2926,13 @@ void prewarm_builtin_psos(AdrenoBackend &b) {
     b.bound_fvf = saved_fvf;
     std::memcpy(b.bound_rt, saved_rt, sizeof(saved_rt));
     b.bound_ds = saved_ds;
-
-    const bool strict_spv_opts = spv_strict_options_enabled();
-    const bool sim_q16_prewarm = (ops_env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
-    uint32_t prewarm_opt_hash32 = 0u;
-    (void)make_runtime_spv_options(sim_q16_prewarm, &prewarm_opt_hash32);
-
-    auto resolve_mod = [&](uint64_t h, bool is_ps) -> VkShaderModule {
-        if (!is_ps) {
-            if (h == 1ULL) return b.builtin_vs_quad;
-            if (h == 3ULL) return b.builtin_vs_rhw;
-        } else {
-            if (h == 2ULL) return b.builtin_ps_copy;
-            if (h == 4ULL) return b.builtin_ps_ffp;
-            if (h == 5ULL) return b.builtin_ps_vcol;
-            if (h == 6ULL) return b.builtin_ps_white;
-            if (h == 0xBEEF0001ULL) return b.builtin_ps_hexdof;
-            if (h == 0xBEEF0003ULL) return b.builtin_ps_cas;
-            if (h == 0xBEEF0004ULL) return b.builtin_ps_spatial_cr_cas;
-            if (h == 0xBEEF0005ULL) return b.builtin_ps_gamma_lut;
-        }
-        CachedSpvEntry *ce = find_prewarm_spv_entry(b, h, prewarm_opt_hash32, strict_spv_opts);
-        return ce ? ce->module : VK_NULL_HANDLE;
-    };
-    for (const PsoKey &k : b.prewarm_pso_keys) {
-        if (b.pso_cache.find(k) != b.pso_cache.end()) continue;
-        auto ait = b.prewarm_pso_attrs.find(k);
-        if (ait == b.prewarm_pso_attrs.end()) continue;
-        VkShaderModule vs_m = resolve_mod(k.vs_hash, false);
-        VkShaderModule ps_m = resolve_mod(k.ps_hash, true);
-        if (vs_m != VK_NULL_HANDLE && ps_m != VK_NULL_HANDLE) {
-            build_pipeline_from_attrs(b, k, vs_m, ps_m, ait->second);
-        }
-    }
-
+    b.in_pso_prewarm--;
     b.telemetry.pso_misses = saved_misses;
     b.telemetry.prewarm_pso_loaded = b.pso_cache.size();
+}
+
+void prewarm_builtin_psos(AdrenoBackend &b) {
+    parallel_prewarm_psos(b);
 }
 
 } /* namespace dw8::vk */

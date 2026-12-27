@@ -138,11 +138,13 @@ typedef VkResult (VKAPI_PTR *PFN_vkGetDeviceFaultInfoEXT)(
 #define VK_API_VERSION_1_4 VK_MAKE_API_VERSION(0, 1, 4, 0)
 #endif
 
+#ifndef DW8_CRASH_HANDLER_H
 #ifndef DW8_WD_EXEMPT_PSO_PREWARM
 #define DW8_WD_EXEMPT_PSO_PREWARM (1u << 3)
 #endif
 #ifndef DW8_WD_EXEMPT_DRS_RESIZE
 #define DW8_WD_EXEMPT_DRS_RESIZE  (1u << 6)
+#endif
 #endif
 
 namespace dw8::vk {
@@ -234,6 +236,7 @@ struct VkDispatch {
     PFN_vkCreatePipelineCache pfn_vkCreatePipelineCache = nullptr;
     PFN_vkDestroyPipelineCache pfn_vkDestroyPipelineCache = nullptr;
     PFN_vkGetPipelineCacheData pfn_vkGetPipelineCacheData = nullptr;
+    PFN_vkMergePipelineCaches pfn_vkMergePipelineCaches = nullptr;
     PFN_vkCreateDescriptorSetLayout pfn_vkCreateDescriptorSetLayout = nullptr;
     PFN_vkDestroyDescriptorSetLayout pfn_vkDestroyDescriptorSetLayout = nullptr;
     PFN_vkCreatePipelineLayout pfn_vkCreatePipelineLayout = nullptr;
@@ -883,6 +886,26 @@ struct AdrenoBackend {
     std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> prewarm_pso_attrs;
     std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> pso_attrs;
 
+    /* M2.4 (WP-B3): 6D .cache.meta self-heal, out-of-lock parallel prewarm & user_learned.dw8vk */
+    std::vector<uint8_t> loaded_pipeline_cache_blob;
+    bool pso_cache_loaded_valid = false;
+    bool pso_cache_self_heal_pending = false;
+    int  in_pso_prewarm = 0;
+    uint64_t pso_cache_uuid_mismatches = 0;
+    uint64_t pso_cache_self_heals = 0;
+    uint64_t pso_prewarm_last_threads = 0;
+    uint64_t pso_prewarm_last_compiled = 0;
+    uint64_t pso_prewarm_merge_calls = 0;
+    double   pso_prewarm_last_ms = 0.0;
+    bool     pso_prewarm_last_wd_exempt = false;
+    bool     pso_prewarm_last_out_of_lock = false;
+    uint64_t user_learned_loaded_records = 0;
+    uint64_t user_learned_appended_records = 0;
+    uint64_t user_learned_compactions = 0;
+    uint64_t user_learned_bad_tail_truncations = 0;
+    uint64_t user_learned_bad_tail_bytes = 0;
+    std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> learned_pso_attrs;
+
     /* Built-in shaders */
     VkShaderModule builtin_vs_quad = VK_NULL_HANDLE;
     VkShaderModule builtin_vs_rhw = VK_NULL_HANDLE;
@@ -998,8 +1021,17 @@ bool native_bc_enabled(const AdrenoBackend &b);
 uint64_t vk_fmt_level_bytes(VkFormat fmt, uint32_t w, uint32_t h, uint32_t d = 1u,
                             uint32_t *out_row_bytes = nullptr,
                             uint32_t *out_rows_per_slice = nullptr);
+VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
+                                              VkDevice device,
+                                              VkPipelineLayout pipeline_layout,
+                                              VkPipelineCache target_cache,
+                                              const PsoKey &key,
+                                              VkShaderModule vs_mod,
+                                              VkShaderModule ps_mod,
+                                              const std::vector<VertexAttrDesc> &attrs);
 VkPipeline get_or_build_pso(AdrenoBackend &b, uint32_t prim_type, int use_builtin_hexdof = 0);
 uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t bytes, VkBuffer *out_buf = nullptr);
+void prewarm_builtin_only_locked(AdrenoBackend &b);
 void prewarm_builtin_psos(AdrenoBackend &b);
 void destroy_texture_obj(AdrenoBackend &b, TextureObj &t);
 void flush_deferred_destroys(AdrenoBackend &b, FrameSync &fs);

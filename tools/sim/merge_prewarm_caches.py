@@ -37,6 +37,104 @@ VATR_DESC_SIZE = 20                              # location, stream, offset, for
 MAX_VATR_COUNT = 32
 U32_STRUCT = struct.Struct("<I")
 
+# M2.4 (WP-B3): user_learned.dw8vk variable-length CRC32C-framed "D8V2" 64B PsoKey records
+USER_LEARNED_FILENAME = "user_learned.dw8vk"
+USER_LEARNED_REC_MAGIC = 0x4C524E31              # "1NRL" / LRN1
+USER_LEARNED_PREFIX_STRUCT = struct.Struct("<II64sII")  # 80 bytes: magic_rec, total_bytes, PsoKey(64B), opt_hash32, attr_count
+
+
+def _build_crc32c_table() -> Tuple[int, ...]:
+    tab: List[int] = []
+    for i in range(256):
+        crc = i
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0x82F63B78
+            else:
+                crc >>= 1
+        tab.append(crc)
+    return tuple(tab)
+
+
+_CRC32C_TAB = _build_crc32c_table()
+
+
+def compute_crc32c(data: bytes) -> int:
+    """Castagnoli CRC32C (reflected polynomial 0x82F63B78), matching pso_crc32c in vk_pso_prewarm.cpp."""
+    crc = 0xFFFFFFFF
+    tab = _CRC32C_TAB
+    for b in data:
+        crc = tab[(crc ^ b) & 0xFF] ^ (crc >> 8)
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def build_user_learned_record(pso_key_64b: bytes, options_hash32: int, vatr_blob: bytes = b"") -> bytes:
+    """Serialize one CRC32C-protected user_learned.dw8vk record."""
+    if len(pso_key_64b) != PSO_KEY_SIZE:
+        raise ValueError(f"PsoKey must be {PSO_KEY_SIZE} bytes, got {len(pso_key_64b)}")
+    if (len(vatr_blob) % VATR_DESC_SIZE) != 0:
+        raise ValueError(f"vatr_blob length {len(vatr_blob)} is not a multiple of {VATR_DESC_SIZE}")
+    acnt = len(vatr_blob) // VATR_DESC_SIZE
+    if acnt > MAX_VATR_COUNT:
+        raise ValueError(f"attr_count {acnt} exceeds {MAX_VATR_COUNT}")
+    total_bytes = USER_LEARNED_PREFIX_STRUCT.size + len(vatr_blob) + 4
+    body = USER_LEARNED_PREFIX_STRUCT.pack(
+        USER_LEARNED_REC_MAGIC,
+        total_bytes,
+        pso_key_64b,
+        options_hash32 & 0xFFFFFFFF,
+        acnt,
+    ) + vatr_blob
+    crc = compute_crc32c(body)
+    return body + U32_STRUCT.pack(crc)
+
+
+def parse_user_learned(path: str) -> Tuple[Dict[bytes, bytes], int, int, int]:
+    """Parse user_learned.dw8vk sequentially.
+
+    Returns (dedup_entries, valid_record_count, valid_prefix_bytes, bad_tail_flag).
+    Stops at the first truncated or CRC32C-corrupted tail record while preserving all
+    valid earlier records.
+    """
+    with open(path, "rb") as f:
+        raw = f.read()
+
+    merged: Dict[bytes, bytes] = {}
+    valid_records = 0
+    pos = 0
+    n = len(raw)
+    bad_tail = 0
+
+    while pos < n:
+        if pos + USER_LEARNED_PREFIX_STRUCT.size + 4 > n:
+            bad_tail = 1
+            break
+        magic_rec, total_bytes, pso_key, opt_hash32, acnt = USER_LEARNED_PREFIX_STRUCT.unpack_from(raw, pos)
+        expected_total = USER_LEARNED_PREFIX_STRUCT.size + acnt * VATR_DESC_SIZE + 4
+        if (
+            magic_rec != USER_LEARNED_REC_MAGIC
+            or acnt > MAX_VATR_COUNT
+            or total_bytes != expected_total
+            or pos + total_bytes > n
+            or opt_hash32 == 0
+        ):
+            bad_tail = 1
+            break
+        stored_crc = U32_STRUCT.unpack_from(raw, pos + total_bytes - 4)[0]
+        calc_crc = compute_crc32c(raw[pos:pos + total_bytes - 4])
+        if calc_crc != stored_crc:
+            bad_tail = 1
+            break
+        vatr_off = pos + USER_LEARNED_PREFIX_STRUCT.size
+        vatr_bytes = raw[vatr_off:vatr_off + acnt * VATR_DESC_SIZE]
+        prev = merged.get(pso_key)
+        if prev is None or (len(prev) == 0 and len(vatr_bytes) > 0) or len(vatr_bytes) > 0:
+            merged[pso_key] = vatr_bytes
+        valid_records += 1
+        pos += total_bytes
+
+    return merged, valid_records, pos, bad_tail
+
 
 def _atomic_write_bytes(path: str, data: bytes) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -217,14 +315,16 @@ def build_pso_manifest(driver_version: int, entries: Dict[bytes, bytes]) -> byte
     return b"".join(parts)
 
 
-def verify_directory(prewarm_dir: str) -> dict:
-    """Validate all shaders_v1.dw8spv and pso_manifest_0x*.dw8vk files in a directory."""
+def verify_directory(prewarm_dir: str, strict: bool = False) -> dict:
+    """Validate all shaders_v1.dw8spv, pso_manifest_0x*.dw8vk, and user_learned.dw8vk files in a directory."""
     stats = {
         "dir": prewarm_dir,
         "spv_count": 0,
         "spv_bytes": 0,
         "spv_corrupt": 0,
         "pso_manifests": {},
+        "user_learned": None,
+        "user_learned_bad_tails": 0,
         "total_corrupt": 0,
     }
     spv_path = os.path.join(prewarm_dir, "shaders_v1.dw8spv")
@@ -249,6 +349,22 @@ def verify_directory(prewarm_dir: str) -> dict:
         }
         stats["total_corrupt"] += bad
 
+    ul_path = os.path.join(prewarm_dir, USER_LEARNED_FILENAME)
+    if os.path.isfile(ul_path):
+        ul_entries, ul_recs, ul_valid_bytes, ul_bad_tail = parse_user_learned(ul_path)
+        ul_size = os.path.getsize(ul_path)
+        stats["user_learned"] = {
+            "valid_records": ul_recs,
+            "unique_pso_count": len(ul_entries),
+            "valid_prefix_bytes": ul_valid_bytes,
+            "bytes": ul_size,
+            "bad_tail": ul_bad_tail,
+            "bad_tail_bytes": ul_size - ul_valid_bytes,
+        }
+        stats["user_learned_bad_tails"] += ul_bad_tail
+        if strict:
+            stats["total_corrupt"] += ul_bad_tail
+
     return stats
 
 
@@ -257,12 +373,15 @@ def merge_prewarm_dirs(
     out_dir: str,
     target_driver_version: int = ADRENO840_DRIVER_VERSION,
     merge_all_drivers: bool = True,
+    strict: bool = False,
 ) -> dict:
     """Merge N shard prewarm directories atomically into out_dir."""
     merged_spv: Dict[SpvDualKey, Tuple[tuple, bytes]] = {}
     merged_pso_by_drv: Dict[int, Dict[bytes, bytes]] = {}
     spv_dups = 0
     pso_dups = 0
+    user_learned_records_merged = 0
+    user_learned_bad_tails = 0
     corrupt_total = 0
     shard_reports: List[dict] = []
 
@@ -271,7 +390,15 @@ def merge_prewarm_dirs(
             shard_reports.append({"dir": d, "status": "missing"})
             continue
 
-        rep = {"dir": d, "spv_loaded": 0, "pso_files": {}, "corrupt": 0}
+        rep = {
+            "dir": d,
+            "spv_loaded": 0,
+            "pso_files": {},
+            "user_learned_records": 0,
+            "user_learned_unique": 0,
+            "user_learned_bad_tail": 0,
+            "corrupt": 0,
+        }
         spv_path = os.path.join(d, "shaders_v1.dw8spv")
         if os.path.isfile(spv_path):
             _drv, entries, bad = parse_spv_cache(spv_path)
@@ -288,6 +415,7 @@ def merge_prewarm_dirs(
                 else:
                     merged_spv[h] = val
 
+        shard_drivers: List[int] = []
         for pso_path in sorted(glob.glob(os.path.join(d, "pso_manifest_0x*.dw8vk"))):
             drv, entries, bad = parse_pso_manifest(pso_path)
             rep["pso_files"][os.path.basename(pso_path)] = len(entries)
@@ -295,6 +423,8 @@ def merge_prewarm_dirs(
             corrupt_total += bad
             if not merge_all_drivers and drv != target_driver_version:
                 continue
+            if drv not in shard_drivers:
+                shard_drivers.append(drv)
             bucket = merged_pso_by_drv.setdefault(drv, {})
             for pk, vblob in entries.items():
                 if pk in bucket:
@@ -303,6 +433,34 @@ def merge_prewarm_dirs(
                         bucket[pk] = vblob
                 else:
                     bucket[pk] = vblob
+
+        ul_path = os.path.join(d, USER_LEARNED_FILENAME)
+        if os.path.isfile(ul_path):
+            ul_entries, ul_recs, _ul_valid_bytes, ul_bad_tail = parse_user_learned(ul_path)
+            rep["user_learned_records"] = ul_recs
+            rep["user_learned_unique"] = len(ul_entries)
+            rep["user_learned_bad_tail"] = ul_bad_tail
+            user_learned_records_merged += ul_recs
+            user_learned_bad_tails += ul_bad_tail
+            if strict and ul_bad_tail:
+                rep["corrupt"] += ul_bad_tail
+                corrupt_total += ul_bad_tail
+
+            if ul_entries:
+                target_drvs = list(shard_drivers)
+                if target_driver_version not in target_drvs:
+                    target_drvs.append(target_driver_version)
+                for drv in target_drvs:
+                    if not merge_all_drivers and drv != target_driver_version:
+                        continue
+                    bucket = merged_pso_by_drv.setdefault(drv, {})
+                    for pk, vblob in ul_entries.items():
+                        if pk in bucket:
+                            pso_dups += 1
+                            if len(bucket[pk]) == 0 and len(vblob) > 0:
+                                bucket[pk] = vblob
+                        else:
+                            bucket[pk] = vblob
 
         shard_reports.append(rep)
 
@@ -324,7 +482,7 @@ def merge_prewarm_dirs(
         _atomic_write_bytes(dst, pso_blob)
         written_files.append(dst)
 
-    out_verify = verify_directory(out_dir)
+    out_verify = verify_directory(out_dir, strict=strict)
     corrupt_total += out_verify["total_corrupt"]
 
     return {
@@ -333,6 +491,8 @@ def merge_prewarm_dirs(
         "unique_spv": len(merged_spv),
         "spv_duplicates_dropped": spv_dups,
         "pso_duplicates_dropped": pso_dups,
+        "user_learned_records_merged": user_learned_records_merged,
+        "user_learned_bad_tails": user_learned_bad_tails,
         "written_files": written_files,
         "corrupt_entries": corrupt_total,
         "shard_reports": shard_reports,
@@ -358,12 +518,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     if args.verify_dir and not args.inputs:
-        stats = verify_directory(args.verify_dir)
+        stats = verify_directory(args.verify_dir, strict=args.strict)
         if args.print_stats:
             print(json.dumps(stats, indent=2))
         else:
             print(f"[merge_prewarm] verify {args.verify_dir}: spv={stats['spv_count']} "
-                  f"manifests={len(stats['pso_manifests'])} corrupt={stats['total_corrupt']}")
+                  f"manifests={len(stats['pso_manifests'])} "
+                  f"learned_bad_tails={stats['user_learned_bad_tails']} corrupt={stats['total_corrupt']}")
         return 1 if stats["total_corrupt"] != 0 else 0
 
     if not args.inputs or not args.out_dir:
@@ -374,6 +535,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.out_dir,
         target_driver_version=args.driver_version,
         merge_all_drivers=not args.primary_driver_only,
+        strict=args.strict,
     )
 
     if args.print_stats:
@@ -386,6 +548,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[merge_prewarm] Merged {result['input_shards']} shard(s) -> {args.out_dir}: "
               f"spv={result['unique_spv']} (dedup={result['spv_duplicates_dropped']}) "
               f"pso=[{pso_summary}] (dedup={result['pso_duplicates_dropped']}) "
+              f"learned={result['user_learned_records_merged']}(bad_tails={result['user_learned_bad_tails']}) "
               f"corrupt={result['corrupt_entries']}")
 
     if args.strict and result["corrupt_entries"] != 0:

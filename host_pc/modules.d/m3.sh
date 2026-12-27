@@ -5,6 +5,7 @@ MOD_CXX_SOURCES+=(
     "runtime/ktgl_hook/ktgl_hook.cpp"
     "runtime/vk_adreno/vk_adreno_core.cpp"
     "runtime/vk_adreno/vk_adreno_ops.cpp"
+    "runtime/vk_adreno/vk_pso_prewarm.cpp"
     "tools/shader_lift/sm3_ir.cpp"
     "tools/shader_lift/sm3_spv_emit.cpp"
 )
