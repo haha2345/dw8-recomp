@@ -10,6 +10,8 @@
 
 #include "win32_common.h"
 #include "archive_vfs.h"
+#include "atomic_file.h"
+#include "save_backup.h"
 #include "../core/dispatch.h"
 #include "../core/dw8_abi.h"
 #include "../core/mem.h"
@@ -573,7 +575,7 @@ typedef struct {
             int      is_atomic_save;
             int      write_err;
             char     save_target[1024];
-            char     save_tmp[1040];
+            char     save_tmp[1152];
         } file;
         struct {
             pthread_mutex_t mtx;
@@ -1804,24 +1806,6 @@ static int is_critical_save_basename(const char *path) {
     return 0;
 }
 
-static void fsync_parent_dir(const char *file_path) {
-    char parent[1024];
-    snprintf(parent, sizeof(parent), "%s", file_path);
-    char *slash = strrchr(parent, '/');
-    if (!slash) {
-        snprintf(parent, sizeof(parent), ".");
-    } else if (slash == parent) {
-        parent[1] = '\0';
-    } else {
-        *slash = '\0';
-    }
-    int dfd = open(parent, O_RDONLY);
-    if (dfd >= 0) {
-        (void)fsync(dfd);
-        close(dfd);
-    }
-}
-
 static int copy_file_contents_fd(int sfd, int dfd) {
     uint8_t buf[32768];
     if (lseek(sfd, 0, SEEK_SET) < 0) return -1;
@@ -1845,48 +1829,62 @@ static int copy_file_contents_fd(int sfd, int dfd) {
     return 0;
 }
 
-static int copy_file_atomic(const char *src_path, const char *dst_path) {
-    int sfd = open(src_path, O_RDONLY);
-    if (sfd < 0) return -1;
+static void save_extract_parent_dir(const char *file_path, char *out, size_t cap) {
+    snprintf(out, cap, "%s", file_path);
+    char *slash = strrchr(out, '/');
+    if (!slash) {
+        snprintf(out, cap, ".");
+    } else if (slash == out) {
+        out[1] = '\0';
+    } else {
+        *slash = '\0';
+    }
+}
 
-    char tmp_dst[1060];
-    snprintf(tmp_dst, sizeof(tmp_dst), "%s.tmp", dst_path);
-    int dfd = open(tmp_dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (dfd < 0) {
-        close(sfd);
-        return -1;
+static int commit_tmp_save_atomic(const char *tmp_path, const char *target_path) {
+    int tfd = open(tmp_path, O_RDONLY | O_CLOEXEC);
+    if (tfd < 0) return -errno;
+    struct stat st;
+    if (fstat(tfd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(tfd);
+        return -EINVAL;
     }
+    if ((uint64_t)st.st_size > (64ull * 1024ull * 1024ull)) {
+        close(tfd);
+        return -EFBIG;
+    }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) {
+        close(tfd);
+        return -ENOMEM;
+    }
+    size_t off = 0u;
+    while (off < sz) {
+        ssize_t r = read(tfd, buf + off, sz - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            free(buf);
+            close(tfd);
+            return -e;
+        }
+        if (r == 0) break;
+        off += (size_t)r;
+    }
+    close(tfd);
 
-    int rc = copy_file_contents_fd(sfd, dfd);
-    if (rc == 0 && fsync(dfd) != 0 && errno != EINVAL) rc = -1;
-    close(sfd);
-    if (close(dfd) != 0) rc = -1;
-    if (rc != 0) {
-        unlink(tmp_dst);
-        return -1;
-    }
-    if (rename(tmp_dst, dst_path) != 0) {
-        unlink(tmp_dst);
-        return -1;
-    }
-    fsync_parent_dir(dst_path);
-    return 0;
+    int rc = dw8_atomic_write_file(target_path, buf, off, DW8_ATOMIC_CRITICAL_DATA);
+    free(buf);
+    return rc;
 }
 
 static void save_maybe_recover_from_bak(const char *host_path) {
     if (!is_critical_save_basename(host_path)) return;
-    struct stat st;
-    if (stat(host_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-        return;
-    }
-    char bak_path[1040];
-    snprintf(bak_path, sizeof(bak_path), "%s.bak", host_path);
-    struct stat bst;
-    if (stat(bak_path, &bst) == 0 && S_ISREG(bst.st_mode) && bst.st_size > 0) {
-        if (copy_file_atomic(bak_path, host_path) == 0) {
-            fprintf(stderr, "[save] Recovered missing/0-byte \"%s\" from \"%s\" (%lld bytes)\n",
-                    host_path, bak_path, (long long)bst.st_size);
-        }
+    int rc = dw8_atomic_recover_from_bak(host_path, NULL, NULL);
+    if (rc == 1) {
+        fprintf(stderr, "[save] Recovered missing/0-byte \"%s\" from \"%s.bak\"\n",
+                host_path, host_path);
     }
 }
 
@@ -1908,15 +1906,12 @@ static void file_finalize_before_close_locked(kobj_t *obj) {
     obj->u.file.fd = -1;
 
     if (valid) {
-        struct stat cur_st;
-        if (stat(obj->u.file.save_target, &cur_st) == 0 && S_ISREG(cur_st.st_mode) && cur_st.st_size > 0) {
-            char bak_path[1040];
-            snprintf(bak_path, sizeof(bak_path), "%s.bak", obj->u.file.save_target);
-            (void)copy_file_atomic(obj->u.file.save_target, bak_path);
-        }
-        if (rename(obj->u.file.save_tmp, obj->u.file.save_target) == 0) {
-            fsync_parent_dir(obj->u.file.save_target);
+        if (commit_tmp_save_atomic(obj->u.file.save_tmp, obj->u.file.save_target) == 0) {
+            unlink(obj->u.file.save_tmp);
             dw8_win32_invalidate_path_cache();
+            char parent_dir[1024];
+            save_extract_parent_dir(obj->u.file.save_target, parent_dir, sizeof(parent_dir));
+            (void)dw8_save_backup_trigger(parent_dir, 0, "save_flush");
         } else {
             unlink(obj->u.file.save_tmp);
         }
@@ -2022,7 +2017,7 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
 
     int atomic_save = is_writable_open && is_critical_save_basename(host_path);
     int fd = -1;
-    char tmp_save[1040] = "";
+    char tmp_save[1152] = "";
     if (atomic_save) {
         struct stat st_exist;
         int exists_on_disk = (stat(host_path, &st_exist) == 0);
@@ -2035,8 +2030,11 @@ static uint32_t open_win32_file(CPU *c, const char *win_path, uint32_t access, u
             dw8_set_last_error(c, DW8_ERROR_FILE_NOT_FOUND);
             return 0xFFFFFFFFu;
         }
-        snprintf(tmp_save, sizeof(tmp_save), "%s.tmp", host_path);
-        int tmp_flags = (flags & O_ACCMODE) | O_CREAT | O_TRUNC;
+        if (dw8_atomic_make_unique_tmp_path(host_path, tmp_save, sizeof(tmp_save)) != 0) {
+            dw8_set_last_error(c, DW8_ERROR_INVALID_PARAMETER);
+            return 0xFFFFFFFFu;
+        }
+        int tmp_flags = (flags & O_ACCMODE) | O_CREAT | O_EXCL | O_CLOEXEC;
         fd = open(tmp_save, tmp_flags, 0644);
         if (fd >= 0 && !(flags & O_TRUNC)) {
             int orig_fd = open(host_path, O_RDONLY);

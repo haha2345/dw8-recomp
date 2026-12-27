@@ -335,9 +335,16 @@ object Dw8TouchPresetFactory {
 
     fun load(context: Context): Dw8TouchProfile {
         val f = File(context.filesDir, CONFIG_FILE_NAME)
-        if (!f.exists()) return buildDefault()
+        val raw = AtomicFileUtil.readTextWithBakFallback(f) { text ->
+            try {
+                JSONObject(text)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } ?: return buildDefault()
         return try {
-            Dw8TouchProfile.fromJson(JSONObject(f.readText()))
+            Dw8TouchProfile.fromJson(JSONObject(raw))
         } catch (_: Exception) {
             buildDefault()
         }
@@ -346,12 +353,11 @@ object Dw8TouchPresetFactory {
     fun save(context: Context, profile: Dw8TouchProfile) {
         try {
             val f = File(context.filesDir, CONFIG_FILE_NAME)
-            val tmp = File(context.filesDir, "$CONFIG_FILE_NAME.tmp")
-            tmp.writeText(profile.toJson().toString(2))
-            if (!tmp.renameTo(f)) {
-                tmp.copyTo(f, overwrite = true)
-                tmp.delete()
-            }
+            AtomicFileUtil.writeAtomicText(
+                f,
+                profile.toJson().toString(2),
+                AtomicPolicy.CRITICAL_DATA
+            )
         } catch (_: Exception) {
         }
     }

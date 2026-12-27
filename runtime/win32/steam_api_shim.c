@@ -9,6 +9,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "win32_common.h"
+#include "atomic_file.h"
+#include "save_backup.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 
@@ -188,35 +190,42 @@ static void steam_stats_load_locked(void) {
 
 static void steam_stats_save_locked(void) {
     char path[1088];
-    char tmp_path[1104];
     steam_get_ach_ini_path(path, sizeof(path));
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
 
-    FILE *fp = fopen(tmp_path, "w");
-    if (!fp) return;
-    fprintf(fp, "[Achievements]\n");
+    char buf[16384];
+    size_t off = 0u;
+    int n = snprintf(buf + off, sizeof(buf) - off, "[Achievements]\n");
+    if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+    off += (size_t)n;
     for (int i = 0; i < g_ach_count; ++i) {
-        fprintf(fp, "%s=%u,%u\n", g_achs[i].name, (unsigned)g_achs[i].achieved, g_achs[i].unlock_time);
+        n = snprintf(buf + off, sizeof(buf) - off, "%s=%u,%u\n",
+                     g_achs[i].name, (unsigned)g_achs[i].achieved, g_achs[i].unlock_time);
+        if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+        off += (size_t)n;
     }
-    fprintf(fp, "\n[Stats]\n");
+    n = snprintf(buf + off, sizeof(buf) - off, "\n[Stats]\n");
+    if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+    off += (size_t)n;
     for (int i = 0; i < g_stat_count; ++i) {
-        fprintf(fp, "%s=0x%08X\n", g_stats[i].name, g_stats[i].raw_bits);
+        n = snprintf(buf + off, sizeof(buf) - off, "%s=0x%08X\n",
+                     g_stats[i].name, g_stats[i].raw_bits);
+        if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+        off += (size_t)n;
     }
-    int ok = !ferror(fp);
-    if (fflush(fp) != 0) ok = 0;
-    if (fsync(fileno(fp)) != 0) {
-        /* ignore EINVAL on pseudo-fs, fail on IO errors */
-        if (errno != EINVAL) ok = 0;
-    }
-    if (fclose(fp) != 0) ok = 0;
-    if (ok) {
-        if (rename(tmp_path, path) == 0) {
-            g_stats_dirty = 0;
+    if (!dw8_validate_ini(buf, off, NULL)) return;
+    if (dw8_atomic_write_file(path, buf, off, DW8_ATOMIC_CRITICAL_DATA) == 0) {
+        g_stats_dirty = 0;
+        char parent_dir[1088];
+        snprintf(parent_dir, sizeof(parent_dir), "%s", path);
+        char *slash = strrchr(parent_dir, '/');
+        if (slash && slash != parent_dir) {
+            *slash = '\0';
+        } else if (slash == parent_dir) {
+            parent_dir[1] = '\0';
         } else {
-            remove(tmp_path);
+            snprintf(parent_dir, sizeof(parent_dir), ".");
         }
-    } else {
-        remove(tmp_path);
+        (void)dw8_save_backup_trigger(parent_dir, 0, "achievements_flush");
     }
 }
 

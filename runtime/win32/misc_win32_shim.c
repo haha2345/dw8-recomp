@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #endif
 #include "win32_common.h"
+#include "atomic_file.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 
@@ -216,27 +217,22 @@ static void adv_RegQueryValueExA(CPU *c) {
 
 static void reg_save_config_ini(const char *ini_path) {
     if (!ini_path || !ini_path[0]) return;
-    char tmp_path[1088];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ini_path);
-    FILE *fp = fopen(tmp_path, "w");
-    if (!fp) return;
-    fprintf(fp, "[DW8]\n");
+    char buf[8192];
+    size_t off = 0u;
+    int n = snprintf(buf + off, sizeof(buf) - off, "[DW8]\n");
+    if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+    off += (size_t)n;
     for (int i = 0; i < DW8_MAX_REG_VALS; ++i) {
         if (g_reg_vals[i].used && g_reg_vals[i].type == 4u && g_reg_vals[i].size == 4u) {
             uint32_t v = 0;
             memcpy(&v, g_reg_vals[i].data, 4u);
-            fprintf(fp, "%s=%u\n", g_reg_vals[i].name, v);
+            n = snprintf(buf + off, sizeof(buf) - off, "%s=%u\n", g_reg_vals[i].name, v);
+            if (n < 0 || (size_t)n >= sizeof(buf) - off) return;
+            off += (size_t)n;
         }
     }
-    int ok = !ferror(fp);
-    if (fclose(fp) != 0) ok = 0;
-    if (ok) {
-        if (rename(tmp_path, ini_path) != 0) {
-            remove(tmp_path);
-        }
-    } else {
-        remove(tmp_path);
-    }
+    if (!dw8_validate_ini(buf, off, NULL)) return;
+    (void)dw8_config_ini_write_atomic(ini_path, buf, off, 0);
 }
 
 static void adv_RegSetValueExA(CPU *c) {
