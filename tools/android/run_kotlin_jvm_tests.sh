@@ -40,7 +40,9 @@ for candidate in \
     "${SRC_DIR}/AudioFocusController.kt" \
     "${SRC_DIR}/AtomicFileUtil.kt" \
     "${SRC_DIR}/SaveBackupManager.kt" \
-    "${SRC_DIR}/DiagnosticsExporter.kt"; do
+    "${SRC_DIR}/DiagnosticsExporter.kt" \
+    "${SRC_DIR}/DisplayModePolicy.kt" \
+    "${SRC_DIR}/PowerPolicy.kt"; do
     if [[ -f "${candidate}" ]]; then
         SRC_FILES+=("${candidate}")
     fi

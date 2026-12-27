@@ -285,17 +285,17 @@ class TestKotlinSrcFilesGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _stage_kotlin_fixture(root)
-            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "DisplayModePolicy.kt").write_text(
-                "package com.dw8recomp\nobject DisplayModePolicy { fun pick(): Int = 1 }\n",
+            (root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "DummyUnregisteredPolicy.kt").write_text(
+                "package com.dw8recomp\nobject DummyUnregisteredPolicy { fun pick(): Int = 1 }\n",
                 encoding="utf-8",
             )
-            (root / "tests" / "kotlin" / "DisplayModePolicyJvmTests.kt").write_text(
-                "package com.dw8recomp.tests\nimport com.dw8recomp.DisplayModePolicy\nfun main() { DisplayModePolicy.pick() }\n",
+            (root / "tests" / "kotlin" / "DummyUnregisteredPolicyJvmTests.kt").write_text(
+                "package com.dw8recomp.tests\nimport com.dw8recomp.DummyUnregisteredPolicy\nfun main() { DummyUnregisteredPolicy.pick() }\n",
                 encoding="utf-8",
             )
             res = pb.check_kotlin_jvm_src_files(root)
             self.assertEqual(res["status"], "FAIL")
-            self.assertIn("DisplayModePolicy.kt", res["detail"])
+            self.assertIn("DummyUnregisteredPolicy.kt", res["detail"])
 
     def test_imported_pure_kt_included_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1193,7 +1193,7 @@ class TestM26aGatesDoubleBlind(unittest.TestCase):
         # Positive control on real repo
         real_res = pb.check_m26a_unified_fmt_table_and_three_way_sync(REPO_ROOT)
         self.assertEqual(real_res["status"], "PASS", real_res["detail"])
-        self.assertIn("synced=33", real_res["detail"])
+        self.assertIn("synced=35", real_res["detail"])
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1747,6 +1747,98 @@ class TestM23GatesDoubleBlind(unittest.TestCase):
                 rep_p.write_text(json.dumps(self._valid_m23_report(**patch)), encoding="utf-8")
                 res = pb.check_m23_canonical_report_and_spirv_val(REPO_ROOT, report_json_path=rep_p)
                 self.assertEqual(res["status"], "FAIL", f"Expected FAIL for {patch}, got {res}")
+
+
+class TestM27PowerPacerGates(unittest.TestCase):
+    def _stage_m27_fixture(self, root: Path) -> None:
+        rels = [
+            "runtime/sched/dw8_telemetry.c",
+            "runtime/vk_adreno/vk_adreno_core.cpp",
+            "runtime/vk_adreno/vk_adreno_ops.cpp",
+            "runtime/win32/misc_win32_shim.c",
+            "runtime/sched/dw8_present_pacer.c",
+            "runtime/sched/dw8_frame_step_gov.c",
+            "android/app/src/main/cpp/jni_bridge.cpp",
+            "android/app/src/main/java/com/dw8recomp/DisplayModePolicy.kt",
+            "android/app/src/main/java/com/dw8recomp/PowerPolicy.kt",
+            "android/app/src/main/java/com/dw8recomp/MainActivity.kt",
+            "tests/kotlin/DisplayModePolicyJvmTests.kt",
+            "tools/sim/models/y700_calibrated_perf_model_v2.json",
+            "tests/host_pacer_power_test.c",
+        ]
+        for rel in rels:
+            _copy_if_exists(REPO_ROOT / rel, root / rel)
+
+    def test_m27_telemetry_fdm_tls_pacer_double_blind(self) -> None:
+        self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m27_fixture(root)
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "PASS")
+
+            # Fault 1: re-introduce hardcoded prefer_power_efficiency=1
+            tel = root / "runtime/sched/dw8_telemetry.c"
+            orig_tel = tel.read_text(encoding="utf-8")
+            tel.write_text(orig_tel + "\nnext.prefer_power_efficiency = 1; /* Default */\n", encoding="utf-8")
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "FAIL")
+            tel.write_text(orig_tel, encoding="utf-8")
+
+            # Fault 2: re-introduce forced FDM on level >= 2
+            core = root / "runtime/vk_adreno/vk_adreno_core.cpp"
+            orig_core = core.read_text(encoding="utf-8")
+            core.write_text(orig_core.replace("const int want_fdm = b.fdm_requested ||", "const int want_fdm = b.fdm_requested || (b.thermal_level >= 2) ||"), encoding="utf-8")
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "FAIL")
+            core.write_text(orig_core, encoding="utf-8")
+
+            # Fault 3: drop _Thread_local on dt clamp
+            misc = root / "runtime/win32/misc_win32_shim.c"
+            orig_misc = misc.read_text(encoding="utf-8")
+            misc.write_text(orig_misc.replace("_Thread_local uint64_t g_dt_prev_raw_ns", "uint64_t g_dt_prev_raw_ns"), encoding="utf-8")
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "FAIL")
+            misc.write_text(orig_misc, encoding="utf-8")
+
+            # Fault 4: flip D-17 default ON
+            fsg = root / "runtime/sched/dw8_frame_step_gov.c"
+            orig_fsg = fsg.read_text(encoding="utf-8")
+            fsg.write_text(orig_fsg.replace("return 0; /* D-17: strictly OFF by default */", "return 1;"), encoding="utf-8")
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "FAIL")
+            fsg.write_text(orig_fsg, encoding="utf-8")
+
+            # Fault 5: introduce LD_PRELOAD in pacer code
+            pac = root / "runtime/sched/dw8_present_pacer.c"
+            orig_pac = pac.read_text(encoding="utf-8")
+            pac.write_text(orig_pac + '\nstatic const char *bad = "LD_PRELOAD";\n', encoding="utf-8")
+            self.assertEqual(pb.check_m27_telemetry_fdm_tls_and_pacer_guards(root)["status"], "FAIL")
+            pac.write_text(orig_pac, encoding="utf-8")
+
+    def test_m27_kotlin_policies_double_blind(self) -> None:
+        self.assertEqual(pb.check_m27_kotlin_display_and_power_policies(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m27_fixture(root)
+            ma = root / "android/app/src/main/java/com/dw8recomp/MainActivity.kt"
+            orig_ma = ma.read_text(encoding="utf-8")
+            ma.write_text(orig_ma.replace("DisplayModePolicy.selectDisplayMode", "modes.maxByOrNull { it.refreshRate }"), encoding="utf-8")
+            self.assertEqual(pb.check_m27_kotlin_display_and_power_policies(root)["status"], "FAIL")
+
+    def test_m27_d13_v2_model_watts_double_blind(self) -> None:
+        self.assertEqual(pb.check_m27_d13_v2_model_watts(REPO_ROOT)["status"], "PASS")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._stage_m27_fixture(root)
+            mp = root / "tools/sim/models/y700_calibrated_perf_model_v2.json"
+            bad = json.loads(mp.read_text(encoding="utf-8"))
+            bad["formula"]["watts_weights"] = [1.75, 0.0, 0.57301, 0.0]
+            mp.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m27_d13_v2_model_watts(root)["status"], "FAIL")
+
+    def test_m27_vvl_summary_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sm = Path(td) / "matrix_summary.json"
+            sm.write_text(json.dumps({"scenarios": {"S9_LavapipeVVL_StrictAudit": {"vuid_errors": 0, "sim_violations": 0}}}), encoding="utf-8")
+            self.assertEqual(pb.check_m27_pacer_power_test_and_vvl(REPO_ROOT, vvl_summary_path=sm)["status"], "PASS")
+            sm.write_text(json.dumps({"scenarios": {"S9_LavapipeVVL_StrictAudit": {"vuid_errors": 2, "sim_violations": 0}}}), encoding="utf-8")
+            self.assertEqual(pb.check_m27_pacer_power_test_and_vvl(REPO_ROOT, vvl_summary_path=sm)["status"], "FAIL")
 
 
 class TestVerdictSchemaAndHooks(unittest.TestCase):

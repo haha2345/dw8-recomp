@@ -4,6 +4,8 @@ list(APPEND DW8_MOD_RUNTIME_SOURCES
     "${DW8_REPO_ROOT}/runtime/sched/dw8_sched.c"
     "${DW8_REPO_ROOT}/runtime/sched/dw8_telemetry.c"
     "${DW8_REPO_ROOT}/runtime/sched/dw8_surface_lease.c"
+    "${DW8_REPO_ROOT}/runtime/sched/dw8_present_pacer.c"
+    "${DW8_REPO_ROOT}/runtime/sched/dw8_frame_step_gov.c"
 )
 
 list(APPEND DW8_MOD_INCLUDE_DIRS

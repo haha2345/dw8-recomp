@@ -290,6 +290,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING
             val isBypass = (plugged != 0) &&
                 (status == BatteryManager.BATTERY_STATUS_NOT_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
+            val powerMode = if (::gpuPowerSpinner.isInitialized) {
+                gpuPowerSpinner.selectedItemPosition
+            } else {
+                PowerPolicy.MODE_BALANCED
+            }
+            val decision = PowerPolicy.evaluate(powerMode, isCharging, isBypass)
+            requestY700120HzDisplayMode(decision.powerMode)
             nativePushBatteryTelemetry(tempDeci, isCharging, isBypass)
         }
     }
@@ -596,20 +603,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     }
 
     @Suppress("DEPRECATION")
-    private fun requestY700120HzDisplayMode() {
+    private fun requestY700120HzDisplayMode(powerMode: Int = PowerPolicy.MODE_BALANCED) {
         try {
             val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
             val disp = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return
-            val modes = disp.supportedModes
-            val best = modes.filter {
-                maxOf(it.physicalWidth, it.physicalHeight) == Y700_NATIVE_W &&
-                    minOf(it.physicalWidth, it.physicalHeight) == Y700_NATIVE_H
-            }.maxByOrNull { it.refreshRate }
-                ?: modes.maxByOrNull { it.refreshRate }
+            val candidates = disp.supportedModes.map {
+                DisplayModePolicy.DisplayModeCandidate(
+                    modeId = it.modeId,
+                    physicalWidth = it.physicalWidth,
+                    physicalHeight = it.physicalHeight,
+                    refreshRate = it.refreshRate
+                )
+            }
+            // NEW-B01: DisplayModePolicy strictly picks exact target Hz (Eco=60Hz, Balanced/Turbo=120Hz), never 165Hz.
+            val best = DisplayModePolicy.selectDisplayMode(
+                candidates,
+                powerMode,
+                Y700_NATIVE_W,
+                Y700_NATIVE_H
+            )
             if (best != null) {
                 val lp = window.attributes
-                lp.preferredDisplayModeId = best.modeId
-                window.attributes = lp
+                if (lp.preferredDisplayModeId != best.modeId) {
+                    lp.preferredDisplayModeId = best.modeId
+                    window.attributes = lp
+                }
             }
         } catch (_: Exception) {
         }
@@ -2200,13 +2218,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             return msg
         }
         unpackPrewarmAssets()
+        val powerMode = gpuPowerSpinner.selectedItemPosition
+        requestY700120HzDisplayMode(powerMode)
         val res = nativeInitDriver(
             applicationInfo.nativeLibraryDir,
             filesDir.absolutePath,
             cacheDir.absolutePath,
             "",
             false,
-            gpuPowerSpinner.selectedItemPosition,
+            powerMode,
             "",
             ""
         )

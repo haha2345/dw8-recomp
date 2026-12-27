@@ -83,6 +83,7 @@ __attribute__((weak)) void dw8_vk_adreno_notify_surface_changed(uint32_t surface
 __attribute__((weak)) void dw8_vk_adreno_set_thermal_mode(int prefer_power_eff,
                                                           int enable_fdm_32x32,
                                                           int enable_drs_sgsr);
+__attribute__((weak)) int  dw8_vk_set_drs_level(int level, int bypass_cooldown);
 __attribute__((weak)) uint64_t dw8_vk_get_pso_misses(void);
 }
 #else
@@ -865,7 +866,9 @@ Java_com_dw8recomp_MainActivity_nativeInitDriver(
     const bool ok = EnsureSystemVulkanLoaded(&vk_err);
 
 #ifdef DW8_LINK_RUNTIME
-    const int prefer_pe = (power_mode == 1) ? 1 : 1; // Power efficiency active by default
+    // M2.7 / NEW-B02: Respect explicit user power mode (0=Balanced, 1=Eco, 2=Turbo) instead of forcing pe=1.
+    const int prefer_pe = (power_mode == DW8_POWER_MODE_ECO) ? 1 : 0;
+    X28Call(dw8_telemetry_set_power_mode, power_mode);
     X28Call(dw8_sched_set_prefer_power_efficiency, prefer_pe);
 #endif
 
@@ -2242,6 +2245,13 @@ Java_com_dw8recomp_MainActivity_nativePushBatteryTelemetry(
             static_cast<int>(jTempDeciDegC),
             (jIsCharging == JNI_TRUE) ? 1 : 0,
             (jIsBypass == JNI_TRUE) ? 1 : 0);
+    // D-13: apply battery default DRS 2 (<7.0W) or bypass full-res DRS 0 unless DW8_VK_ENABLE_DRS=0 explicitly overrides.
+    const char *drs_env = getenv("DW8_VK_ENABLE_DRS");
+    const bool explicit_zero = (drs_env && drs_env[0] == '0' && drs_env[1] == '\0');
+    if (!explicit_zero && dw8_vk_set_drs_level) {
+        const int rec_drs = X28Call(dw8_telemetry_get_recommended_drs_level);
+        (void)X28Call(dw8_vk_set_drs_level, rec_drs, 0);
+    }
 #else
     (void)jTempDeciDegC; (void)jIsCharging; (void)jIsBypass;
 #endif

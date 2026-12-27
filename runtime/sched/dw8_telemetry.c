@@ -10,6 +10,7 @@
 #include "dw8_sched.h"
 #include "../sim/y700_sim.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -26,8 +27,21 @@
 static pthread_mutex_t g_tel_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int             g_tel_inited = 0;
 static dw8_telemetry_snapshot_t g_latest;
-static dw8_governor_action_t    g_gov_state = { 1, 0, 0, DW8_THERM_LEVEL_NORMAL };
+static dw8_governor_action_t    g_gov_state = { 0, 0, 0, DW8_THERM_LEVEL_NORMAL };
+static int             g_user_power_mode = DW8_POWER_MODE_BALANCED;
 static int             g_cooldown_streak = 0;
+
+/* Dynamic AThermal (libandroid.so) probe state (safe fallback on Host/WSL2) */
+typedef void *(*pfn_AThermal_acquireManager_t)(void);
+typedef void  (*pfn_AThermal_releaseManager_t)(void *mgr);
+typedef int32_t (*pfn_AThermal_getCurrentThermalStatus_t)(void *mgr);
+static int             g_athermal_probed = 0;
+static int             g_athermal_available = 0;
+static int             g_athermal_status = -1;
+static void           *g_athermal_dl = NULL;
+static void           *g_athermal_mgr = NULL;
+static pfn_AThermal_releaseManager_t          g_pfn_athermal_release = NULL;
+static pfn_AThermal_getCurrentThermalStatus_t g_pfn_athermal_get_status = NULL;
 
 static uint64_t        g_prev_kgsl_busy = 0ull;
 static uint64_t        g_prev_kgsl_total = 0ull;
@@ -173,13 +187,136 @@ static float read_max_tz_range(int start_zone, int end_zone, float fallback_c) {
     return any ? max_c : fallback_c;
 }
 
+static int probe_athermal_locked(void) {
+    if (!g_athermal_probed) {
+        g_athermal_probed = 1;
+        g_athermal_available = 0;
+        g_athermal_status = -1;
+        void *lib = dlopen("libandroid.so", RTLD_NOLOAD | RTLD_LAZY);
+        if (!lib) {
+            lib = dlopen("libandroid.so", RTLD_LAZY);
+        }
+        if (lib) {
+            pfn_AThermal_acquireManager_t acq =
+                (pfn_AThermal_acquireManager_t)dlsym(lib, "AThermal_acquireManager");
+            pfn_AThermal_releaseManager_t rel =
+                (pfn_AThermal_releaseManager_t)dlsym(lib, "AThermal_releaseManager");
+            pfn_AThermal_getCurrentThermalStatus_t get_st =
+                (pfn_AThermal_getCurrentThermalStatus_t)dlsym(lib, "AThermal_getCurrentThermalStatus");
+            if (acq && rel && get_st) {
+                void *mgr = acq();
+                if (mgr) {
+                    g_athermal_dl = lib;
+                    g_athermal_mgr = mgr;
+                    g_pfn_athermal_release = rel;
+                    g_pfn_athermal_get_status = get_st;
+                    g_athermal_available = 1;
+                }
+            }
+        }
+    }
+    if (g_athermal_available && g_athermal_mgr && g_pfn_athermal_get_status) {
+        int32_t st = g_pfn_athermal_get_status(g_athermal_mgr);
+        g_athermal_status = (st >= 0) ? (int)st : -1;
+        return g_athermal_status;
+    }
+    return -1;
+}
+
+static int base_pe_for_power_mode_locked(void) {
+    return (g_user_power_mode == DW8_POWER_MODE_ECO) ? 1 : 0;
+}
+
+int dw8_telemetry_compute_d13_drs_level(int power_mode, int is_bypass, int is_charging) {
+    (void)power_mode;
+    (void)is_charging;
+    /* D-13: battery/non-bypass defaults to DRS 2 (2280x1428, <7.0W ~6.73W); bypass -> DRS 0 full res */
+    return is_bypass ? 0 : 2;
+}
+
+int dw8_telemetry_get_recommended_drs_level(void) {
+    pthread_mutex_lock(&g_tel_mtx);
+    int mode = g_user_power_mode;
+    int bypass = g_latest.bypass_charging ? 1 : (g_android_bat_valid ? g_android_bat_bypass : 0);
+    int charging = g_android_bat_valid ? g_android_bat_charging : 0;
+    dw8_therm_level_t lvl = g_gov_state.level;
+    pthread_mutex_unlock(&g_tel_mtx);
+    if (lvl == DW8_THERM_LEVEL_CRITICAL) return 2;
+    return dw8_telemetry_compute_d13_drs_level(mode, bypass, charging);
+}
+
+void dw8_telemetry_set_power_mode(int mode) {
+    int norm = (mode == DW8_POWER_MODE_ECO || mode == DW8_POWER_MODE_TURBO)
+                   ? mode
+                   : DW8_POWER_MODE_BALANCED;
+    dw8_telemetry_governor_cb_t cb = NULL;
+    void *cb_user = NULL;
+    dw8_governor_action_t gov;
+    dw8_telemetry_snapshot_t snap;
+    int changed = 0;
+
+    pthread_mutex_lock(&g_tel_mtx);
+    g_user_power_mode = norm;
+    int want_pe = (g_gov_state.level == DW8_THERM_LEVEL_NORMAL)
+                      ? base_pe_for_power_mode_locked()
+                      : 1;
+    if (g_gov_state.prefer_power_efficiency != want_pe) {
+        g_gov_state.prefer_power_efficiency = want_pe;
+        g_latest.governor = g_gov_state;
+        changed = 1;
+    }
+    gov = g_gov_state;
+    snap = g_latest;
+    cb = g_gov_cb;
+    cb_user = g_gov_user;
+    pthread_mutex_unlock(&g_tel_mtx);
+
+    dw8_sched_set_prefer_power_efficiency(gov.prefer_power_efficiency);
+    if (changed && cb) {
+        cb(&gov, &snap, cb_user);
+    }
+}
+
+int dw8_telemetry_get_power_mode(void) {
+    pthread_mutex_lock(&g_tel_mtx);
+    int m = g_user_power_mode;
+    pthread_mutex_unlock(&g_tel_mtx);
+    return m;
+}
+
+int dw8_telemetry_probe_athermal(void) {
+    pthread_mutex_lock(&g_tel_mtx);
+    int st = probe_athermal_locked();
+    pthread_mutex_unlock(&g_tel_mtx);
+    return st;
+}
+
+int dw8_telemetry_get_athermal_status(void) {
+    pthread_mutex_lock(&g_tel_mtx);
+    int st = g_athermal_status;
+    pthread_mutex_unlock(&g_tel_mtx);
+    return st;
+}
+
+int dw8_telemetry_athermal_is_available(void) {
+    pthread_mutex_lock(&g_tel_mtx);
+    int avail = g_athermal_available;
+    pthread_mutex_unlock(&g_tel_mtx);
+    return avail;
+}
+
 static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapshot_t *snap) {
     dw8_governor_action_t next = g_gov_state;
-    next.prefer_power_efficiency = 1; /* Default on Y700 */
+    /* M2.7 / NEW-B02: Respect explicit user/JNI power mode instead of hardcoding pe=1. */
+    const int base_pe = base_pe_for_power_mode_locked();
+    const int at_status = g_athermal_status;
 
     /* Never falsely claim NORMAL or "cooled down" from missing/sentinel (-1.0f) telemetry */
     if (!snap->telemetry_valid || snap->telemetry_source == DW8_TEL_SRC_DEGRADED) {
         g_cooldown_streak = 0;
+        if (next.level == DW8_THERM_LEVEL_NORMAL) {
+            next.prefer_power_efficiency = (at_status >= 2) ? 1 : base_pe;
+        }
         return next;
     }
 
@@ -187,18 +324,22 @@ static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapsh
     int skin_valid = (snap->skin_max_c >= 0.0f);
 
     int critical = (bat_valid  && snap->battery_temp_c >= DW8_THERM_CRIT_BATTERY_C) ||
-                   (skin_valid && snap->skin_max_c     >= DW8_THERM_CRIT_SKIN_C);
+                   (skin_valid && snap->skin_max_c     >= DW8_THERM_CRIT_SKIN_C) ||
+                   (at_status >= 3 /* ATHERMAL_STATUS_SEVERE */);
     int elevated = (bat_valid  && snap->battery_temp_c >= DW8_THERM_WARN_BATTERY_C) ||
                    (skin_valid && snap->skin_max_c     >= DW8_THERM_WARN_SKIN_C) ||
-                   (snap->power_w > DW8_POWER_LIMIT_WATTS);
+                   (snap->power_w > DW8_POWER_LIMIT_WATTS) ||
+                   (at_status >= 2 /* ATHERMAL_STATUS_MODERATE */);
 
     if (critical) {
         g_cooldown_streak = 0;
-        next.level            = DW8_THERM_LEVEL_CRITICAL;
-        next.enable_fdm_32x32 = 1;
-        next.enable_drs_sgsr  = 1;
+        next.level                   = DW8_THERM_LEVEL_CRITICAL;
+        next.prefer_power_efficiency = 1;
+        next.enable_fdm_32x32        = 1;
+        next.enable_drs_sgsr         = 1;
     } else if (elevated) {
         g_cooldown_streak = 0;
+        next.prefer_power_efficiency = 1;
         /* Keep DRS+SGSR until critical band recovers below elevated hysteresis */
         if (g_gov_state.level == DW8_THERM_LEVEL_CRITICAL &&
             ((bat_valid  && snap->battery_temp_c >= (DW8_THERM_CRIT_BATTERY_C - 0.5f)) ||
@@ -218,18 +359,21 @@ static dw8_governor_action_t evaluate_governor_locked(const dw8_telemetry_snapsh
         int below_recover = (bat_valid || skin_valid) &&
                             (!bat_valid || bat_cool) &&
                             (!skin_valid || skin_cool) &&
-                            pwr_cool;
+                            pwr_cool &&
+                            (at_status < 2);
         if (g_gov_state.level == DW8_THERM_LEVEL_NORMAL) {
-            next.level            = DW8_THERM_LEVEL_NORMAL;
-            next.enable_fdm_32x32 = 0;
-            next.enable_drs_sgsr  = 0;
+            next.level                   = DW8_THERM_LEVEL_NORMAL;
+            next.prefer_power_efficiency = base_pe;
+            next.enable_fdm_32x32        = 0;
+            next.enable_drs_sgsr         = 0;
         } else if (below_recover) {
             g_cooldown_streak++;
             if (g_cooldown_streak >= 2) {
-                next.level            = DW8_THERM_LEVEL_NORMAL;
-                next.enable_fdm_32x32 = 0;
-                next.enable_drs_sgsr  = 0;
-                g_cooldown_streak     = 0;
+                next.level                   = DW8_THERM_LEVEL_NORMAL;
+                next.prefer_power_efficiency = base_pe;
+                next.enable_fdm_32x32        = 0;
+                next.enable_drs_sgsr         = 0;
+                g_cooldown_streak            = 0;
             }
         } else {
             g_cooldown_streak = 0;
@@ -258,7 +402,7 @@ int dw8_telemetry_init(void) {
         g_android_bat_temp_c = -1.0f;
         g_android_bat_charging = 0;
         g_android_bat_bypass = 0;
-        g_gov_state.prefer_power_efficiency = 1;
+        g_gov_state.prefer_power_efficiency = base_pe_for_power_mode_locked();
         g_gov_state.enable_fdm_32x32        = 0;
         g_gov_state.enable_drs_sgsr         = 0;
         g_gov_state.level                   = DW8_THERM_LEVEL_NORMAL;
@@ -274,6 +418,16 @@ int dw8_telemetry_init(void) {
 void dw8_telemetry_shutdown(void) {
     dw8_telemetry_stop_poller();
     pthread_mutex_lock(&g_tel_mtx);
+    if (g_athermal_mgr && g_pfn_athermal_release) {
+        g_pfn_athermal_release(g_athermal_mgr);
+    }
+    g_athermal_mgr = NULL;
+    g_pfn_athermal_release = NULL;
+    g_pfn_athermal_get_status = NULL;
+    g_athermal_available = 0;
+    g_athermal_probed = 0;
+    g_athermal_status = -1;
+    g_athermal_dl = NULL;
     g_gov_cb = NULL;
     g_gov_user = NULL;
     g_tel_inited = 0;
@@ -406,6 +560,7 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
     dw8_governor_action_t new_gov;
 
     pthread_mutex_lock(&g_tel_mtx);
+    (void)probe_athermal_locked();
     snap.sample_count = g_latest.sample_count + 1ull;
     new_gov = evaluate_governor_locked(&snap);
     gov_changed = (memcmp(&new_gov, &g_gov_state, sizeof(new_gov)) != 0) || (snap.sample_count == 1ull);

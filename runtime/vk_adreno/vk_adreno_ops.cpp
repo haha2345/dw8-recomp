@@ -13,6 +13,11 @@
 #include <android/log.h>
 #endif
 
+extern "C" {
+__attribute__((weak)) extern uint8_t *g_dw8_mem_base;
+__attribute__((weak)) int dw8_mem_is_committed(uint32_t va, uint32_t size);
+}
+
 typedef struct dw8_window_lease {
     void    *win;
     uint32_t generation;
@@ -3441,18 +3446,47 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         }
     }
 
+    uint64_t refresh_ns = 0ULL;
+    if (has_swap && b.has_display_timing && b.vk.pfn_vkGetRefreshCycleDurationGOOGLE) {
+        VkRefreshCycleDurationGOOGLE rcd{};
+        if (b.vk.pfn_vkGetRefreshCycleDurationGOOGLE(b.device, b.swapchain, &rcd) == VK_SUCCESS &&
+            rcd.refreshDuration > 0) {
+            refresh_ns = rcd.refreshDuration;
+        }
+    }
+    if (!b.pacer_inited || b.pacer.has_display_timing != static_cast<uint8_t>(b.has_display_timing ? 1u : 0u)) {
+        dw8_present_pacer_init(&b.pacer, refresh_ns, 2u, b.has_display_timing, b.sim_mode);
+        b.pacer_inited = true;
+    } else if (refresh_ns > 0ULL) {
+        b.pacer.refresh_ns = refresh_ns;
+    }
+    if (has_swap && b.has_display_timing && b.vk.pfn_vkGetPastPresentationTimingGOOGLE) {
+        uint32_t pt_cnt = 0;
+        if (b.vk.pfn_vkGetPastPresentationTimingGOOGLE(b.device, b.swapchain, &pt_cnt, nullptr) == VK_SUCCESS &&
+            pt_cnt > 0u) {
+            VkPastPresentationTimingGOOGLE pts[8]{};
+            uint32_t cap = (pt_cnt > 8u) ? 8u : pt_cnt;
+            if (b.vk.pfn_vkGetPastPresentationTimingGOOGLE(b.device, b.swapchain, &cap, pts) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < cap; ++i) {
+                    dw8_present_pacer_on_past_timing(&b.pacer,
+                                                     pts[i].actualPresentTime,
+                                                     pts[i].earliestPresentTime,
+                                                     pts[i].presentMargin);
+                }
+            }
+        }
+    }
+    const uint64_t desired_present_ns = dw8_present_pacer_next_deadline(&b.pacer, monotonic_now_ns());
+
     if (has_swap) {
         VkPresentTimeGOOGLE ptime{0, 0};
         VkPresentTimesInfoGOOGLE pti{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
-        if (b.has_display_timing && b.vk.pfn_vkGetRefreshCycleDurationGOOGLE) {
-            VkRefreshCycleDurationGOOGLE rcd{};
-            if (b.vk.pfn_vkGetRefreshCycleDurationGOOGLE(b.device, b.swapchain, &rcd) == VK_SUCCESS &&
-                rcd.refreshDuration > 0) {
-                /* 120 Hz display 2:1 pacing -> 60 Hz cadence anchored on CLOCK_MONOTONIC */
-                ptime.desiredPresentTime = monotonic_now_ns() + rcd.refreshDuration * 2ULL;
-                pti.swapchainCount = 1;
-                pti.pTimes = &ptime;
-            }
+        if (b.has_display_timing && b.pacer.effective_mode == DW8_PACER_MODE_ANCHORED &&
+            desired_present_ns > 0ULL) {
+            /* Anchored 120 Hz display 2:1 pacing -> 60 Hz cadence (real GOOGLE timing or pure-C virtual clock in sim) */
+            ptime.desiredPresentTime = desired_present_ns;
+            pti.swapchainCount = 1;
+            pti.pTimes = &ptime;
         }
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         if (pti.swapchainCount == 1) pi.pNext = &pti;
@@ -3477,9 +3511,29 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     const uint64_t frame_dur_ns = (b.last_present_ns > 0 && pres_end_ns > b.last_present_ns)
                                       ? (pres_end_ns - b.last_present_ns)
                                       : (pres_end_ns - pres_start_ns);
-    const float last_frame_ms = static_cast<float>(static_cast<double>(frame_dur_ns) / 1e6);
     b.last_present_ns = pres_end_ns;
-    b.telemetry.last_frame_ms = static_cast<double>(last_frame_ms);
+    b.telemetry.last_frame_ms = static_cast<double>(frame_dur_ns) / 1e6;
+    const float last_frame_ms = static_cast<float>(b.telemetry.last_frame_ms);
+
+    /* D-17: Integer 1|2 frame-step governor (strictly default OFF; cutscene guard AB9A90==2 && ABBAB8!=2) */
+    if (!b.frame_step_gov_inited) {
+        dw8_frame_step_gov_init(&b.frame_step_gov);
+        b.frame_step_gov_inited = true;
+    }
+    if (b.frame_step_gov.enabled && g_dw8_mem_base && dw8_mem_is_committed &&
+        dw8_mem_is_committed(DW8_FRAME_STEP_GUEST_ADDR, 4u) &&
+        dw8_mem_is_committed(DW8_FRAME_STEP_CUTSCENE_ADDR, 4u)) {
+        uint32_t cur_ab9a90 = 0u;
+        uint32_t cur_abbab8 = 0u;
+        std::memcpy(&cur_ab9a90, g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, 4u);
+        std::memcpy(&cur_abbab8, g_dw8_mem_base + DW8_FRAME_STEP_CUTSCENE_ADDR, 4u);
+        int override_valid = 0;
+        const uint32_t next_step = dw8_frame_step_gov_update(
+            &b.frame_step_gov, frame_dur_ns, cur_ab9a90, cur_abbab8, &override_valid);
+        if (override_valid && next_step != cur_ab9a90) {
+            std::memcpy(g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, &next_step, 4u);
+        }
+    }
 
     if (last_frame_ms > 50.0f && dw8_hitch_record) {
         dw8_hitch_event_t ev{};

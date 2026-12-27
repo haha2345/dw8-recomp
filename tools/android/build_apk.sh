@@ -362,6 +362,8 @@ else
         "runtime/sched/dw8_sched.c"
         "runtime/sched/dw8_telemetry.c"
         "runtime/sched/dw8_surface_lease.c"
+        "runtime/sched/dw8_present_pacer.c"
+        "runtime/sched/dw8_frame_step_gov.c"
         "host_pc/dw8_pgo_harness.c"
     )
     PGO_NO_X28_C_SRCS=(

@@ -433,6 +433,7 @@ void resolve_device_procs(VkDispatch &vk, VkDevice dev) {
     vk.pfn_vkAcquireNextImageKHR = load_dev_fn<PFN_vkAcquireNextImageKHR>(vk, dev, "vkAcquireNextImageKHR");
     vk.pfn_vkQueuePresentKHR = load_dev_fn<PFN_vkQueuePresentKHR>(vk, dev, "vkQueuePresentKHR");
     vk.pfn_vkGetRefreshCycleDurationGOOGLE = load_dev_fn<PFN_vkGetRefreshCycleDurationGOOGLE>(vk, dev, "vkGetRefreshCycleDurationGOOGLE");
+    vk.pfn_vkGetPastPresentationTimingGOOGLE = load_dev_fn<PFN_vkGetPastPresentationTimingGOOGLE>(vk, dev, "vkGetPastPresentationTimingGOOGLE");
     vk.pfn_vkCmdBeginRendering = load_dev_fn<PFN_vkCmdBeginRendering>(vk, dev, "vkCmdBeginRendering");
     if (!vk.pfn_vkCmdBeginRendering) vk.pfn_vkCmdBeginRendering = load_dev_fn<PFN_vkCmdBeginRendering>(vk, dev, "vkCmdBeginRenderingKHR");
     vk.pfn_vkCmdEndRendering = load_dev_fn<PFN_vkCmdEndRendering>(vk, dev, "vkCmdEndRendering");
@@ -585,8 +586,9 @@ bool create_render_targets(AdrenoBackend &b) {
         VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
     if (b.composite_rt.image == VK_NULL_HANDLE) return false;
 
-    /* Optional outer 32x32 FDM map (95x60 for 3040x1904) — center 85% + all 2D UI kept 1:1 native */
-    const int want_fdm = b.fdm_requested || (b.thermal_level >= 2) ||
+    /* Optional outer 32x32 FDM map (95x60 for 3040x1904) — center 85% + all 2D UI kept 1:1 native.
+     * M2.7 / NEW-B03: Decoupled from thermal_level >= 2 so NORMAL never forces FDM on. */
+    const int want_fdm = b.fdm_requested ||
                          env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
     b.fdm_requested = want_fdm;
     if (b.has_fdm && want_fdm) {
@@ -3187,11 +3189,12 @@ void dw8_vk_adreno_set_thermal_mode(int prefer_power_eff, int enable_fdm_32x32, 
     using namespace dw8::vk;
     AdrenoBackend &b = backend();
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
-    int level = enable_drs_sgsr ? 3 : ((enable_fdm_32x32 || prefer_power_eff) ? 2 : 0);
+    /* M2.7 / NEW-B03: Decouple prefer_power_eff / thermal level from FDM enablement. */
+    int level = enable_drs_sgsr ? 3 : (enable_fdm_32x32 ? 2 : (prefer_power_eff ? 1 : 0));
     b.thermal_level = level;
     b.telemetry.thermal_level = level;
     b.telemetry.sgsr2_active = 0; /* Phase A hard invariant */
-    const int want_fdm = (enable_fdm_32x32 != 0) || (level >= 2) ||
+    const int want_fdm = (enable_fdm_32x32 != 0) ||
                          env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
     const bool fdm_changed = (want_fdm != b.fdm_requested);
     b.fdm_requested = want_fdm;
@@ -3541,7 +3544,8 @@ void dw8_vk_set_thermal_level(int level) {
     b.thermal_level = level;
     b.telemetry.thermal_level = level;
     b.telemetry.sgsr2_active = 0; /* Phase A hard invariant */
-    const int want_fdm = (level >= 2) || env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
+    /* M2.7 / NEW-B03: Never force FDM on purely from thermal_level >= 2. */
+    const int want_fdm = env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
     const bool fdm_changed = (want_fdm != b.fdm_requested);
     b.fdm_requested = want_fdm;
 
@@ -3613,6 +3617,10 @@ int dw8_vk_get_drs_level(void) {
 
 int dw8_vk_get_thermal_level(void) {
     return dw8::vk::backend().thermal_level;
+}
+
+int dw8_vk_get_fdm_requested(void) {
+    return dw8::vk::backend().fdm_requested;
 }
 
 uint64_t dw8_vk_get_pso_misses(void) {

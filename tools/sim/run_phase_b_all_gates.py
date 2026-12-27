@@ -3152,7 +3152,244 @@ def check_m23_canonical_report_and_spirv_val(
 
 
 # ---------------------------------------------------------------------------
-# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b active)
+# M2.7 (WP-B6): Power Governance, FDM 3-Point Decouple, Virtual 120Hz Pacer,
+#               AThermal dlsym, D-13 DRS 2, D-17 Frame-Step Gov, TLS dt Clamp
+# ---------------------------------------------------------------------------
+
+def check_m27_telemetry_fdm_tls_and_pacer_guards(repo_root: Path) -> dict:
+    errs: List[str] = []
+    tel_p = repo_root / "runtime" / "sched" / "dw8_telemetry.c"
+    core_p = repo_root / "runtime" / "vk_adreno" / "vk_adreno_core.cpp"
+    ops_p = repo_root / "runtime" / "vk_adreno" / "vk_adreno_ops.cpp"
+    misc_p = repo_root / "runtime" / "win32" / "misc_win32_shim.c"
+    pacer_p = repo_root / "runtime" / "sched" / "dw8_present_pacer.c"
+    fsg_p = repo_root / "runtime" / "sched" / "dw8_frame_step_gov.c"
+    jni_p = repo_root / "android" / "app" / "src" / "main" / "cpp" / "jni_bridge.cpp"
+
+    for p in (tel_p, core_p, ops_p, misc_p, pacer_p, fsg_p, jni_p):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.7", "telemetry_fdm_tls_and_pacer_guards", False, detail="; ".join(errs), scope_tier="core")
+
+    tel_txt = tel_p.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"next\.prefer_power_efficiency\s*=\s*1\s*;\s*/\*\s*Default", tel_txt):
+        errs.append("dw8_telemetry.c still contains hardcoded prefer_power_efficiency=1 overwrite (NEW-B02)")
+    if "AThermal_acquireManager" not in tel_txt or "dlsym(" not in tel_txt:
+        errs.append("dw8_telemetry.c missing dynamic AThermal dlsym probe")
+    if "dw8_telemetry_compute_d13_drs_level" not in tel_txt:
+        errs.append("dw8_telemetry.c missing D-13 DRS helper")
+
+    core_txt = core_p.read_text(encoding="utf-8", errors="replace")
+    core_code = re.sub(r"/\*.*?\*/", "", core_txt, flags=re.S)
+    core_code = re.sub(r"//[^\n]*", "", core_code)
+    if re.search(r"want_fdm\s*=\s*[^;\n]*(?:b\.thermal_level|level)\s*>=\s*2", core_code):
+        errs.append("vk_adreno_core.cpp still forces want_fdm from thermal_level >= 2 (NEW-B03)")
+    if "enable_fdm_32x32 ? 2 : (prefer_power_eff ? 1 : 0)" not in core_txt:
+        errs.append("vk_adreno_core.cpp missing decoupled level mapping (pe->1, fdm->2, drs->3)")
+    if "pfn_vkGetPastPresentationTimingGOOGLE" not in core_txt:
+        errs.append("vk_adreno_core.cpp missing vkGetPastPresentationTimingGOOGLE load")
+
+    ops_txt = ops_p.read_text(encoding="utf-8", errors="replace")
+    if "dw8_present_pacer_next_deadline" not in ops_txt:
+        errs.append("vk_adreno_ops.cpp missing dw8_present_pacer_next_deadline integration")
+    if "dw8_frame_step_gov_update" not in ops_txt:
+        errs.append("vk_adreno_ops.cpp missing dw8_frame_step_gov_update integration")
+
+    misc_txt = misc_p.read_text(encoding="utf-8", errors="replace")
+    if not re.search(r"_Thread_local\s+uint64_t\s+g_dt_prev_raw_ns", misc_txt) or \
+       not re.search(r"_Thread_local\s+uint64_t\s+g_dt_prev_virt_ns", misc_txt):
+        errs.append("misc_win32_shim.c dt clamp state is not _Thread_local (NEW-B10)")
+
+    pacer_txt = pacer_p.read_text(encoding="utf-8", errors="replace")
+    pacer_code = re.sub(r"/\*.*?\*/", "", pacer_txt, flags=re.S)
+    pacer_code = re.sub(r"//[^\n]*", "", pacer_code)
+    if "DW8_PACER_VIRTUAL_120HZ_NS" not in pacer_code:
+        errs.append("dw8_present_pacer.c missing pure-C virtual 120 Hz clock")
+    if "LD_PRELOAD" in pacer_code:
+        errs.append("dw8_present_pacer.c references forbidden LD_PRELOAD")
+
+    fsg_txt = fsg_p.read_text(encoding="utf-8", errors="replace")
+    if "return 0; /* D-17: strictly OFF by default */" not in fsg_txt:
+        errs.append("dw8_frame_step_gov.c missing D-17 default OFF guard")
+    if "ab9a90 == 2u && abbab8 != 2u" not in fsg_txt:
+        errs.append("dw8_frame_step_gov.c missing cutscene guard (ab9a90==2 && abbab8!=2)")
+
+    jni_txt = jni_p.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"\(power_mode\s*==\s*1\)\s*\?\s*1\s*:\s*1", jni_txt):
+        errs.append("jni_bridge.cpp still contains dead prefer_pe=(power_mode==1)?1:1")
+    if "dw8_telemetry_set_power_mode" not in jni_txt:
+        errs.append("jni_bridge.cpp missing dw8_telemetry_set_power_mode wiring")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.7",
+        "telemetry_fdm_tls_and_pacer_guards",
+        ok,
+        detail="pe_no_overwrite=1 fdm_3pt_decoupled=1 athermal_dlsym=1 pacer_virt120=1 fsg_d17_off=1 tls_dt=1 jni_ok=1" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m27_kotlin_display_and_power_policies(repo_root: Path) -> dict:
+    errs: List[str] = []
+    dm_p = repo_root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "DisplayModePolicy.kt"
+    pw_p = repo_root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "PowerPolicy.kt"
+    ma_p = repo_root / "android" / "app" / "src" / "main" / "java" / "com" / "dw8recomp" / "MainActivity.kt"
+    kt_test = repo_root / "tests" / "kotlin" / "DisplayModePolicyJvmTests.kt"
+
+    for p in (dm_p, pw_p, ma_p, kt_test):
+        if not p.is_file():
+            errs.append(f"missing {p.relative_to(repo_root)}")
+    if errs:
+        return make_check("M2.7", "kotlin_display_and_power_policies", False, detail="; ".join(errs), scope_tier="core")
+
+    dm_txt = dm_p.read_text(encoding="utf-8", errors="replace")
+    if "REFRESH_TOLERANCE_HZ = 1.0f" not in dm_txt or "TARGET_HZ_ECO = 60.0f" not in dm_txt or "TARGET_HZ_BALANCED = 120.0f" not in dm_txt:
+        errs.append("DisplayModePolicy.kt missing exact target Hz constants")
+    if re.search(r"modes\s*\.\s*maxByOrNull", dm_txt):
+        errs.append("DisplayModePolicy.kt must not use modes.maxByOrNull (NEW-B01)")
+
+    pw_txt = pw_p.read_text(encoding="utf-8", errors="replace")
+    if "D13_BATTERY_DRS_LEVEL = 2" not in pw_txt or "D13_BYPASS_DRS_LEVEL = 0" not in pw_txt:
+        errs.append("PowerPolicy.kt missing D-13 battery DRS 2 / bypass DRS 0 constants")
+
+    ma_txt = ma_p.read_text(encoding="utf-8", errors="replace")
+    if "DisplayModePolicy.selectDisplayMode" not in ma_txt:
+        errs.append("MainActivity.kt not wired to DisplayModePolicy.selectDisplayMode")
+    if "PowerPolicy.evaluate" not in ma_txt:
+        errs.append("MainActivity.kt not wired to PowerPolicy.evaluate")
+    if re.search(r"\}\s*\.maxByOrNull\s*\{\s*it\.refreshRate\s*\}", ma_txt):
+        errs.append("MainActivity.kt still uses maxByOrNull { it.refreshRate } (NEW-B01)")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.7",
+        "kotlin_display_and_power_policies",
+        ok,
+        detail="DisplayModePolicy=ok PowerPolicy_D13=ok MainActivity_wired=ok maxByOrNull=0" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def check_m27_d13_v2_model_watts(repo_root: Path) -> dict:
+    model_p = repo_root / "tools" / "sim" / "models" / "y700_calibrated_perf_model_v2.json"
+    if not model_p.is_file():
+        return make_check("M2.7", "d13_v2_model_watts", False, detail=f"missing {model_p}", scope_tier="core")
+    try:
+        data = json.loads(model_p.read_text(encoding="utf-8"))
+        gw = data["formula"]["gpu_ms_weights"]
+        ww = data["formula"]["watts_weights"]
+        if len(gw) < 4 or len(ww) < 4:
+            return make_check("M2.7", "d13_v2_model_watts", False, detail="v2 model weights incomplete", scope_tier="core")
+        native_mpix = (3040.0 * 1904.0) / 1e6
+        drs2_mpix = (2280.0 * 1428.0) / 1e6
+        delta_mpix = drs2_mpix - native_mpix
+        delta_gpu_ms = float(gw[1]) * delta_mpix
+        delta_watts = float(ww[1]) * delta_mpix + float(ww[3]) * delta_gpu_ms
+        drs2_watts = 8.60 + delta_watts
+        ok = (drs2_watts < 7.0) and (abs(drs2_watts - 6.735) < 0.05)
+        detail = f"drs2_watts={drs2_watts:.3f}W(<7.0W) delta_w={delta_watts:.4f}W delta_gpu_ms={delta_gpu_ms:.3f}ms"
+        return make_check("M2.7", "d13_v2_model_watts", ok, detail=detail, scope_tier="core")
+    except Exception as exc:
+        return make_check("M2.7", "d13_v2_model_watts", False, detail=f"parse error: {exc}", scope_tier="core")
+
+
+def check_m27_pacer_power_test_and_vvl(
+    repo_root: Path,
+    sim_kit: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+) -> dict:
+    (void_unused) = sim_kit
+    _ = void_unused
+    errs: List[str] = []
+    test_p = repo_root / "tests" / "host_pacer_power_test.c"
+    if not test_p.is_file():
+        return make_check("M2.7", "pacer_power_test_and_vvl", False, detail="missing tests/host_pacer_power_test.c", scope_tier="core")
+
+    cand_summaries: List[Path] = []
+    if vvl_summary_path is not None:
+        cand_summaries.append(vvl_summary_path)
+    else:
+        cand_summaries.extend([
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "summary.json",
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json",
+        ])
+
+    vvl_detail = ""
+    found_vvl = False
+    for sp in cand_summaries:
+        if not sp.is_file():
+            continue
+        try:
+            sm = json.loads(sp.read_text(encoding="utf-8"))
+            if "results" in sm and isinstance(sm["results"], list):
+                rows = [r for r in sm["results"] if isinstance(r, dict) and "LavapipeVVL" in str(r.get("id", r.get("name", "")))]
+                if rows:
+                    r0 = rows[0]
+                    vuids = int(r0["vuid"] if "vuid" in r0 and r0["vuid"] is not None else (r0.get("vuid_errors", r0.get("max_vuid", -1))))
+                    sv = int(r0["sim_viol"] if "sim_viol" in r0 and r0["sim_viol"] is not None else (r0.get("sim_violations", 0) or 0))
+                    found_vvl = True
+                    if r0.get("status", "PASS") != "PASS" or sm.get("overall_pass", True) is False or vuids != 0 or sv != 0:
+                        errs.append(f"VVL summary {sp.name} failed: status={r0.get('status')} vuid={vuids} sim_viol={sv}")
+                    else:
+                        vvl_detail = f"vvl_sim=PASS(vuid={vuids},viol={sv})"
+                    break
+            elif "fast_track" in sm and isinstance(sm["fast_track"], list):
+                fast = {r["id"]: r for r in sm["fast_track"] if isinstance(r, dict) and "id" in r}
+                ent = fast.get(EXPECTED_VVL_MATRIX_SCENARIO_ID) or fast.get(EXPECTED_VVL_SIM_KIT_PROFILE_ID)
+                if ent:
+                    mv = int((ent.get("parsed") or {}).get("max_vuid", -1))
+                    found_vvl = True
+                    if ent.get("status") != "PASS" or mv != 0:
+                        errs.append(f"matrix VVL failed: status={ent.get('status')} max_vuid={mv}")
+                    else:
+                        vvl_detail = f"matrix_vvl=PASS(vuid={mv})"
+                    break
+            elif "scenarios" in sm and isinstance(sm["scenarios"], dict):
+                vvl_sc = sm["scenarios"].get(EXPECTED_VVL_MATRIX_SCENARIO_ID) or sm["scenarios"].get(EXPECTED_VVL_SIM_KIT_PROFILE_ID)
+                if vvl_sc is not None:
+                    vuids = int(vvl_sc.get("vuid_errors", vvl_sc.get("vuid", -1)))
+                    sv = int(vvl_sc.get("sim_violations", -1))
+                    found_vvl = True
+                    if vuids != 0 or sv != 0:
+                        errs.append(f"VVL failed: vuid_errors={vuids} sim_violations={sv}")
+                    else:
+                        vvl_detail = f"vvl_vuid={vuids} sim_viol={sv}"
+                    break
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"VVL summary parse error ({sp}): {exc}")
+
+    if not found_vvl and not errs:
+        errs.append("no VVL scenario summary found")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.7",
+        "pacer_power_test_and_vvl",
+        ok,
+        detail=f"host_pacer_power_test=present {vvl_detail}" if ok else "; ".join(errs),
+        scope_tier="core",
+    )
+
+
+def _run_m2_7_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m27_telemetry_fdm_tls_and_pacer_guards(repo_root),
+        check_m27_kotlin_display_and_power_policies(repo_root),
+        check_m27_d13_v2_model_watts(repo_root),
+        check_m27_pacer_power_test_and_vvl(
+            repo_root,
+            sim_kit=ctx.get("sim_kit"),
+            vvl_summary_path=ctx.get("vvl_summary"),
+        ),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Extensible Milestone Hook Registry (M2.0, M2.1, M2.2, M2.3, M2.6a, M2.6b, M2.7 active)
 # ---------------------------------------------------------------------------
 
 def _run_m2_3_checks(ctx: dict) -> List[dict]:
@@ -3237,6 +3474,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.3": _run_m2_3_checks,
     "M2.6a": _run_m2_6a_checks,
     "M2.6b": _run_m2_6b_checks,
+    "M2.7": _run_m2_7_checks,
 }
 
 

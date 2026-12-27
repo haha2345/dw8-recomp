@@ -342,8 +342,10 @@ float dw8_dt_get_scale(uint64_t frame_delta_ns) {
 static pthread_mutex_t g_dt_lock = PTHREAD_MUTEX_INITIALIZER;
 static int      g_dt_norm_inited = 0;
 static int      g_dt_norm_enabled = 1;
-static uint64_t g_dt_prev_raw_ns = 0ull;
-static uint64_t g_dt_prev_virt_ns = 0ull;
+static uint32_t g_dt_reset_gen = 1u;
+static _Thread_local uint32_t g_dt_tls_gen = 0u;
+static _Thread_local uint64_t g_dt_prev_raw_ns = 0ull;
+static _Thread_local uint64_t g_dt_prev_virt_ns = 0ull;
 
 static int reg_get_dt_normalize(void) {
     uint32_t dt_norm = 1u;
@@ -380,14 +382,21 @@ uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
         g_dt_norm_enabled = init_enabled;
         __atomic_store_n(&g_dt_norm_inited, 1, __ATOMIC_RELEASE);
     }
-    if (!g_dt_norm_enabled) {
-        pthread_mutex_unlock(&g_dt_lock);
+    int enabled = g_dt_norm_enabled;
+    uint32_t cur_gen = __atomic_load_n(&g_dt_reset_gen, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&g_dt_lock);
+    if (!enabled) {
         return raw_ns;
+    }
+    /* Per-thread TLS state prevents audio/background threads from clobbering main-thread hitch clamping (NEW-B10). */
+    if (g_dt_tls_gen != cur_gen) {
+        g_dt_tls_gen = cur_gen;
+        g_dt_prev_raw_ns = 0ull;
+        g_dt_prev_virt_ns = 0ull;
     }
     if (g_dt_prev_raw_ns == 0ull) {
         g_dt_prev_raw_ns = raw_ns;
         g_dt_prev_virt_ns = raw_ns;
-        pthread_mutex_unlock(&g_dt_lock);
         return raw_ns;
     }
     uint64_t delta_ns = (raw_ns > g_dt_prev_raw_ns) ? (raw_ns - g_dt_prev_raw_ns) : 0ull;
@@ -397,9 +406,7 @@ uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
     }
     g_dt_prev_raw_ns = raw_ns;
     g_dt_prev_virt_ns += delta_ns;
-    uint64_t out_ns = g_dt_prev_virt_ns;
-    pthread_mutex_unlock(&g_dt_lock);
-    return out_ns;
+    return g_dt_prev_virt_ns;
 }
 
 void dw8_misc_win32_reset(void) {
@@ -414,9 +421,11 @@ void dw8_misc_win32_reset(void) {
     pthread_mutex_lock(&g_dt_lock);
     __atomic_store_n(&g_dt_norm_inited, 0, __ATOMIC_RELEASE);
     g_dt_norm_enabled = 1;
+    __atomic_add_fetch(&g_dt_reset_gen, 1u, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_dt_lock);
+    g_dt_tls_gen = 0u;
     g_dt_prev_raw_ns = 0ull;
     g_dt_prev_virt_ns = 0ull;
-    pthread_mutex_unlock(&g_dt_lock);
 }
 
 uint32_t dw8_misc_get_language_id(void) {

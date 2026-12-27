@@ -76,6 +76,7 @@ int  dw8_vk_handle_device_lost(void);
 
 void dw8_vk_set_thermal_level(int level);
 int  dw8_vk_get_thermal_level(void);
+int  dw8_vk_get_fdm_requested(void);
 int  dw8_vk_set_drs_level(int level, int bypass_cooldown);
 int  dw8_vk_get_drs_level(void);
 int  dw8_vk_spatial_cr_cas_upscale_rgba8(const uint8_t *src_rgba, uint32_t src_w, uint32_t src_h,

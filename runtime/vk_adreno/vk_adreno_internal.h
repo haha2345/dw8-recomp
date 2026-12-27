@@ -15,6 +15,8 @@
 #include "sm3_spv_emit.h"
 #include "../d3d9_bridge/d3d9_fmt_table.h"
 #include "../ktgl_hook/ktgl_hook.h"
+#include "../sched/dw8_frame_step_gov.h"
+#include "../sched/dw8_present_pacer.h"
 #include "../sim/y700_sim.h"
 
 #include <atomic>
@@ -249,6 +251,7 @@ struct VkDispatch {
     PFN_vkAcquireNextImageKHR pfn_vkAcquireNextImageKHR = nullptr;
     PFN_vkQueuePresentKHR pfn_vkQueuePresentKHR = nullptr;
     PFN_vkGetRefreshCycleDurationGOOGLE pfn_vkGetRefreshCycleDurationGOOGLE = nullptr;
+    PFN_vkGetPastPresentationTimingGOOGLE pfn_vkGetPastPresentationTimingGOOGLE = nullptr;
 
     /* Command buffer */
     PFN_vkCmdBeginRendering pfn_vkCmdBeginRendering = nullptr;
@@ -955,6 +958,10 @@ struct AdrenoBackend {
 
     /* Telemetry & thermal */
     int thermal_level = 0;
+    dw8_present_pacer_t pacer{};
+    bool pacer_inited = false;
+    dw8_frame_step_gov_t frame_step_gov{};
+    bool frame_step_gov_inited = false;
     std::atomic<uint64_t> vuid_errors{0};
     dw8_vk_telemetry_t telemetry{};
     std::string prewarm_dir = "build/android_arm64/prewarm";

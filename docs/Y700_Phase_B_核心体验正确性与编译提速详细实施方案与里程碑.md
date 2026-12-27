@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`b` ✅，`6/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：执行中（`M2.0`–`M2.3`/`M2.6a`–`M2.7` ✅，`7/13`）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -72,9 +72,9 @@
   - **改动**：新 `tests/host_d3d9_state_test.cpp`；改 `d3d9_shim.c`、`d3d9_ctab.c`、`vk_adreno_{backend.h,internal.h,core.cpp,ops.cpp}`、`ktgl_hook.{h,cpp}`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
   - **实测 PASS**：StateBlock 21 采样器/16 流 300 轮 `0` 失配，补 `GetViewport`/`GetScissorRect`/`IBUFFER` 与 6 处 `1920×1200` 收口，`dev_Reset` 清 `g_vk_live`+KTGL；2P DRS `VkClearRect[]`、冻结 `64B` `"D8V2"` `depth_stencil_key[6..22]` 双面模板、超分后 `256×3` Gamma（`fp16=0`）、惰性 RT 快照、`D16/D24/D32F` 偏移、`ctab_SetIntArray` ASan 全绿；离线合成 **`58.06 dB`** + `dxvk_ref` **`50.32 dB`**；`--mode vvl` `103.18s` `VUID=0`/`sim_viol=0`；`--phase-a` `32/32`、`M2.0..2.6b` `21/21`、`test_phase_b` `32/32` PASS。
 
-- [ ] **`M2.7`：电源治理、FDM 解耦、纯 C 虚拟 `120Hz` 节奏与帧步器（`WP-B6` | `P1-12/13`, `D-13/17`, `NEW-B01/02/03/10`）**
-  - **改动**：新 `dw8_{present_pacer,frame_step_gov}.{h,c}`、`{DisplayMode,Power}Policy.kt`、`tests/host_pacer_power_test.c`、`DisplayModePolicyJvmTests.kt`；改 `dw8_telemetry.c`、`vk_adreno_core.cpp:585,2722-2729,3034`、`vk_adreno_ops.cpp`、`misc_win32_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`；同步 `m4` 三方注册表与 `SRC_FILES`。
-  - **DoD**：破除 `250ms` `pe=1` 死覆盖，解耦 `pe`/`want_fdm` 并清 `core.cpp:585,3034` `level>=2` 强开 FDM（`NORMAL` `want_fdm==0`）；Eco=`60Hz`(`id=5`)/Balanced&Turbo=`120Hz`(`id=1`，`0` 选 `165Hz`）；`D-13` 电池默认 `DRS 2`（**`<7.0 W` / `~6.73 W`**）；`dw8_present_pacer.c`（或 `liby700_sim.a`）在仿真无扩展时启**纯 C 虚拟 `120Hz`（`8.333ms`）时钟**（零 ICD 伪造，间隔 `2×refresh±0.5ms`）；`AThermal` `dlsym`、默认关（`D-17`）护过场 `dw8_frame_step_gov` 与 TLS `dt` 钳制全绿。
+- [x] **`M2.7`：电源治理、FDM 解耦、纯 C 虚拟 `120Hz` 节奏与帧步器（`WP-B6` | `P1-12/13`, `D-13/17`, `NEW-B01/02/03/10`）**
+  - **改动**：新 `dw8_{present_pacer,frame_step_gov}.{h,c}`、`{DisplayMode,Power}Policy.kt`、`tests/host_pacer_power_test.c`、`DisplayModePolicyJvmTests.kt`；改 `dw8_telemetry.{h,c}`、`vk_adreno_{backend.h,internal.h,core.cpp,ops.cpp}`、`misc_win32_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `m4` 三方（`synced=35`）与 `SRC_FILES=6`。
+  - **实测 PASS**：清 `250ms` `pe=1` 覆写与 3 处 FDM 强开（`NORMAL want_fdm=0`）；Eco=`60Hz`/Balanced&Turbo=`120Hz`/`165Hz=0`；`D-13` 电池 `DRS 2` **`6.735 W < 7.0 W`**；纯 C 虚拟 `120Hz` 节奏 `max_err=0ns`（零伪造扩展）；`AThermal dlsym`、`D-17` 默认关+护过场、TLS `dt` 钳制 ASan 7/7 + JVM 3/3 + JNI 34/34 + `--mode vvl` `105.2s` `VUID=0` + `M2.0..2.7` `28/28` PASS。
 
 - [ ] **`M2.8`：关切内存回收、COM Slab、VFS 退出与 Steam 21-DLC（`WP-B7` | `P1-19/20/21`, `NEW-B08/09`）**
   - **改动**：新 `dw8_level_watch.{h,c}`、`steam_dlc_table.{h,c}`、`TrimPolicy.kt`、`tests/host_mem_vfs_dlc_test.c`、`TrimPolicyJvmTests.kt`；改 `mem.c`、`dinput8_shim.c`、`d3d9_shim.c`、`dw8_crash_handler.h`、`dw8_crash_handler.c:130`（`g_wd_exempt_cap_ns[7]→[8]`）、`archive_vfs.{h,c}`、`kernel32_shim.c`、`steam_api_shim.c`、`jni_bridge.cpp`、`MainActivity.kt`；同步 `m1` 三方注册表与 `SRC_FILES`。
