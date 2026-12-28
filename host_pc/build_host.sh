@@ -197,8 +197,10 @@ ar rcs "${BUILD_DIR}/libdw8_runtime.a" "${COMPILED_OBJS[@]}"
 
 HOST_DET_OBJ=""
 if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
-    HOST_DET_OBJ="${BUILD_DIR}/obj/dw8_det_runtime.c.o"
-    ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_OBJ}"
+    ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${BUILD_DIR}/obj/dw8_det_runtime.c.o"
+    ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/dw8_mem_scan.c" -o "${BUILD_DIR}/obj/dw8_mem_scan.c.o"
+    ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/dw8_nav_bot.c" -o "${BUILD_DIR}/obj/dw8_nav_bot.c.o"
+    HOST_DET_OBJ="${BUILD_DIR}/obj/dw8_det_runtime.c.o ${BUILD_DIR}/obj/dw8_mem_scan.c.o ${BUILD_DIR}/obj/dw8_nav_bot.c.o"
 fi
 
 echo "[build_host] Building smoke_test..."
@@ -266,8 +268,10 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         ar rcs "${BUILD_DIR}/libdw8_runtime_full.a" "${COMPILED_OBJS[@]}"
         HOST_DET_FULL_OBJ=""
         if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
-            HOST_DET_FULL_OBJ="${BUILD_DIR}/obj_full/dw8_det_runtime.c.o"
-            ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_FULL_OBJ}"
+            ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${BUILD_DIR}/obj_full/dw8_det_runtime.c.o"
+            ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_mem_scan.c" -o "${BUILD_DIR}/obj_full/dw8_mem_scan.c.o"
+            ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_nav_bot.c" -o "${BUILD_DIR}/obj_full/dw8_nav_bot.c.o"
+            HOST_DET_FULL_OBJ="${BUILD_DIR}/obj_full/dw8_det_runtime.c.o ${BUILD_DIR}/obj_full/dw8_mem_scan.c.o ${BUILD_DIR}/obj_full/dw8_nav_bot.c.o"
         fi
         ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_FULL_OBJ} \
             "${LIFTED_LIB}" \
@@ -305,8 +309,10 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
     ar rcs "${BUILD_DIR}/libdw8_runtime_y700.a" "${COMPILED_OBJS[@]}"
     HOST_DET_Y700_OBJ=""
     if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
-        HOST_DET_Y700_OBJ="${BUILD_DIR}/obj_y700/dw8_det_runtime.c.o"
-        ${CC} ${Y700_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_Y700_OBJ}"
+        ${CC} ${Y700_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${BUILD_DIR}/obj_y700/dw8_det_runtime.c.o"
+        ${CC} ${Y700_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_mem_scan.c" -o "${BUILD_DIR}/obj_y700/dw8_mem_scan.c.o"
+        ${CC} ${Y700_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_nav_bot.c" -o "${BUILD_DIR}/obj_y700/dw8_nav_bot.c.o"
+        HOST_DET_Y700_OBJ="${BUILD_DIR}/obj_y700/dw8_det_runtime.c.o ${BUILD_DIR}/obj_y700/dw8_mem_scan.c.o ${BUILD_DIR}/obj_y700/dw8_nav_bot.c.o"
     fi
     # Force-pull archive members satisfying Phase A weak hooks from vk_adreno/shims
     PHASE_A_FORCE_SYMS="-Wl,-u,dw8_atomic_write_file -Wl,-u,dw8_android_acquire_window_for_present -Wl,-u,dw8_watchdog_heartbeat -Wl,-u,dw8_crash_register_vk_breadcrumbs -Wl,-u,dw8_hitch_record"

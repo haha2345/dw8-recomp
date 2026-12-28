@@ -11,6 +11,10 @@
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #include "sdl_input_backend.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_mem_scan.h"
+#include "../../host_pc/dw8_nav_bot.h"
+#endif
 
 /* Optional weak hooks into runtime/core/dw8_level_watch.c (keeps standalone
  * Phase A harness linking mem.c + dinput8_shim.c green without extra TU). */
@@ -1304,6 +1308,88 @@ int dw8_probe_safe_rd32(uint32_t va, uint32_t *out) {
     return 1;
 }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+/* Guarded byte/word/unaligned-dword read & writable-section write probes (Phase C M3.6).
+ * Reads reject unmapped/uncommitted pages; writes strictly allow ONLY committed
+ * Launch.exe .data/.bss ([0x00A4A000, 0x00D2D000)) and guest heap ([0x10000000, 0x80000000)),
+ * NEVER writing into .text ([0x00400000, 0x009D3000)) or .rdata ([0x009D3000, 0x00A4A000)). */
+int dw8_probe_safe_rd8(uint32_t va, uint8_t *out) {
+    if (!out) return 0;
+    *out = 0u;
+    if (va < DW8_IMAGE_BASE || va > (DW8_HEAP_END - 1u)) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, 1u) != 0) return 0;
+    if (!dw8_mem_is_committed(va, 1u)) return 0;
+    *out = rd8(va);
+    return 1;
+}
+
+int dw8_probe_safe_rd16(uint32_t va, uint16_t *out) {
+    if (!out) return 0;
+    *out = 0u;
+    if (va < DW8_IMAGE_BASE || va > (DW8_HEAP_END - 2u)) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, 2u) != 0) return 0;
+    if (!dw8_mem_is_committed(va, 2u)) return 0;
+    *out = rd16(va);
+    return 1;
+}
+
+int dw8_probe_safe_rd32_unaligned(uint32_t va, uint32_t *out) {
+    if (!out) return 0;
+    *out = 0u;
+    if (va < DW8_IMAGE_BASE || va > (DW8_HEAP_END - 4u)) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, 4u) != 0) return 0;
+    if (!dw8_mem_is_committed(va, 4u)) return 0;
+    *out = rd32(va);
+    return 1;
+}
+
+static int probe_is_writable_guest_span(uint32_t va, uint32_t size) {
+    uint64_t end = (uint64_t)va + (uint64_t)size;
+    int in_data_bss = (va >= 0x00A4A000u && end <= 0x00D2D000ULL);
+    int in_heap     = (va >= DW8_HEAP_BASE && end <= (uint64_t)DW8_HEAP_END);
+    if (!in_data_bss && !in_heap) return 0;
+    if (dw8_mem_check_guest_range((uint64_t)va, (uint64_t)size) != 0) return 0;
+    if (!dw8_mem_is_committed(va, size)) return 0;
+    return 1;
+}
+
+int dw8_probe_safe_wr8(uint32_t va, uint8_t val) {
+    if (!probe_is_writable_guest_span(va, 1u)) return 0;
+    wr8(va, val);
+    return 1;
+}
+
+int dw8_probe_safe_wr16(uint32_t va, uint16_t val) {
+    if (!probe_is_writable_guest_span(va, 2u)) return 0;
+    wr16(va, val);
+    return 1;
+}
+
+int dw8_probe_safe_wr32(uint32_t va, uint32_t val) {
+    if (!probe_is_writable_guest_span(va, 4u)) return 0;
+    wr32(va, val);
+    return 1;
+}
+
+void dw8_probe_inject_key(uint8_t dik_code, int down) {
+#ifdef DW8_ENABLE_SDL2
+    dw8_input_inject_key(dik_code, down ? 1 : 0);
+#else
+    hl_push_key(dik_code, down ? 1 : 0);
+#endif
+}
+
+void dw8_probe_inject_button(int btn_idx, int down) {
+    g_script_has_pad = 1;
+#ifdef DW8_ENABLE_SDL2
+    dw8_input_inject_button(btn_idx, down ? 1 : 0);
+#else
+    (void)btn_idx;
+    (void)down;
+#endif
+}
+#endif /* DW8_TEST_AUTOMATION */
+
 int dw8_probe_classify_state_for_test(int fmv_playing,
                                       int world_ok, uint32_t world_va,
                                       int col_ok, uint32_t col_va,
@@ -1846,7 +1932,31 @@ void dw8_input_script_tick(uint32_t frame) {
         }
     }
     dw8_vcomp_check_ktgl_ctx();
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    int nav_active = 0;
+    if (dw8_mem_scan_on_tick) {
+        dw8_mem_scan_on_tick(frame);
+    }
+    if (dw8_nav_global_on_tick) {
+        dw8_nav_global_on_tick(frame);
+    }
+    if (dw8_nav_global_is_active && dw8_nav_global_is_active()) {
+        nav_active = 1;
+    }
+    if (nav_active) {
+        if (dw8_level_watch_on_frame) {
+            uint32_t lw_draws = 0u;
+            dw8_probe_state_t lw_state = (dw8_probe_state_t)dw8_probe_current_state(&lw_draws);
+            uint32_t lw_world_va = 0u;
+            (void)dw8_probe_safe_rd32(DW8_PROBE_WORLD_MGR_VA, &lw_world_va);
+            (void)dw8_level_watch_on_frame(lw_state == DW8_STATE_LOADING_OR_PREP, lw_world_va);
+        }
+        return;
+    }
     if (g_script_ev_count == 0 && g_state_rule_count == 0) return;
+#else
+    if (g_script_ev_count == 0 && g_state_rule_count == 0) return;
+#endif
 
     int any_pov_active = 0;
     uint32_t active_pov = 0xFFFFFFFFu;
@@ -1981,6 +2091,14 @@ void dw8_dinput8_shutdown(void) {
     g_probe_last_state = DW8_STATE_LOADING_OR_PREP;
     g_probe_stable_frames = 0u;
     memset(g_state_rules, 0, sizeof(g_state_rules));
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_nav_global_shutdown) {
+        dw8_nav_global_shutdown();
+    }
+    if (dw8_mem_scan_shutdown) {
+        dw8_mem_scan_shutdown();
+    }
+#endif
 #ifdef DW8_ENABLE_SDL2
     memset(g_di_devs, 0, sizeof(g_di_devs));
     memset(g_di_effects, 0, sizeof(g_di_effects));

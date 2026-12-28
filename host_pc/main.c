@@ -36,6 +36,8 @@ extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__
 #include "../runtime/sim/y700_sim.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "dw8_det_runtime.h"
+#include "dw8_mem_scan.h"
+#include "dw8_nav_bot.h"
 #endif
 
 #include <dlfcn.h>
@@ -330,6 +332,15 @@ int main(int argc, char **argv) {
     int cli_seed_set = 0;
     uint32_t cli_rng_seed = DW8_DET_DEFAULT_RNG_SEED;
     const char *cli_det_trace = NULL;
+    const char *cli_mem_scan_scripts[16];
+    int num_mem_scan_scripts = 0;
+    dw8_nav_config_t cli_nav_cfg;
+    int cli_nav_requested = 0;
+    if (dw8_nav_config_set_defaults) {
+        dw8_nav_config_set_defaults(&cli_nav_cfg);
+    } else {
+        memset(&cli_nav_cfg, 0, sizeof(cli_nav_cfg));
+    }
 #endif
 
     for (int i = 1; i < argc; ++i) {
@@ -368,6 +379,66 @@ int main(int argc, char **argv) {
             cli_det_trace = argv[++i];
         } else if (strncmp(argv[i], "--det-trace=", 12) == 0) {
             cli_det_trace = argv[i] + 12;
+        } else if (strcmp(argv[i], "--mem-scan") == 0 && i + 1 < argc) {
+            if (num_mem_scan_scripts < 16) cli_mem_scan_scripts[num_mem_scan_scripts++] = argv[++i];
+        } else if (strncmp(argv[i], "--mem-scan=", 11) == 0) {
+            if (num_mem_scan_scripts < 16) cli_mem_scan_scripts[num_mem_scan_scripts++] = argv[i] + 11;
+        } else if (strcmp(argv[i], "--guest-symbols") == 0 && i + 1 < argc) {
+            cli_nav_cfg.symbols_json_path = argv[++i];
+        } else if (strncmp(argv[i], "--guest-symbols=", 16) == 0) {
+            cli_nav_cfg.symbols_json_path = argv[i] + 16;
+        } else if (strcmp(argv[i], "--nav-goal") == 0 && i + 1 < argc) {
+            const char *gs = argv[++i];
+            if (!dw8_nav_parse_goal || !dw8_nav_parse_goal(gs, &cli_nav_cfg.goal)) {
+                fprintf(stderr, "[host] ERROR: invalid --nav-goal '%s'\n", gs);
+                return 2;
+            }
+            cli_nav_requested = 1;
+        } else if (strncmp(argv[i], "--nav-goal=", 11) == 0) {
+            const char *gs = argv[i] + 11;
+            if (!dw8_nav_parse_goal || !dw8_nav_parse_goal(gs, &cli_nav_cfg.goal)) {
+                fprintf(stderr, "[host] ERROR: invalid --nav-goal '%s'\n", gs);
+                return 2;
+            }
+            cli_nav_requested = 1;
+        } else if (strcmp(argv[i], "--nav-stage") == 0 && i + 1 < argc) {
+            cli_nav_cfg.prep.has_stage_id = 1;
+            cli_nav_cfg.prep.stage_id = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--nav-stage=", 12) == 0) {
+            cli_nav_cfg.prep.has_stage_id = 1;
+            cli_nav_cfg.prep.stage_id = (uint32_t)strtoul(argv[i] + 12, NULL, 0);
+        } else if (strcmp(argv[i], "--nav-officer") == 0 && i + 1 < argc) {
+            cli_nav_cfg.prep.has_officer_id = 1;
+            cli_nav_cfg.prep.officer_id = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--nav-officer=", 14) == 0) {
+            cli_nav_cfg.prep.has_officer_id = 1;
+            cli_nav_cfg.prep.officer_id = (uint32_t)strtoul(argv[i] + 14, NULL, 0);
+        } else if ((strcmp(argv[i], "--nav-weapons") == 0 && i + 1 < argc) ||
+                   strncmp(argv[i], "--nav-weapons=", 14) == 0) {
+            const char *ws = (argv[i][13] == '=') ? (argv[i] + 14) : argv[++i];
+            const char *comma = strchr(ws, ',');
+            cli_nav_cfg.prep.has_weapon_0 = 1;
+            cli_nav_cfg.prep.weapon_id_0 = (uint32_t)strtoul(ws, NULL, 0);
+            if (comma && comma[1] != '\0') {
+                cli_nav_cfg.prep.has_weapon_1 = 1;
+                cli_nav_cfg.prep.weapon_id_1 = (uint32_t)strtoul(comma + 1, NULL, 0);
+            }
+        } else if (strcmp(argv[i], "--nav-difficulty") == 0 && i + 1 < argc) {
+            cli_nav_cfg.prep.has_difficulty = 1;
+            cli_nav_cfg.prep.difficulty = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--nav-difficulty=", 17) == 0) {
+            cli_nav_cfg.prep.has_difficulty = 1;
+            cli_nav_cfg.prep.difficulty = (uint32_t)strtoul(argv[i] + 17, NULL, 0);
+        } else if (strcmp(argv[i], "--nav-timeout") == 0 && i + 1 < argc) {
+            cli_nav_cfg.nav_timeout_frames = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--nav-timeout=", 14) == 0) {
+            cli_nav_cfg.nav_timeout_frames = (uint32_t)strtoul(argv[i] + 14, NULL, 0);
+        } else if (strcmp(argv[i], "--nav-status-json") == 0 && i + 1 < argc) {
+            cli_nav_cfg.status_json_path = argv[++i];
+        } else if (strncmp(argv[i], "--nav-status-json=", 18) == 0) {
+            cli_nav_cfg.status_json_path = argv[i] + 18;
+        } else if (strcmp(argv[i], "--nav-no-strict-exit") == 0) {
+            cli_nav_cfg.strict_exit_on_fail = 0;
 #endif
         } else if (strcmp(argv[i], "--inject-crash") == 0 && i + 1 < argc) {
             inject_crash_mode = argv[++i];
@@ -459,6 +530,30 @@ int main(int argc, char **argv) {
         if (dw8_det_init_from_env_and_cli(cli_det_set, cli_det_val,
                                           cli_seed_set, cli_rng_seed,
                                           cli_det_trace) != 0) {
+            return 2;
+        }
+    }
+    static char nav_sym_abs[4096];
+    static char nav_status_abs[4096];
+    if (cli_nav_cfg.symbols_json_path && cli_nav_cfg.symbols_json_path[0] &&
+        cli_nav_cfg.symbols_json_path[0] != '/' && startup_cwd[0] != '\0') {
+        snprintf(nav_sym_abs, sizeof(nav_sym_abs), "%s/%s", startup_cwd, cli_nav_cfg.symbols_json_path);
+        cli_nav_cfg.symbols_json_path = nav_sym_abs;
+    }
+    if (cli_nav_cfg.status_json_path && cli_nav_cfg.status_json_path[0] &&
+        cli_nav_cfg.status_json_path[0] != '/' && startup_cwd[0] != '\0') {
+        snprintf(nav_status_abs, sizeof(nav_status_abs), "%s/%s", startup_cwd, cli_nav_cfg.status_json_path);
+        cli_nav_cfg.status_json_path = nav_status_abs;
+    }
+    for (int i = 0; i < num_mem_scan_scripts; ++i) {
+        if (!dw8_mem_scan_configure_script ||
+            dw8_mem_scan_configure_script(cli_mem_scan_scripts[i]) != 0) {
+            fprintf(stderr, "[host] ERROR: invalid --mem-scan '%s'\n", cli_mem_scan_scripts[i]);
+            return 2;
+        }
+    }
+    if (cli_nav_requested) {
+        if (!dw8_nav_global_configure || dw8_nav_global_configure(&cli_nav_cfg) != 0) {
             return 2;
         }
     }
@@ -694,6 +789,14 @@ int main(int argc, char **argv) {
     dw8_faudio_shutdown();
 #endif
     dw8_d3d9_shutdown();
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_nav_global_finalize) {
+        int nav_rc = dw8_nav_global_finalize();
+        if (nav_rc != 0 && exit_code == 0) {
+            exit_code = nav_rc;
+        }
+    }
+#endif
     dw8_dinput8_shutdown();
 #ifdef DW8_ENABLE_SDL2
     dw8_sdl_shutdown();

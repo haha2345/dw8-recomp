@@ -197,7 +197,11 @@ target_link_libraries(dw8_runtime PUBLIC ${DW8_SIM_KIT_LIBS} Threads::Threads m 
 if(DW8_BUILD_HOST_PC)
     set(_DW8_HOST_DET_SRCS "")
     if(_DW8_TEST_AUTOMATION_INT EQUAL 1)
-        list(APPEND _DW8_HOST_DET_SRCS host_pc/dw8_det_runtime.c)
+        list(APPEND _DW8_HOST_DET_SRCS
+            host_pc/dw8_det_runtime.c
+            host_pc/dw8_mem_scan.c
+            host_pc/dw8_nav_bot.c
+        )
     endif()
 
     add_executable(smoke_test host_pc/smoke_test.c ${_DW8_HOST_DET_SRCS})

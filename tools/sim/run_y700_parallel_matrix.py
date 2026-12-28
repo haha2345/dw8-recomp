@@ -183,14 +183,19 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
         HeavyShardSpec(
             shard_id="S2_StoryFactions_Camp",
             categories=["S2_Story_Factions", "S8_Cutscene_LipSync"],
-            max_frames=2220,
+            max_frames=2600,
             input_script=(
                 f"{skip_fmv_intro},500:RETURN:8,700:RETURN:8,800:RETURN:8,"
                 "900:RETURN:8,1020:RETURN:8,1140:RETURN:8,1680:SPACE:10,"
                 "1940:RETURN:10,2080:RETURN:10"
             ),
-            dump_frames=[(660, "main_menu"), (1860, "officer_select"), (2180, "3d_cutscene")],
-            extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
+            dump_frames=[(660, "main_menu"), (1860, "officer_select"), (2520, "3d_cutscene")],
+            extra_env={
+                "DW8_SKIP_MOVIES": "1",
+                "DW8_VCOMP_THREADS": "4",
+                "DW8_NAV_GOAL": "story_battle",
+                "DW8_NAV_TIMEOUT_FRAMES": "2550",
+            },
             capture_wav=False,
             timeout_s=900,
             state_script=(
@@ -241,14 +246,23 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
         HeavyShardSpec(
             shard_id="S4_FreeMode_WeatherStages",
             categories=["S4_FreeMode_Weather"],
-            max_frames=2350,
+            max_frames=2500,
             input_script=(
                 f"{skip_fmv_intro},500:DOWN:8,560:RETURN:8,720:RETURN:8,"
                 "860:DOWN:8,940:RETURN:8,1100:RETURN:8,1320:RETURN:8,"
                 "1680:SPACE:10,1940:RETURN:10,2080:RETURN:10,2220:SPACE:10"
             ),
-            dump_frames=[(700, "freemode_menu"), (2300, "freemode_stage")],
-            extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
+            dump_frames=[(700, "freemode_menu"), (2420, "freemode_stage")],
+            extra_env={
+                "DW8_SKIP_MOVIES": "1",
+                "DW8_VCOMP_THREADS": "4",
+                "DW8_NAV_GOAL": "free_battle",
+                "DW8_NAV_STAGE_ID": "9",
+                "DW8_NAV_OFFICER_ID": "10",
+                "DW8_NAV_WEAPON_0": "10",
+                "DW8_NAV_WEAPON_1": "4",
+                "DW8_NAV_TIMEOUT_FRAMES": "2450",
+            },
             capture_wav=False,
             timeout_s=900,
             state_script=(
@@ -283,7 +297,12 @@ def build_heavy_shards() -> List[HeavyShardSpec]:
                 "820:RETURN:8,980:ESCAPE:8,1080:DOWN:8,1140:RETURN:8,1320:RETURN:8"
             ),
             dump_frames=[(760, "challenge_menu"), (1560, "dlc_gallery")],
-            extra_env={"DW8_SKIP_MOVIES": "1", "DW8_VCOMP_THREADS": "4"},
+            extra_env={
+                "DW8_SKIP_MOVIES": "1",
+                "DW8_VCOMP_THREADS": "4",
+                "DW8_NAV_GOAL": "s6_tour",
+                "DW8_NAV_TIMEOUT_FRAMES": "1600",
+            },
             capture_wav=False,
             timeout_s=900,
             state_script=(
@@ -568,6 +587,9 @@ def run_heavy_shard(
         "SDL_VIDEODRIVER": "x11",
     })
     env.update(spec.extra_env)
+    if env.get("DW8_NAV_GOAL"):
+        env.setdefault("DW8_NAV_STATUS_JSON", os.path.join(shard_root, "nav_status.json"))
+        env.setdefault("DW8_GUEST_SYMBOLS", os.path.join(REPO_ROOT, "tests", "fixtures", "dw8_guest_symbols.json"))
 
     wav_path = ""
     if spec.capture_wav:

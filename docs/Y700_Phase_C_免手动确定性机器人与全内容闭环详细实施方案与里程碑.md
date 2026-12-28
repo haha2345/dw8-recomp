@@ -61,7 +61,7 @@
   - **边界**：新 `tools/sim/compare_dxvk_oracle.py`、夹具 `tests/fixtures/new_c01_lubu_bad_patches.npz`；改 `build_host.sh:235-259`（补 `-funsigned-char`）、`run_y700_calibrated_sim.sh:94`、[dxvk_backend.cpp](../runtime/d3d9_bridge/dxvk_backend.cpp)、`d3d9_shim.c`（调 `dw8_ktgl_begin_frame`），修 `vk_adreno_ops.cpp`/`sm3_ir.cpp`（`DW8_VK_TWOSIDED_STENCIL`/`DW8_VK_DEPTH_BIAS_SCALE`）。
   - **DoD**：锁 **`1920×1200` 1:1 协议**（`DW8_DXVK_KEEP_GUEST_SIZE=1` vs `DW8_VK_OUT_W=1920 DW8_VK_OUT_H=1200 DW8_VK_ENABLE_DRS=0 DW8_VK_GAMMA_LUT=0`）；首杀吕布眼嘴块伪影与左肩甲黑三角，VVL `VUID==0`、1:1 **`SSIM>=0.985` / `PSNR>=35.0 dB`**，`3040×1904` 常规路径（含 `DRS 0→4→0`）局部坏块 `0`；**双盲**：坏帧夹具过 `16×16` 滑窗 100% 报 `VISUAL_ARTIFACT_FAIL`。
 
-- [ ] **`M3.6`：`dw8_mem_scan`、准备态槽位锚点与闭环菜单导航（`WP-C5` | `P0-06b` §8.3, `D-20`, `RT-C09`）**
+- [x] **`M3.6`：`dw8_mem_scan`、准备态槽位锚点与闭环菜单导航（`WP-C5` | `P0-06b` §8.3, `D-20`, `RT-C09`）** *(✅ 32 符号, `S2/S4/S6` 0 告警/`NAV_FAIL=0`, 4/4 双盲)*
   - **边界**：新 `host_pc/{dw8_mem_scan,dw8_nav_bot}.{h,c}`、`tests/fixtures/dw8_guest_symbols.json`、`tests/host_nav_bot_test.c`；改 `dshow_shim.c`（`dw8_dshow_is_playing()`）、`dinput8_shim.c:1847`。
   - **DoD**：经 `dw8_probe_safe_rd*` 锁 `ui_screen_id`/`menu_cursor`/`dialog_active`/`game_mode`、准备态 `selected_stage_id`/`selected_officer_id`/`selected_weapon_id[2]` 及局内 `hp`/`musou`/`rage`/`ko_count`；进准备页直设 ID 点开战走真实加载链，清零 `S2`/`S4` `nav_warnings`（`peak_draws>=500`、`S6` 0 退游、`NAV_FAIL==0`）；**双盲**：光标偏移/弹窗自动纠偏或判 `NAV_FAIL`。
 

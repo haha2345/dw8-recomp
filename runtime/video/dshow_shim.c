@@ -26,6 +26,7 @@
 #endif
 
 void dw8_dshow_set_paused(int paused);
+int  dw8_dshow_is_playing(void);
 
 /* Optional external video frame upload hook (e.g. vk_adreno on Android, dxvk on host).
  * Exported unconditionally with C linkage so headless/no-FFmpeg builds still link cleanly. */
