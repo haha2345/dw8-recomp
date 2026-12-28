@@ -87,9 +87,10 @@ static inline dw8_fpu_ext_t _dw8_rdf80_ext(uint8_t * __restrict m, uint32_t a) {
         if (mant << 1) return (dw8_fpu_ext_t)NAN;
         return sign ? -(dw8_fpu_ext_t)INFINITY : (dw8_fpu_ext_t)INFINITY;
     }
-    /* Scale 64-bit integer significand by 2^(exp - 16383 - 63) exactly in binary128 */
+    /* Scale 64-bit integer significand by 2^(eff_exp - 16383 - 63) exactly in binary128 */
     dw8_fpu_ext_t mag = (dw8_fpu_ext_t)mant;
-    int shift = exp - 16383 - 63;
+    int eff_exp = (exp == 0) ? 1 : exp;
+    int shift = eff_exp - 16383 - 63;
     dw8_fpu_ext_t scale = 1.0;
     if (shift > 0) {
         while (shift >= 30) { scale *= (dw8_fpu_ext_t)(1ULL << 30); shift -= 30; }
@@ -196,31 +197,165 @@ static inline void op_aaa(CPU * __restrict c) {
     SET8L(c->eax, R8L(c->eax) & 0x0Fu);
 }
 
+static inline void dw8_x87_invalidate_shadow(const CPU *c) {
+    for (int p = 0; p < 8; ++p) {
+        uint64_t cur_bits = 0;
+        memcpy(&cur_bits, &c->st[p], sizeof(double));
+        g_dw8_x87_ext[p] = (dw8_fpu_ext_t)0.0;
+        /* Invert current double bit-pattern so dw8_x87_get_ext() never matches stale shadow bits. */
+        g_dw8_x87_shadow_bits[p] = ~cur_bits;
+    }
+}
+
+static inline void _dw8_ext_to_f80_parts(dw8_fpu_ext_t v, uint64_t *out_mant, uint16_t *out_se) {
+#if defined(__aarch64__) || (defined(__LDBL_MANT_DIG__) && (__LDBL_MANT_DIG__ >= 113)) || defined(__SIZEOF_FLOAT128__)
+    /* Direct IEEE-754 binary128 -> x87 80-bit extended conversion (round-to-nearest-even, zero libm deps).
+     * Both formats share the exact 15-bit exponent bias (16383). */
+    uint64_t lo = 0, hi = 0;
+    unsigned char raw16[16];
+    memcpy(raw16, &v, 16);
+    memcpy(&lo, raw16, 8);
+    memcpy(&hi, raw16 + 8, 8);
+
+    uint16_t sign  = (uint16_t)((hi >> 63) & 1u);
+    uint16_t exp15 = (uint16_t)((hi >> 48) & 0x7FFFu);
+    uint64_t f_hi  = hi & 0x0000FFFFFFFFFFFFULL;
+    uint64_t f_lo  = lo;
+
+    uint64_t mant = 0;
+    uint16_t se   = (uint16_t)(sign << 15);
+
+    if (exp15 == 0u && f_hi == 0ULL && f_lo == 0ULL) {
+        /* +/-0.0 */
+        mant = 0ULL;
+    } else if (exp15 == 0x7FFFu) {
+        se |= 0x7FFFu;
+        if (f_hi == 0ULL && f_lo == 0ULL) {
+            /* +/-Infinity: explicit J-bit = 1, fraction = 0 */
+            mant = 0x8000000000000000ULL;
+        } else {
+            /* QNaN: explicit J-bit = 1, quiet bit 62 = 1 + top payload bits */
+            mant = 0xC000000000000000ULL | (f_hi << 15) | (f_lo >> 49);
+        }
+    } else if (exp15 == 0u) {
+        /* 80-bit subnormal (exp == 0, J-bit == 0): top 63 bits of 112-bit fraction */
+        mant = (f_hi << 15) | (f_lo >> 49);
+        uint64_t rem  = f_lo & ((1ULL << 49) - 1ULL);
+        uint64_t half = 1ULL << 48;
+        if (rem > half || (rem == half && (mant & 1ULL))) {
+            mant++;
+            if (mant & 0x8000000000000000ULL) {
+                /* Rounded up into smallest normal 80-bit number */
+                se |= 1u;
+            }
+        }
+    } else {
+        /* Normal: explicit J-bit = 1 + top 63 bits of 112-bit fraction */
+        mant = 0x8000000000000000ULL | (f_hi << 15) | (f_lo >> 49);
+        uint64_t rem  = f_lo & ((1ULL << 49) - 1ULL);
+        uint64_t half = 1ULL << 48;
+        uint16_t e_out = exp15;
+        if (rem > half || (rem == half && (mant & 1ULL))) {
+            if (mant == 0xFFFFFFFFFFFFFFFFULL) {
+                mant = 0x8000000000000000ULL;
+                e_out++;
+                if (e_out >= 0x7FFFu) {
+                    e_out = 0x7FFFu;
+                }
+            } else {
+                mant++;
+            }
+        }
+        se |= (uint16_t)(e_out & 0x7FFFu);
+    }
+    *out_mant = mant;
+    *out_se   = se;
+#else
+    unsigned char b[10];
+    _dw8_wrf80(b - 0, 0u, (double)v);
+    memcpy(out_mant, b, 8);
+    memcpy(out_se, b + 8, 2);
+#endif
+}
+
+static inline void _dw8_wrf80_ext(uint8_t * __restrict m, uint32_t a, dw8_fpu_ext_t v) {
+    unsigned char b[10];
+    uint64_t mant = 0;
+    uint16_t se = 0;
+    _dw8_ext_to_f80_parts(v, &mant, &se);
+    memcpy(b, &mant, 8);
+    memcpy(b + 8, &se, 2);
+    memcpy(DW8_PTR_M(m, a), b, 10);
+}
+
+static inline uint32_t _dw8_fpu_tag_from_f80(uint64_t mant, uint16_t se) {
+    uint16_t exp = (uint16_t)(se & 0x7FFFu);
+    if (exp == 0u && mant == 0ULL) {
+        return 1u; /* 01 = Zero */
+    }
+    if (exp == 0x7FFFu || exp == 0u || (mant & 0x8000000000000000ULL) == 0ULL) {
+        return 2u; /* 10 = Special (NaN, +/-Inf, Denormal, Unnormal) */
+    }
+    return 0u;     /* 00 = Valid */
+}
+
+static inline uint32_t _dw8_fpu_tag_from_f64(double v) {
+    switch (fpclassify(v)) {
+        case FP_ZERO:   return 1u; /* 01 = Zero */
+        case FP_NORMAL: return 0u; /* 00 = Valid */
+        default:        return 2u; /* 10 = Special (NaN, +/-Inf, Subnormal) */
+    }
+}
+
 /*
  * x87 FNSAVE / FRSTOR (32-bit protected mode, 108-byte state image):
  *   +0  (4B): FCW (low 16 bits)
  *   +4  (4B): FSW (low 16 bits, bits 11..13 = TOP)
- *   +8  (4B): FTW (low 16 bits)
+ *   +8  (4B): FTW (low 16 bits, 2-bit tag per physical slot 0..7)
  *   +12..+24: FIP, FCS/FOP, FDP, FDS (16 bytes)
  *   +28..+107 (80B): ST(0)..ST(7) as 80-bit extended doubles
  *
- * FNSAVE resets the FPU to FNINIT state after saving.
+ * FNSAVE resets the FPU to FNINIT state and invalidates g_dw8_x87_shadow_bits.
  */
 static inline void _dw8_op_fnsave(uint8_t * __restrict m, CPU * __restrict c, uint32_t addr) {
     uint32_t sw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
+    uint32_t ftw = 0u;
+    int strict = dw8_x87_is_strict();
+
+    for (uint32_t i = 0; i < 8u; ++i) {
+        int phys = (c->fpu_top + (int)i) & 7;
+        uint32_t slot_addr = addr + 28u + i * 10u;
+        uint32_t tag;
+        if (strict) {
+            dw8_fpu_ext_t ev = dw8_x87_get_ext(c, (int)i);
+            uint64_t mant = 0;
+            uint16_t se = 0;
+            _dw8_ext_to_f80_parts(ev, &mant, &se);
+            unsigned char b[10];
+            memcpy(b, &mant, 8);
+            memcpy(b + 8, &se, 2);
+            memcpy(DW8_PTR_M(m, slot_addr), b, 10);
+            tag = _dw8_fpu_tag_from_f80(mant, se);
+        } else {
+            double dv = c->st[phys];
+            _dw8_wrf80(m, slot_addr, dv);
+            tag = _dw8_fpu_tag_from_f64(dv);
+        }
+        ftw |= (tag & 3u) << (2 * phys);
+    }
+
     _dw8_wr32(m, addr + 0u,  (uint32_t)cpu_get_fcw(c));
     _dw8_wr32(m, addr + 4u,  sw);
-    _dw8_wr32(m, addr + 8u,  0u);
+    _dw8_wr32(m, addr + 8u,  ftw);
     _dw8_wr32(m, addr + 12u, 0u);
     _dw8_wr32(m, addr + 16u, 0u);
     _dw8_wr32(m, addr + 20u, 0u);
     _dw8_wr32(m, addr + 24u, 0u);
-    for (uint32_t i = 0; i < 8u; ++i) {
-        _dw8_wrf80(m, addr + 28u + i * 10u, c->st[(c->fpu_top + (int)i) & 7]);
-    }
+
     cpu_set_fcw(c, 0x027Fu);
     c->fpu_sw = 0u;
     c->fpu_top = 0;
+    dw8_x87_invalidate_shadow(c);
 }
 
 static inline void _dw8_op_frstor(uint8_t * __restrict m, CPU * __restrict c, uint32_t addr) {
@@ -230,8 +365,14 @@ static inline void _dw8_op_frstor(uint8_t * __restrict m, CPU * __restrict c, ui
     cpu_set_fcw(c, cw);
     c->fpu_top = (int)((sw >> 11) & 7u);
     c->fpu_sw = (uint32_t)sw;
-    for (uint32_t i = 0; i < 8u; ++i) {
-        c->st[(c->fpu_top + (int)i) & 7] = _dw8_rdf80(m, addr + 28u + i * 10u);
+    if (dw8_x87_is_strict()) {
+        for (uint32_t i = 0; i < 8u; ++i) {
+            dw8_x87_set_ext(c, (int)i, _dw8_rdf80_ext(m, addr + 28u + i * 10u));
+        }
+    } else {
+        for (uint32_t i = 0; i < 8u; ++i) {
+            dw8_x87_set_ext(c, (int)i, (dw8_fpu_ext_t)_dw8_rdf80(m, addr + 28u + i * 10u));
+        }
     }
 }
 

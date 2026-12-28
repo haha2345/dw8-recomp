@@ -60,12 +60,27 @@ extern "C" {
 #define DW8_OFF_FPU_TOP  offsetof(CPU, fpu_top)
 #define DW8_OFF_FPU_SW   offsetof(CPU, fpu_sw)
 #define DW8_OFF_FS_BASE  offsetof(CPU, fs_base)
-#define DW8_OFF_XMM      offsetof(CPU, xmm)
+#define DW8_OFF_XMM        offsetof(CPU, xmm)
 #define DW8_OFF_FPU_CW_XOR offsetof(CPU, fpu_cw_xor)
+#define DW8_OFF_MXCSR_XOR  offsetof(CPU, mxcsr_xor)
 
 /* GPR block layout: eax..edi are 8 contiguous uint32_t at offset 0, then
  * eip, then the 7 flag/df words. The lifter's reg_read/reg_write and the
- * flag helpers assume exactly this. */
+ * flag helpers assume exactly this.
+ *
+ * Crash-handler prefix lock: `dw8_cpu_view_t` in runtime/debug/dw8_crash_handler.c
+ * inspects `eax..fs_base` without including `cpu.h` (to enforce zero `-ffixed-x28`
+ * leakage). Every field in `eax..fs_base` is locked here at compile time. */
+typedef struct {
+    uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    uint32_t eip;
+    uint32_t cf, zf, sf, of, pf, af, df;
+    double   st[8];
+    int      fpu_top;
+    uint32_t fpu_sw;
+    uint32_t fs_base;
+} dw8_abi_cpu_crash_view_t;
+
 #ifdef __cplusplus
 #define DW8_ABI_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -75,9 +90,31 @@ DW8_ABI_ASSERT(offsetof(CPU, ecx) - offsetof(CPU, eax) == 4, "GPR block must be 
 DW8_ABI_ASSERT(offsetof(CPU, eip) - offsetof(CPU, edi) == 4, "eip must follow edi");
 DW8_ABI_ASSERT(offsetof(CPU, df) - offsetof(CPU, cf) == 6 * sizeof(uint32_t),
                "flags cf..af must be 6 contiguous uint32_t before df");
+DW8_ABI_ASSERT(offsetof(CPU, eax)     == offsetof(dw8_abi_cpu_crash_view_t, eax),     "dw8_cpu_view_t.eax drift");
+DW8_ABI_ASSERT(offsetof(CPU, ecx)     == offsetof(dw8_abi_cpu_crash_view_t, ecx),     "dw8_cpu_view_t.ecx drift");
+DW8_ABI_ASSERT(offsetof(CPU, edx)     == offsetof(dw8_abi_cpu_crash_view_t, edx),     "dw8_cpu_view_t.edx drift");
+DW8_ABI_ASSERT(offsetof(CPU, ebx)     == offsetof(dw8_abi_cpu_crash_view_t, ebx),     "dw8_cpu_view_t.ebx drift");
+DW8_ABI_ASSERT(offsetof(CPU, esp)     == offsetof(dw8_abi_cpu_crash_view_t, esp),     "dw8_cpu_view_t.esp drift");
+DW8_ABI_ASSERT(offsetof(CPU, ebp)     == offsetof(dw8_abi_cpu_crash_view_t, ebp),     "dw8_cpu_view_t.ebp drift");
+DW8_ABI_ASSERT(offsetof(CPU, esi)     == offsetof(dw8_abi_cpu_crash_view_t, esi),     "dw8_cpu_view_t.esi drift");
+DW8_ABI_ASSERT(offsetof(CPU, edi)     == offsetof(dw8_abi_cpu_crash_view_t, edi),     "dw8_cpu_view_t.edi drift");
+DW8_ABI_ASSERT(offsetof(CPU, eip)     == offsetof(dw8_abi_cpu_crash_view_t, eip),     "dw8_cpu_view_t.eip drift");
+DW8_ABI_ASSERT(offsetof(CPU, cf)      == offsetof(dw8_abi_cpu_crash_view_t, cf),      "dw8_cpu_view_t.cf drift");
+DW8_ABI_ASSERT(offsetof(CPU, zf)      == offsetof(dw8_abi_cpu_crash_view_t, zf),      "dw8_cpu_view_t.zf drift");
+DW8_ABI_ASSERT(offsetof(CPU, sf)      == offsetof(dw8_abi_cpu_crash_view_t, sf),      "dw8_cpu_view_t.sf drift");
+DW8_ABI_ASSERT(offsetof(CPU, of)      == offsetof(dw8_abi_cpu_crash_view_t, of),      "dw8_cpu_view_t.of drift");
+DW8_ABI_ASSERT(offsetof(CPU, pf)      == offsetof(dw8_abi_cpu_crash_view_t, pf),      "dw8_cpu_view_t.pf drift");
+DW8_ABI_ASSERT(offsetof(CPU, af)      == offsetof(dw8_abi_cpu_crash_view_t, af),      "dw8_cpu_view_t.af drift");
+DW8_ABI_ASSERT(offsetof(CPU, df)      == offsetof(dw8_abi_cpu_crash_view_t, df),      "dw8_cpu_view_t.df drift");
+DW8_ABI_ASSERT(offsetof(CPU, st)      == offsetof(dw8_abi_cpu_crash_view_t, st),      "dw8_cpu_view_t.st drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_top) == offsetof(dw8_abi_cpu_crash_view_t, fpu_top), "dw8_cpu_view_t.fpu_top drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_sw)  == offsetof(dw8_abi_cpu_crash_view_t, fpu_sw),  "dw8_cpu_view_t.fpu_sw drift");
+DW8_ABI_ASSERT(offsetof(CPU, fs_base) == offsetof(dw8_abi_cpu_crash_view_t, fs_base), "dw8_cpu_view_t.fs_base drift");
 DW8_ABI_ASSERT(sizeof(XMM) == 16, "XMM must be 16 bytes");
 DW8_ABI_ASSERT((offsetof(CPU, xmm) & 15u) == 0u, "CPU::xmm must be 16-byte aligned");
 DW8_ABI_ASSERT(sizeof(((CPU *)0)->st) == 8 * sizeof(double), "x87 stack must be double st[8]");
+DW8_ABI_ASSERT(offsetof(CPU, mxcsr_xor) > offsetof(CPU, fpu_cw_xor), "mxcsr_xor must trail fpu_cw_xor");
+DW8_ABI_ASSERT(sizeof(((CPU *)0)->mxcsr_xor) == sizeof(uint32_t), "mxcsr_xor must be uint32_t");
 
 /* Guest address translation: every guest VA is an offset into the 4 GiB
  * flat window at g_dw8_mem_base (DW8_PTR). Launch.exe is strictly
@@ -103,11 +140,13 @@ DW8_ABI_ASSERT(sizeof(((CPU *)0)->st) == 8 * sizeof(double), "x87 stack must be 
 #define DW8_NOINLINE   __attribute__((noinline))
 #define DW8_WEAK_SYM   __attribute__((weak))
 #define DW8_ALIGNED(n) __attribute__((aligned(n)))
+#define DW8_MAY_ALIAS  __attribute__((__may_alias__))
 #else
 #define DW8_NOALIAS
 #define DW8_NOINLINE
 #define DW8_WEAK_SYM
 #define DW8_ALIGNED(n)
+#define DW8_MAY_ALIAS
 #endif
 
 #define DW8_DOMAIN_CPU_STATE   0u
@@ -128,12 +167,12 @@ DW8_ABI_ASSERT(sizeof(((CPU *)0)->st) == 8 * sizeof(double), "x87 stack must be 
 #define DW8_HEAP_DOMAIN_HI     0x80000000u
 
 #define DW8_DEF_TBAA_DOMAIN(dom) \
-    typedef struct DW8_ALIGNED(1) { uint8_t  v; } dw8_tbaa_##dom##_u8_t;  \
-    typedef struct DW8_ALIGNED(1) { uint16_t v; } dw8_tbaa_##dom##_u16_t; \
-    typedef struct DW8_ALIGNED(1) { uint32_t v; } dw8_tbaa_##dom##_u32_t; \
-    typedef struct DW8_ALIGNED(1) { uint64_t v; } dw8_tbaa_##dom##_u64_t; \
-    typedef struct DW8_ALIGNED(1) { float    v; } dw8_tbaa_##dom##_f32_t; \
-    typedef struct DW8_ALIGNED(1) { double   v; } dw8_tbaa_##dom##_f64_t;
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { uint8_t  v; } dw8_tbaa_##dom##_u8_t;  \
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { uint16_t v; } dw8_tbaa_##dom##_u16_t; \
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { uint32_t v; } dw8_tbaa_##dom##_u32_t; \
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { uint64_t v; } dw8_tbaa_##dom##_u64_t; \
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { float    v; } dw8_tbaa_##dom##_f32_t; \
+    typedef struct DW8_ALIGNED(1) DW8_MAY_ALIAS { double   v; } dw8_tbaa_##dom##_f64_t;
 
 DW8_DEF_TBAA_DOMAIN(stk)
 DW8_DEF_TBAA_DOMAIN(ro)

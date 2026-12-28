@@ -38,6 +38,28 @@ DEFAULT_ARCHIVE_PATH = REPO_ROOT / "build" / "lifted" / "libdw8_lifted.a"
 SNAPSHOT_SCHEMA = "dw8-chunk-equivalence-snapshot/v1"
 DEFAULT_EXPECTED_FUNCS = 25901
 
+# Exact 18 Launch.exe functions containing stmxcsr (14) or ldmxcsr (4) (Phase C M3.1 / RT-C07).
+EXACT_18_MXCSR_FUNCS: Tuple[str, ...] = (
+    "L_005B1BB0",
+    "L_005B2140",
+    "L_005B3E70",
+    "L_005B40C0",
+    "L_005B420C",
+    "L_005B42A0",
+    "L_005B47A0",
+    "L_005B4A30",
+    "L_005B4B60",
+    "L_005B4C90",
+    "L_005BC438",
+    "L_005BC481",
+    "L_005BC493",
+    "L_005BC49C",
+    "L_005C6582",
+    "L_009CD5E0",
+    "L_009CD730",
+    "L_009CD8D0",
+)
+
 _TOP_FUNC_HDR_RE = re.compile(
     r"^(?:DW8_WEAK_SYM\s+void|static\s+uint32_t|void)\s+(L_[0-9A-Fa-f]{8})(_orig|_native)?\s*\("
 )
@@ -326,10 +348,13 @@ def compare_snapshots(
     baseline: dict,
     current: dict,
     allowed_wrappers: Optional[List[str]] = None,
+    allow_mxcsr_funcs: bool = False,
     require_archive: bool = True,
     expected_count: int = DEFAULT_EXPECTED_FUNCS,
     require_identical_chunk_boundaries: bool = False,
 ) -> dict:
+    if allow_mxcsr_funcs:
+        require_identical_chunk_boundaries = True
     errs: List[str] = []
     if baseline.get("schema") != SNAPSHOT_SCHEMA:
         errs.append(f"invalid baseline schema: {baseline.get('schema')!r}")
@@ -362,8 +387,9 @@ def compare_snapshots(
     if missing_wrappers:
         errs.append(f"--allow-wrapper target(s) not in lifted function set: {missing_wrappers}")
 
-    # Determine tightly scoped wrapper exemption set:
-    # ONLY the wrapped callee itself + functions that directly called it in baseline.
+    # Determine tightly scoped wrapper / mxcsr exemption set:
+    # - --allow-wrapper: ONLY the wrapped callee itself + functions that directly called it in baseline.
+    # - --allow-mxcsr-funcs: ONLY the exact 18 L_00XXXXXX mxcsr functions themselves (NEVER their callers).
     exempt_eligible: Dict[str, str] = {}
     for w in sorted(wrapper_targets):
         if w in base_keys:
@@ -371,6 +397,10 @@ def compare_snapshots(
         for fn, meta in base_funcs.items():
             if w in (meta.get("direct_callees") or []):
                 exempt_eligible.setdefault(fn, f"direct_caller_of({w})")
+    if allow_mxcsr_funcs:
+        for mx_fn in EXACT_18_MXCSR_FUNCS:
+            if mx_fn in base_keys:
+                exempt_eligible.setdefault(mx_fn, f"mxcsr_relift({mx_fn})")
 
     exact_matches = 0
     exempted_diffs: List[dict] = []
@@ -404,6 +434,10 @@ def compare_snapshots(
         else:
             unexpected_mismatches.append(fn)
 
+    b_chunks = (baseline.get("summary") or {}).get("chunk_file_count")
+    c_chunks = (current.get("summary") or {}).get("chunk_file_count")
+    if require_identical_chunk_boundaries and b_chunks != c_chunks:
+        errs.append(f"chunk_file_count drift: baseline={b_chunks} current={c_chunks}")
     if chunk_boundary_drifts:
         errs.append(
             f"chunk boundary drift ({len(chunk_boundary_drifts)}): {chunk_boundary_drifts[:10]}"
@@ -463,6 +497,7 @@ def compare_snapshots(
         "total_functions": len(cur_funcs),
         "exact_sha256_matches": exact_matches,
         "allowed_wrappers": sorted(wrapper_targets),
+        "allow_mxcsr_funcs": allow_mxcsr_funcs,
         "exempted_functions": exempted_diffs,
         "unexpected_mismatch_count": len(unexpected_mismatches),
         "unexpected_mismatches": unexpected_mismatches[:25],
@@ -613,7 +648,60 @@ def run_self_test() -> int:
         )
         assert rep_same_chunks["ok"] is True and rep_same_chunks["exact_sha256_matches"] == 1, rep_same_chunks
 
-    print("[OK] verify_chunk_equivalence.py self-test: PASS (repack + IC norm + fault injection + --allow-wrapper + llvm-nm)")
+        # 7. --allow-mxcsr-funcs check (RT-C07): ONLY exact 18 mxcsr funcs exempted (not callers, zero chunk drift)
+        assert len(EXACT_18_MXCSR_FUNCS) == 18 and len(set(EXACT_18_MXCSR_FUNCS)) == 18
+        mx_fn = "L_009CD8D0"
+        f_mx_base = (
+            f"void {mx_fn}(CPU * __restrict c)\n"
+            "{\n"
+            "    wr32_stk((c->esp + 4u), 0x00001F80u); /* 009CD8DC: stmxcsr dword ptr [esp + 4] */\n"
+            "    c->esp += 4u; return; /* 009CD90B: ret */\n"
+            "}\n"
+        )
+        f_mx_caller = (
+            "void L_00402000(CPU * __restrict c)\n"
+            "{\n"
+            f"    push32(c, 0x00402008u); {mx_fn}(c); /* 00402003: call 0x9cd8d0 */\n"
+            "    c->esp += 4u; return; /* 00402008: ret */\n"
+            "}\n"
+        )
+        tbl_mx = (
+            '#include "cpu.h"\n'
+            "const dw8_func_entry_t g_dw8_lifted_funcs[] = {\n"
+            "    { 0x00401000u, L_00401000 },\n"
+            "    { 0x00402000u, L_00402000 },\n"
+            f"    {{ 0x009CD8D0u, {mx_fn} }},\n"
+            "};\n"
+        )
+        (base_dir / "dw8_chunk_000.c").write_text(f1, encoding="utf-8")
+        (base_dir / "dw8_chunk_001.c").write_text(f_mx_caller, encoding="utf-8")
+        (base_dir / "dw8_chunk_002.c").write_text(f_mx_base, encoding="utf-8")
+        (base_dir / "dw8_lifted_table.c").write_text(tbl_mx, encoding="utf-8")
+
+        f_mx_cur = f_mx_base.replace("0x00001F80u", "op_stmxcsr(c)")
+        (cur_dir / "dw8_chunk_000.c").write_text(f1, encoding="utf-8")
+        (cur_dir / "dw8_chunk_001.c").write_text(f_mx_caller, encoding="utf-8")
+        (cur_dir / "dw8_chunk_002.c").write_text(f_mx_cur, encoding="utf-8")
+        (cur_dir / "dw8_lifted_table.c").write_text(tbl_mx, encoding="utf-8")
+
+        snap_mx_b = build_snapshot(base_dir, archive_path=None, expected_count=3)
+        snap_mx_c = build_snapshot(cur_dir, archive_path=None, expected_count=3)
+        # Without --allow-mxcsr-funcs -> FAIL
+        assert compare_snapshots(snap_mx_b, snap_mx_c, require_archive=False, expected_count=3)["ok"] is False
+        # With --allow-mxcsr-funcs -> PASS (2 exact, 1 exempted)
+        rep_mx_ok = compare_snapshots(
+            snap_mx_b, snap_mx_c, allow_mxcsr_funcs=True, require_archive=False, expected_count=3
+        )
+        assert rep_mx_ok["ok"] is True and rep_mx_ok["exact_sha256_matches"] == 2 and len(rep_mx_ok["exempted_functions"]) == 1, rep_mx_ok
+        # Fault injection: mutating caller of mxcsr function MUST FAIL under --allow-mxcsr-funcs!
+        (cur_dir / "dw8_chunk_001.c").write_text(f_mx_caller.replace("4u;", "8u;"), encoding="utf-8")
+        snap_mx_bad_caller = build_snapshot(cur_dir, archive_path=None, expected_count=3)
+        rep_mx_bad_caller = compare_snapshots(
+            snap_mx_b, snap_mx_bad_caller, allow_mxcsr_funcs=True, require_archive=False, expected_count=3
+        )
+        assert rep_mx_bad_caller["ok"] is False and "L_00402000" in rep_mx_bad_caller["unexpected_mismatches"], rep_mx_bad_caller
+
+    print("[OK] verify_chunk_equivalence.py self-test: PASS (repack + IC norm + fault injection + --allow-wrapper + --allow-mxcsr-funcs + llvm-nm)")
     return 0
 
 
@@ -631,6 +719,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         default=[],
         help="Hex VA (e.g. 0x00515A60) of DIRECT_CALL_WRAPPERS target allowed to differ in call-sites & callee EFLAGS",
+    )
+    ap.add_argument(
+        "--allow-mxcsr-funcs",
+        action="store_true",
+        help="Exempt ONLY the exact 18 Launch.exe stmxcsr/ldmxcsr functions while enforcing 0 chunk boundary drift (RT-C07)",
     )
     ap.add_argument(
         "--require-identical-chunk-boundaries",
@@ -683,6 +776,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             baseline=base_snap,
             current=cur_snap,
             allowed_wrappers=args.allow_wrapper,
+            allow_mxcsr_funcs=args.allow_mxcsr_funcs,
             require_archive=(not args.skip_archive),
             expected_count=args.expected_count,
             require_identical_chunk_boundaries=args.require_identical_chunk_boundaries,

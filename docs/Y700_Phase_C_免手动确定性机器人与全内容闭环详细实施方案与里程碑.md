@@ -37,11 +37,11 @@
 
 ## 4. Phase C 里程碑清单（13 项父里程碑）
 
-- [x] **`M3.0`：分支冻结、门禁基座与 `DW8_TEST_AUTOMATION` 零污染守卫（`WP-C0` | `D-23`, `RT-C01/08`）** *(2026-12-28 PASS：`y700-phase-c`/`y700-phase-c-base@b5cb139b`，Phase A `32/32`+B `48/48`，三方表 `38` 同步 `0` 泄漏，sim-kit `-R` PASS，5 `.so` 零测试符号，双盲 `13/13 OK`)*
+- [x] **`M3.0`：分支冻结、门禁基座与 `DW8_TEST_AUTOMATION` 零污染守卫（`WP-C0` | `D-23`, `RT-C01/08`）** *(✅ `b63dd02`, 13/13)*
   - **边界**：新 `tools/sim/{run_phase_c_all_gates,test_phase_c_gates}.py`；改 `run_y700_calibrated_sim.sh`、`build_apk.sh`、`build_host.sh`、`CMakeLists.txt`（唯一宏 `DW8_TEST_AUTOMATION` 仅 Host 默认 `1`，Android 全变体物理隔离 `host_pc/dw8_*.c`；零改 sim-kit）。
   - **DoD**：切 `y700-phase-c`（`y700-phase-c-base`）；验 Phase A `32/32`+B `48/48`、三方表对称差 `0`、`y700_sim_kit_phase_a.patch` `-R --dry-run` `PASS`；**双盲**：注入 5 类测试符号或 `release` 传 `DW8_TEST_AUTOMATION=1` 100% 拦，干净 `.so` 0 误杀。
 
-- [ ] **`M3.1`：`CPU::mxcsr_xor`、`x87` 影子栈与双层扩量 `difftest`（`WP-C1a` | `P1-17`, `RT-C04/07`）**
+- [x] **`M3.1`：`CPU::mxcsr_xor`、`x87` 影子栈与双层扩量 `difftest`（`WP-C1a` | `P1-17`, `RT-C04/07`）** *(✅ `2140/2140`, T1 `96.79%`, `18/18`, `m164b` 3/3)*
   - **边界**：新 `tools/lift/extract_pgo_difftest_corpus.py`、`tests/host_mxcsr_fpu_test.c`；改 `cpu.h:113`、`dw8_abi.h:70`（`_Static_assert` 锁 `dw8_cpu_view_t` 前缀）、`cpu_fpu_ext.h:209-247`、`lift32_cpu.py:842-845`、`tools/lift/verify_chunk_equivalence.py`、[difftest.py:51-60](../tools/lift/difftest.py#L51-L60)；重跑 `dw8_lift.py` 固化 `libdw8_lifted.a` 并刷 `m164b`。
   - **DoD**：`CPU` 尾增 `mxcsr_xor`（`0`=`0x1F80u`）；重 lift 豁免精确 **`18`** 函数（`14` `stmxcsr` ∪ `4` `ldmxcsr`），余 **`25,883`** 全等、`79→79` 零漂移；`fnsave`/`frstor` 同步 `g_dw8_x87_ext[8]` 与 `FTW`；`difftest` 双层：**① `1,123` PGO 热函数的纯 `.text` 闭包集（`~350–500` 个，附排除账本）`>=95%`；② 补 `18` `mxcsr`+x87/SSE/`rep`/原子/`<=4096B` 种子使总实测 `>=2,000` 个 `0 FAIL`**；**双盲**：篡改 `stmxcsr`/`rep` 100% `FAIL`。
 
@@ -53,7 +53,7 @@
   - **边界**：新 `host_pc/dw8_det_runtime.{h,c}`、`tests/host_determinism_test.c`；`#ifdef DW8_TEST_AUTOMATION` 改 `main.c:326-389`、`misc_win32_shim.c:446-452`、`kernel32_shim.c:3325-3372`、`vcomp_shim.c`、`d3d9_shim.c:5380`、`faudio_backend.c`、`dshow_shim.c:253`、`dw8_telemetry.c`。
   - **DoD**：5 Win32 时钟+`dshow_now_ns()` 走 `+16.6667ms` 与微步进；`faudio_backend.c` 于 `Present` 按 `800` 样本/帧同步排空 `OnBufferEnd`/`OnStreamEnd`；冻结 `dw8_telemetry.c` `250ms` 调档；播种 `0x00AAF1B4`/`0x00A21654`/`0x00A217D8` 与 `[ptd+0x14]`（驱动 `__thiscall` `L_00586B60` 实例一致）；`S3` 双跑 `fnv1a64` **`0` 分叉**；**双盲**：第 `500` 帧扰动报 `first_divergent_frame==500`。
 
-- [x] **`M3.4`：离线全量语料 100% 扫描与权威 ID 真值表抽取（`WP-C3` | `P0-06b` §8.1, `P2-11`）** *(2026-12-28 PASS：`10,144` LINKDATA+`12,137` DPK+`125` FMV(`94/94` 三帧单调 `0` NOPTS)+`110` BGM(`128` 流) `corrupt==0`；抽 `82` 武将/`82` 武器/`322` 关/`21` DLC/`110` BGM/`47H` FMV+`316869E.bin`；双盲 `14/14 OK`)*
+- [x] **`M3.4`：离线全量语料 100% 扫描与权威 ID 真值表抽取（`WP-C3` | `P0-06b` §8.1, `P2-11`）** *(✅ `fe1ea9c`, `corrupt=0`, 14/14)*
   - **边界**：新 `tools/sim/{scan_dw8_full_corpus,extract_dw8_id_tables,test_corpus_scanner}.py`、`tests/fixtures/dw8_canonical_ids.json`。
   - **DoD**：验 `10,144` `LINKDATA` 非空项与 `12,137` `.dpk`（含 `316869E.bin`）`corrupt==0`；FFmpeg 解 `47 H*+47 M*+31 J*` 首/中/尾帧（PTS 单调、无削顶）；验 `110` `B*.bin` 循环点；产 `Stages/Officers(82)/Weapons(82)/DLC(21)/BGM(110)/FMV(47)` ID 表；**双盲**：坏 zlib/PTS 倒退/越界循环点 100% 拦。
 
@@ -81,7 +81,7 @@
   - **边界**：新 `tools/sim/{bot_dsl_schema,run_y700_bot_matrix}.py`、`tests/bot_scenes/*.json`（`82` 武将+`20` 易武+`~130` 关×天气+`18` 故事/IF/47 FMV+`12` 将星+`18` 挑战/鉴赏/21 DLC/`316869E.bin`/2P/`S3b` = `~280` 场景）。
   - **DoD**：DSL 强验 `dw8_canonical_ids.json`（非法 `exit(2)`）；`quick`（`24` 场景 `<15 min` 全对拍 DXVK）与 `nightly`（`~280` 场景分层帧长+`~40–60` 代表集 DXVK 1:1 对拍，6 并发 **`<6 h`**）；严分 `NAV_FAIL`、7 类产品 `FAIL` 与 `FLAKY`；`quick` 24 全绿；**双盲**：不可达态 100% 归 `NAV_FAIL`。
 
-- [x] **`M3.11`：覆盖率账本 `coverage_ledger.json` 与 `nightly_report.html`（`WP-C10` | `P0-06b` §8.8–8.9, `RT-C11`）** *(2026-12-28 PASS：`compute_coverage_ledger.py`+`gen_nightly_report.py` 实接真 M3.4 扫描报告与权威 ID，`0` 外链 HTML+退化表/差异画廊/`NAV_FAIL` 隔离；双盲删 1 武将/1 DLC/外链注入 `11/11 OK`)*
+- [x] **`M3.11`：覆盖率账本 `coverage_ledger.json` 与 `nightly_report.html`（`WP-C10` | `P0-06b` §8.8–8.9, `RT-C11`）** *(✅ `eba2bf8`, 11/11)*
   - **边界**：新 `tools/sim/{compute_coverage_ledger,gen_nightly_report,test_coverage_and_report}.py`。
   - **DoD**：产 `coverage_ledger.json`（离线 `100%`；运行期 `Stages 100%`、`Officers 82/82`、`Weapons 82/82`、`316869E.bin` 简中+`DLC 21/21` 可见、`资产族>=95%`+未绑 shader 归因）；产零外链 `nightly_report.html`（退化表、`SSIM<0.985`/坏块画廊、`FLAKY` 与 `.zip` 直链）；**双盲**：删 1 武将或 1 DLC 100% 拦。
 

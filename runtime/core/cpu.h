@@ -12,6 +12,7 @@
 #ifndef DW8_RECOMP_CPU_H
 #define DW8_RECOMP_CPU_H
 
+#include <fenv.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -113,6 +114,7 @@ typedef struct DW8_ALIGN16 {
     XMM      xmm[8];
     uint16_t es, fs, gs, ss;
     uint16_t fpu_cw_xor;
+    uint32_t mxcsr_xor;
 } CPU;
 
 #ifdef __cplusplus
@@ -714,6 +716,66 @@ static inline void do_sahf(CPU * __restrict c, uint8_t ah) {
 }
 
 /* ---- SSE / SSE2 / SSE3 ---- */
+#define DW8_MXCSR_DEFAULT     0x1F80u
+#define DW8_MXCSR_VALID_MASK  0xFFFFu
+#define DW8_MXCSR_RC_MASK     0x6000u
+#define DW8_MXCSR_DAZ_BIT     0x0040u
+#define DW8_MXCSR_FTZ_BIT     0x8000u
+#define DW8_MXCSR_FTZ_DAZ     (DW8_MXCSR_FTZ_BIT | DW8_MXCSR_DAZ_BIT)
+
+static inline uint32_t cpu_get_mxcsr(const CPU *c) {
+    return (c->mxcsr_xor ^ DW8_MXCSR_DEFAULT) & DW8_MXCSR_VALID_MASK;
+}
+
+static inline void cpu_set_mxcsr(CPU *c, uint32_t val) {
+    uint32_t clean = val & DW8_MXCSR_VALID_MASK;
+    c->mxcsr_xor = clean ^ DW8_MXCSR_DEFAULT;
+}
+
+static inline int dw8_mxcsr_sync_host_enabled(void) {
+    const char *e = getenv("DW8_MXCSR_SYNC_HOST");
+    if (e && (e[0] == '0' || e[0] == 'f' || e[0] == 'F')) {
+        return 0;
+    }
+    return 1;
+}
+
+static inline void dw8_mxcsr_sync_host_fp(uint32_t clean_mxcsr) {
+    switch ((clean_mxcsr >> 13) & 3u) {
+        case 1u:  (void)fesetround(FE_DOWNWARD);   break;
+        case 2u:  (void)fesetround(FE_UPWARD);     break;
+        case 3u:  (void)fesetround(FE_TOWARDZERO); break;
+        default:  (void)fesetround(FE_TONEAREST);  break;
+    }
+#if defined(__aarch64__)
+    uint64_t fpcr = 0;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    if (clean_mxcsr & DW8_MXCSR_FTZ_DAZ) {
+        fpcr |= (1ULL << 24);  /* FPCR.FZ */
+    } else {
+        fpcr &= ~(1ULL << 24);
+    }
+    __asm__ volatile("msr fpcr, %0" :: "r"(fpcr));
+#elif defined(__x86_64__) || defined(__i386__)
+    uint32_t hmx = 0;
+    __asm__ volatile("stmxcsr %0" : "=m"(hmx));
+    /* Sync RC (bits 13..14) + FTZ (bit 15) + DAZ (bit 6); keep host FP traps masked (0x1F80u). */
+    hmx = (hmx & ~0xE040u) | (clean_mxcsr & 0xE040u) | 0x1F80u;
+    __asm__ volatile("ldmxcsr %0" :: "m"(hmx));
+#endif
+}
+
+static inline uint32_t op_stmxcsr(const CPU *c) {
+    return cpu_get_mxcsr(c);
+}
+
+static inline void op_ldmxcsr(CPU *c, uint32_t val) {
+    cpu_set_mxcsr(c, val);
+    if (dw8_mxcsr_sync_host_enabled()) {
+        dw8_mxcsr_sync_host_fp(cpu_get_mxcsr(c));
+    }
+}
+
 static inline float  rdss(uint32_t a) { float  f; memcpy(&f, DW8_PTR(a), 4); return f; }
 static inline double rdsd(uint32_t a) { double d; memcpy(&d, DW8_PTR(a), 8); return d; }
 static inline XMM    rdxm(uint32_t a) { XMM x;    memcpy(&x, DW8_PTR(a), 16); return x; }
