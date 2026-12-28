@@ -1,0 +1,484 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "ambition",
+  "count": 12,
+  "scenes": [
+    {
+      "scene_id": "AMB_00_Camp_Tongquetai",
+      "title": "Ambition Camp_Tongquetai",
+      "tier": "quick",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        3
+      ],
+      "weather": "clear",
+      "bgm_id": 64,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": true,
+      "oracle_tag": "ambition_camp_tongquetai",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_01_Camp_Blacksmith",
+      "title": "Ambition Camp_Blacksmith",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        7
+      ],
+      "weather": "clear",
+      "bgm_id": 65,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_02_Camp_Merchant",
+      "title": "Ambition Camp_Merchant",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        8
+      ],
+      "weather": "clear",
+      "bgm_id": 66,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_03_Camp_Stables",
+      "title": "Ambition Camp_Stables",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        13
+      ],
+      "weather": "clear",
+      "bgm_id": 67,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_04_Camp_Bond_Dialog",
+      "title": "Ambition Camp_Bond_Dialog",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 15,
+      "weapon_ids": [
+        15,
+        18
+      ],
+      "weather": "clear",
+      "bgm_id": 68,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_05_Skirmish_01",
+      "title": "Ambition Skirmish_01",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        13
+      ],
+      "weather": "clear",
+      "bgm_id": 69,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_06_Skirmish_02",
+      "title": "Ambition Skirmish_02",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 6,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        3
+      ],
+      "weather": "clear",
+      "bgm_id": 70,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_07_Skirmish_03",
+      "title": "Ambition Skirmish_03",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 13,
+      "officer_id": 6,
+      "weapon_ids": [
+        6,
+        9
+      ],
+      "weather": "clear",
+      "bgm_id": 71,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_08_XL_Suppress_01",
+      "title": "Ambition XL_Suppress_01",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 11,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        19
+      ],
+      "weather": "clear",
+      "bgm_id": 72,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_09_XL_Suppress_02",
+      "title": "Ambition XL_Suppress_02",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 14,
+      "officer_id": 47,
+      "weapon_ids": [
+        47,
+        50
+      ],
+      "weather": "clear",
+      "bgm_id": 73,
+      "battle_count": 1,
+      "is_soak": false,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_10_XL_Chain_5Battle",
+      "title": "Ambition XL_Chain_5Battle",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        13
+      ],
+      "weather": "clear",
+      "bgm_id": 74,
+      "battle_count": 5,
+      "is_soak": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "ambition_xl_chain_5battle",
+      "frame_budget": {
+        "combat_frames": 3600,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 5400
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "ambition_chain_battles",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "AMB_11_Ambition_Ending",
+      "title": "Ambition Ambition_Ending",
+      "tier": "nightly",
+      "category": "ambition",
+      "mode": "ambition",
+      "stage_id": 0,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        7
+      ],
+      "weather": "clear",
+      "bgm_id": 75,
+      "battle_count": 1,
+      "is_soak": false,
+      "fmv_ids": [
+        47
+      ],
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1850
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "camp_facility_tour",
+        "play_fmv_batch",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "CAMP_HUB",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

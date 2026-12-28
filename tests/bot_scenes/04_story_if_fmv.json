@@ -1,0 +1,822 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "story_if_fmv",
+  "count": 18,
+  "scenes": [
+    {
+      "scene_id": "STY_00_Wei_Hist_01",
+      "title": "Story Wei_Hist_01 + FMVs [0, 1, 2]",
+      "tier": "quick",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 6,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        5
+      ],
+      "weather": "night",
+      "fmv_ids": [
+        0,
+        1,
+        2
+      ],
+      "bgm_id": 44,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_wei_hist_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_01_Wei_Hist_02",
+      "title": "Story Wei_Hist_02 + FMVs [3, 4, 5]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 9,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        1
+      ],
+      "weather": "fire_night",
+      "fmv_ids": [
+        3,
+        4,
+        5
+      ],
+      "bgm_id": 45,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_02_Wei_IF_01",
+      "title": "Story Wei_IF_01 + FMVs [6, 7, 8]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 15,
+      "officer_id": 2,
+      "weapon_ids": [
+        2,
+        3
+      ],
+      "weather": "storm",
+      "fmv_ids": [
+        6,
+        7,
+        8
+      ],
+      "bgm_id": 46,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_03_Wu_Hist_01",
+      "title": "Story Wu_Hist_01 + FMVs [9, 10, 11]",
+      "tier": "quick",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 9,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        6
+      ],
+      "weather": "fire_night",
+      "fmv_ids": [
+        9,
+        10,
+        11
+      ],
+      "bgm_id": 47,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_wu_hist_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_04_Wu_Hist_02",
+      "title": "Story Wu_Hist_02 + FMVs [12, 13, 14]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 31,
+      "officer_id": 6,
+      "weapon_ids": [
+        6,
+        7
+      ],
+      "weather": "fire_night",
+      "fmv_ids": [
+        12,
+        13,
+        14
+      ],
+      "bgm_id": 48,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_05_Wu_IF_01",
+      "title": "Story Wu_IF_01 + FMVs [15, 16, 17]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 13,
+      "officer_id": 28,
+      "weapon_ids": [
+        28,
+        29
+      ],
+      "weather": "clear",
+      "fmv_ids": [
+        15,
+        16,
+        17
+      ],
+      "bgm_id": 49,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_06_Shu_Hist_01",
+      "title": "Story Shu_Hist_01 + FMVs [18, 19, 20]",
+      "tier": "quick",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 44,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        11
+      ],
+      "weather": "dusk",
+      "fmv_ids": [
+        18,
+        19,
+        20
+      ],
+      "bgm_id": 50,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_shu_hist_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_07_Shu_Hist_02",
+      "title": "Story Shu_Hist_02 + FMVs [21, 22, 23]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 15,
+      "officer_id": 11,
+      "weapon_ids": [
+        11,
+        12
+      ],
+      "weather": "rain",
+      "fmv_ids": [
+        21,
+        22,
+        23
+      ],
+      "bgm_id": 51,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_08_Shu_IF_01",
+      "title": "Story Shu_IF_01 + FMVs [24, 25, 26]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 14,
+      "officer_id": 13,
+      "weapon_ids": [
+        13,
+        14
+      ],
+      "weather": "dawn",
+      "fmv_ids": [
+        24,
+        25,
+        26
+      ],
+      "bgm_id": 52,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_09_Jin_Hist_01",
+      "title": "Story Jin_Hist_01 + FMVs [27, 28, 29]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 52,
+      "officer_id": 46,
+      "weapon_ids": [
+        46,
+        47
+      ],
+      "weather": "snow",
+      "fmv_ids": [
+        27,
+        28,
+        29
+      ],
+      "bgm_id": 53,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_jin_hist_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_10_Jin_Hist_02",
+      "title": "Story Jin_Hist_02 + FMVs [30, 31, 32]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 0,
+      "officer_id": 47,
+      "weapon_ids": [
+        47,
+        48
+      ],
+      "weather": "night",
+      "fmv_ids": [
+        30,
+        31,
+        32
+      ],
+      "bgm_id": 54,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_11_Jin_IF_01",
+      "title": "Story Jin_IF_01 + FMVs [33, 34]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 12,
+      "officer_id": 49,
+      "weapon_ids": [
+        49,
+        50
+      ],
+      "weather": "blizzard",
+      "fmv_ids": [
+        33,
+        34
+      ],
+      "bgm_id": 55,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_12_Other_Hist_01",
+      "title": "Story Other_Hist_01 + FMVs [36, 37]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 1,
+      "officer_id": 35,
+      "weapon_ids": [
+        35,
+        36
+      ],
+      "weather": "clear",
+      "fmv_ids": [
+        36,
+        37
+      ],
+      "bgm_id": 56,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_13_Other_Hist_02",
+      "title": "Story Other_Hist_02 + FMVs [38, 39]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 0,
+      "officer_id": 37,
+      "weapon_ids": [
+        37,
+        38
+      ],
+      "weather": "dusk",
+      "fmv_ids": [
+        38,
+        39
+      ],
+      "bgm_id": 57,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_14_LuBu_Hist_01",
+      "title": "Story LuBu_Hist_01 + FMVs [40, 41]",
+      "tier": "quick",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 230,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        17
+      ],
+      "weather": "night",
+      "fmv_ids": [
+        40,
+        41
+      ],
+      "bgm_id": 58,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_lubu_hist_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_15_LuBu_Hist_02",
+      "title": "Story LuBu_Hist_02 + FMVs [42, 43]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 231,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        17
+      ],
+      "weather": "dusk",
+      "fmv_ids": [
+        42,
+        43
+      ],
+      "bgm_id": 59,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_16_LuBu_IF_01",
+      "title": "Story LuBu_IF_01 + FMVs [44, 45]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 277,
+      "officer_id": 81,
+      "weapon_ids": [
+        81,
+        0
+      ],
+      "weather": "clear",
+      "fmv_ids": [
+        44,
+        45
+      ],
+      "bgm_id": 60,
+      "dxvk_oracle": true,
+      "oracle_tag": "story_lubu_if_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STY_17_LuBu_FMV_End",
+      "title": "Story LuBu_FMV_End + FMVs [46, 47]",
+      "tier": "nightly",
+      "category": "story_if_fmv",
+      "mode": "story",
+      "stage_id": 11,
+      "officer_id": 80,
+      "weapon_ids": [
+        80,
+        81
+      ],
+      "weather": "rain",
+      "fmv_ids": [
+        46,
+        47
+      ],
+      "bgm_id": 61,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1880
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "play_fmv_batch",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "FMV_PLAYBACK",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,3231 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "officer",
+  "count": 82,
+  "scenes": [
+    {
+      "scene_id": "OFF_00",
+      "title": "Officer 00 夏侯惇 (朴刀)",
+      "tier": "quick",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        1
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 0,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_00",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_01",
+      "title": "Officer 01 典韦 (手斧)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 1,
+      "weapon_ids": [
+        1,
+        2
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 1,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_02",
+      "title": "Officer 02 司马懿 (拂尘)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 2,
+      "weapon_ids": [
+        2,
+        3
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 2,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_03",
+      "title": "Officer 03 张辽 (双钺)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 3,
+      "weapon_ids": [
+        3,
+        4
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 3,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_04",
+      "title": "Officer 04 曹操 (将剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        5
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 4,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_04",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_05",
+      "title": "Officer 05 周瑜 (棍)",
+      "tier": "quick",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        6
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 5,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_05",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_06",
+      "title": "Officer 06 陆逊 (飞燕剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 6,
+      "weapon_ids": [
+        6,
+        7
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 6,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_07",
+      "title": "Officer 07 孙尚香 (圈)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 7,
+      "weapon_ids": [
+        7,
+        8
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 7,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_08",
+      "title": "Officer 08 甘宁 (锁分铜)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 8,
+      "weapon_ids": [
+        8,
+        9
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 8,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_09",
+      "title": "Officer 09 孙坚 (九环刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 9,
+      "weapon_ids": [
+        9,
+        10
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 9,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_10",
+      "title": "Officer 10 赵云 (龙枪)",
+      "tier": "quick",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        11
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 10,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_10",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_11",
+      "title": "Officer 11 关羽 (偃月刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 11,
+      "weapon_ids": [
+        11,
+        12
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 11,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_11",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_12",
+      "title": "Officer 12 张飞 (双矛)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 12,
+      "weapon_ids": [
+        12,
+        13
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 12,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_13",
+      "title": "Officer 13 诸葛亮 (羽扇)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 13,
+      "weapon_ids": [
+        13,
+        14
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 13,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_14",
+      "title": "Officer 14 刘备 (双剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 14,
+      "weapon_ids": [
+        14,
+        15
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 14,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_15",
+      "title": "Officer 15 貂蝉 (多节鞭)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 15,
+      "weapon_ids": [
+        15,
+        16
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 15,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_15",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_16",
+      "title": "Officer 16 吕布 (方天戟)",
+      "tier": "quick",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        17
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 16,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_16",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_17",
+      "title": "Officer 17 许褚 (碎棒)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 17,
+      "weapon_ids": [
+        17,
+        18
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 17,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_18",
+      "title": "Officer 18 夏侯渊 (鞭箭弓)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 18,
+      "weapon_ids": [
+        18,
+        19
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 18,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_19",
+      "title": "Officer 19 徐晃 (大斧)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 19,
+      "weapon_ids": [
+        19,
+        20
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 19,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_20",
+      "title": "Officer 20 张郃 (钩爪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 20,
+      "weapon_ids": [
+        20,
+        21
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 20,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_21",
+      "title": "Officer 21 曹仁 (牙壁)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 21,
+      "weapon_ids": [
+        21,
+        22
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 21,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_22",
+      "title": "Officer 22 曹丕 (双刃剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 22,
+      "weapon_ids": [
+        22,
+        23
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 22,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_23",
+      "title": "Officer 23 太史慈 (双鞭)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 23,
+      "weapon_ids": [
+        23,
+        24
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 23,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_24",
+      "title": "Officer 24 吕蒙 (戟)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 24,
+      "weapon_ids": [
+        24,
+        25
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 24,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_25",
+      "title": "Officer 25 黄盖 (铁舟)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 25,
+      "weapon_ids": [
+        25,
+        26
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 25,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_26",
+      "title": "Officer 26 周泰 (弧刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 26,
+      "weapon_ids": [
+        26,
+        27
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 26,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_27",
+      "title": "Officer 27 凌统 (三节棍)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 27,
+      "weapon_ids": [
+        27,
+        28
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 27,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_28",
+      "title": "Officer 28 孙策 (旋棍)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 28,
+      "weapon_ids": [
+        28,
+        29
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 28,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_29",
+      "title": "Officer 29 孙权 (刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 29,
+      "weapon_ids": [
+        29,
+        30
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 29,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_30",
+      "title": "Officer 30 马超 (枪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 30,
+      "weapon_ids": [
+        30,
+        31
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 30,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_31",
+      "title": "Officer 31 黄忠 (弓)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 31,
+      "weapon_ids": [
+        31,
+        32
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 31,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_32",
+      "title": "Officer 32 魏延 (长柄双刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 32,
+      "weapon_ids": [
+        32,
+        33
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 32,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_33",
+      "title": "Officer 33 关平 (大剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 33,
+      "weapon_ids": [
+        33,
+        34
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 33,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_34",
+      "title": "Officer 34 庞统 (翳扇)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 34,
+      "weapon_ids": [
+        34,
+        35
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 34,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_35",
+      "title": "Officer 35 董卓 (炸弹)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 35,
+      "weapon_ids": [
+        35,
+        36
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 35,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_36",
+      "title": "Officer 36 袁绍 (伸细剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 36,
+      "weapon_ids": [
+        36,
+        37
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 36,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_37",
+      "title": "Officer 37 张角 (锡杖)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 37,
+      "weapon_ids": [
+        37,
+        38
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 37,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_38",
+      "title": "Officer 38 甄姬 (笛)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 38,
+      "weapon_ids": [
+        38,
+        39
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 38,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_39",
+      "title": "Officer 39 小乔 (铁扇)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 39,
+      "weapon_ids": [
+        39,
+        40
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 39,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_40",
+      "title": "Officer 40 月英 (战戈)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 40,
+      "weapon_ids": [
+        40,
+        41
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 44,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_41",
+      "title": "Officer 41 孟获 (鬼神手甲)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 41,
+      "weapon_ids": [
+        41,
+        42
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 45,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_42",
+      "title": "Officer 42 蔡文姬 (箜篌)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 42,
+      "weapon_ids": [
+        42,
+        43
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 46,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_43",
+      "title": "Officer 43 大乔 (双杖)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 43,
+      "weapon_ids": [
+        43,
+        44
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 47,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_44",
+      "title": "Officer 44 姜维 (两刃枪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 44,
+      "weapon_ids": [
+        44,
+        45
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 48,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_45",
+      "title": "Officer 45 贾诩 (锁镰)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 45,
+      "weapon_ids": [
+        45,
+        46
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 49,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_46",
+      "title": "Officer 46 司马师 (迅雷剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 46,
+      "weapon_ids": [
+        46,
+        47
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 50,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_47",
+      "title": "Officer 47 司马昭 (烈击刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 47,
+      "weapon_ids": [
+        47,
+        48
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 51,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_47",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_48",
+      "title": "Officer 48 邓艾 (螺旋枪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 48,
+      "weapon_ids": [
+        48,
+        49
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 52,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_49",
+      "title": "Officer 49 王元姬 (镖)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 49,
+      "weapon_ids": [
+        49,
+        50
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 53,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_50",
+      "title": "Officer 50 钟会 (飞翔剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 50,
+      "weapon_ids": [
+        50,
+        51
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 54,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_51",
+      "title": "Officer 51 诸葛诞 (短铁鞭)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 51,
+      "weapon_ids": [
+        51,
+        52
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 55,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_52",
+      "title": "Officer 52 夏侯霸 (破城枪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 52,
+      "weapon_ids": [
+        52,
+        53
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 56,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_53",
+      "title": "Officer 53 郭淮 (连弩炮)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 53,
+      "weapon_ids": [
+        53,
+        54
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 57,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_54",
+      "title": "Officer 54 丁奉 (断月刃)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 54,
+      "weapon_ids": [
+        54,
+        55
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 58,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_55",
+      "title": "Officer 55 刘禅 (细剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 55,
+      "weapon_ids": [
+        55,
+        56
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 59,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_56",
+      "title": "Officer 56 星彩 (盾牌剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 56,
+      "weapon_ids": [
+        56,
+        57
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 60,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_57",
+      "title": "Officer 57 练师 (弩)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 57,
+      "weapon_ids": [
+        57,
+        58
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 61,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_58",
+      "title": "Officer 58 马岱 (妖笔)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 58,
+      "weapon_ids": [
+        58,
+        59
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 62,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_59",
+      "title": "Officer 59 祝融 (飞刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 59,
+      "weapon_ids": [
+        59,
+        60
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 63,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_60",
+      "title": "Officer 60 关索 (双节棍)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 60,
+      "weapon_ids": [
+        60,
+        61
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 64,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_61",
+      "title": "Officer 61 鲍三娘 (旋刃盘)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 61,
+      "weapon_ids": [
+        61,
+        62
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 65,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_62",
+      "title": "Officer 62 庞德 (狼牙棒)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 62,
+      "weapon_ids": [
+        62,
+        63
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 66,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_63",
+      "title": "Officer 63 王异 (笔架叉)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 63,
+      "weapon_ids": [
+        63,
+        64
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 67,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_64",
+      "title": "Officer 64 郭嘉 (打球棍)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 64,
+      "weapon_ids": [
+        64,
+        65
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 68,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_65",
+      "title": "Officer 65 徐庶 (击剑)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 65,
+      "weapon_ids": [
+        65,
+        66
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 69,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_66",
+      "title": "Officer 66 左慈 (咒符)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 66,
+      "weapon_ids": [
+        66,
+        67
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 70,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_67",
+      "title": "Officer 67 乐进 (双钩)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 67,
+      "weapon_ids": [
+        67,
+        68
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 71,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_68",
+      "title": "Officer 68 李典 (车旋戟)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 68,
+      "weapon_ids": [
+        68,
+        69
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 72,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_69",
+      "title": "Officer 69 鲁肃 (九齿钯)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 69,
+      "weapon_ids": [
+        69,
+        70
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 73,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_70",
+      "title": "Officer 70 韩当 (短戟)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 70,
+      "weapon_ids": [
+        70,
+        71
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 74,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_71",
+      "title": "Officer 71 关兴 (双翼刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 71,
+      "weapon_ids": [
+        71,
+        72
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 75,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_72",
+      "title": "Officer 72 张苞 (连刃刺)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 72,
+      "weapon_ids": [
+        72,
+        73
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 76,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_73",
+      "title": "Officer 73 关银屏 (双头锤)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 73,
+      "weapon_ids": [
+        73,
+        74
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 77,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_74",
+      "title": "Officer 74 贾充 (舞投刃)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 74,
+      "weapon_ids": [
+        74,
+        75
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 78,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_75",
+      "title": "Officer 75 文鸯 (掷枪)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 75,
+      "weapon_ids": [
+        75,
+        76
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 79,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_76",
+      "title": "Officer 76 张春华 (螳螂铁丝)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 76,
+      "weapon_ids": [
+        76,
+        77
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 80,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_77",
+      "title": "Officer 77 于禁 (三尖刀)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 77,
+      "weapon_ids": [
+        77,
+        78
+      ],
+      "weather": "dawn",
+      "difficulty": 2,
+      "bgm_id": 81,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_77",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_78",
+      "title": "Officer 78 朱然 (火焰弓)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 78,
+      "weapon_ids": [
+        78,
+        79
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 82,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_78",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_79",
+      "title": "Officer 79 法正 (连结布)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 79,
+      "weapon_ids": [
+        79,
+        80
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 83,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_79",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_80",
+      "title": "Officer 80 陈宫 (兵法简)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 80,
+      "weapon_ids": [
+        80,
+        81
+      ],
+      "weather": "night",
+      "difficulty": 2,
+      "bgm_id": 84,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_80",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "OFF_81",
+      "title": "Officer 81 吕玲绮 (十字戟)",
+      "tier": "nightly",
+      "category": "officer",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 81,
+      "weapon_ids": [
+        81,
+        0
+      ],
+      "weather": "fire_night",
+      "difficulty": 2,
+      "bgm_id": 85,
+      "dxvk_oracle": true,
+      "oracle_tag": "officer_81",
+      "frame_budget": {
+        "combat_frames": 1000,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1930
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,817 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "weapon_swap",
+  "count": 20,
+  "scenes": [
+    {
+      "scene_id": "WSWAP_00",
+      "title": "WeaponSwap 00: 朴刀 <-> 羽扇",
+      "tier": "quick",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        13
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 20,
+      "dxvk_oracle": true,
+      "oracle_tag": "wswap_00",
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_01",
+      "title": "WeaponSwap 01: 棍 <-> 鞭箭弓",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 4,
+      "weapon_ids": [
+        5,
+        18
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 21,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_02",
+      "title": "WeaponSwap 02: 龙枪 <-> 双鞭",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 8,
+      "weapon_ids": [
+        10,
+        23
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 22,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_03",
+      "title": "WeaponSwap 03: 多节鞭 <-> 旋棍",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 12,
+      "weapon_ids": [
+        15,
+        28
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 23,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_04",
+      "title": "WeaponSwap 04: 钩爪 <-> 大剑",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 16,
+      "weapon_ids": [
+        20,
+        33
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 24,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_05",
+      "title": "WeaponSwap 05: 铁舟 <-> 笛",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 20,
+      "weapon_ids": [
+        25,
+        38
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 25,
+      "dxvk_oracle": true,
+      "oracle_tag": "wswap_05",
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_06",
+      "title": "WeaponSwap 06: 枪 <-> 双杖",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 24,
+      "weapon_ids": [
+        30,
+        43
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 26,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_07",
+      "title": "WeaponSwap 07: 炸弹 <-> 螺旋枪",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 28,
+      "weapon_ids": [
+        35,
+        48
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 27,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_08",
+      "title": "WeaponSwap 08: 战戈 <-> 连弩炮",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 32,
+      "weapon_ids": [
+        40,
+        53
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 28,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_09",
+      "title": "WeaponSwap 09: 锁镰 <-> 妖笔",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 36,
+      "weapon_ids": [
+        45,
+        58
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 29,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_10",
+      "title": "WeaponSwap 10: 飞翔剑 <-> 笔架叉",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 40,
+      "weapon_ids": [
+        50,
+        63
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 30,
+      "dxvk_oracle": true,
+      "oracle_tag": "wswap_10",
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_11",
+      "title": "WeaponSwap 11: 细剑 <-> 车旋戟",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 44,
+      "weapon_ids": [
+        55,
+        68
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 31,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_12",
+      "title": "WeaponSwap 12: 双节棍 <-> 双头锤",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 48,
+      "weapon_ids": [
+        60,
+        73
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 32,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_13",
+      "title": "WeaponSwap 13: 击剑 <-> 手斧",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 52,
+      "weapon_ids": [
+        65,
+        1
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 33,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_14",
+      "title": "WeaponSwap 14: 短戟 <-> 飞燕剑",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 56,
+      "weapon_ids": [
+        70,
+        6
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 34,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_15",
+      "title": "WeaponSwap 15: 三尖刀 <-> 锁镰",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 60,
+      "weapon_ids": [
+        77,
+        45
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 35,
+      "dxvk_oracle": true,
+      "oracle_tag": "wswap_15",
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_16",
+      "title": "WeaponSwap 16: 火焰弓 <-> 螺旋枪",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 64,
+      "weapon_ids": [
+        78,
+        48
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 36,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_17",
+      "title": "WeaponSwap 17: 连结布 <-> 短铁鞭",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 68,
+      "weapon_ids": [
+        79,
+        51
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 37,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_18",
+      "title": "WeaponSwap 18: 兵法简 <-> 断月刃",
+      "tier": "nightly",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 72,
+      "weapon_ids": [
+        80,
+        54
+      ],
+      "weather": "clear",
+      "difficulty": 3,
+      "bgm_id": 38,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "WSWAP_19",
+      "title": "WeaponSwap 19: 十字戟 <-> 弩",
+      "tier": "quick",
+      "category": "weapon_swap",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 76,
+      "weapon_ids": [
+        81,
+        57
+      ],
+      "weather": "dusk",
+      "difficulty": 3,
+      "bgm_id": 39,
+      "dxvk_oracle": true,
+      "oracle_tag": "wswap_19",
+      "frame_budget": {
+        "combat_frames": 1050,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1980
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "weapon_swap_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

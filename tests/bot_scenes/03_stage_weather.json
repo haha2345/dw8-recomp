@@ -1,0 +1,5105 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "stage_weather",
+  "count": 130,
+  "scenes": [
+    {
+      "scene_id": "STG_001",
+      "title": "Stage 001 虎牢关之战 (clear)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        2
+      ],
+      "weather": "clear",
+      "difficulty": 0,
+      "bgm_id": 0,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_001_clear",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_009",
+      "title": "Stage 009 赤壁之战 (fire_night)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 9,
+      "officer_id": 1,
+      "weapon_ids": [
+        1,
+        3
+      ],
+      "weather": "fire_night",
+      "difficulty": 1,
+      "bgm_id": 1,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_009_fire_night",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_015",
+      "title": "Stage 015 樊城之战 (storm)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 15,
+      "officer_id": 2,
+      "weapon_ids": [
+        2,
+        4
+      ],
+      "weather": "storm",
+      "difficulty": 2,
+      "bgm_id": 2,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_015_storm",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_012",
+      "title": "Stage 012 潼关之战 (blizzard)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 12,
+      "officer_id": 3,
+      "weapon_ids": [
+        3,
+        5
+      ],
+      "weather": "blizzard",
+      "difficulty": 3,
+      "bgm_id": 3,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_012_blizzard",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_052",
+      "title": "Stage 052 街亭之战 (snow)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 52,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        6
+      ],
+      "weather": "snow",
+      "difficulty": 4,
+      "bgm_id": 4,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_052_snow",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_031",
+      "title": "Stage 031 夷陵之战 (fire_night)",
+      "tier": "quick",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 31,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        7
+      ],
+      "weather": "fire_night",
+      "difficulty": 5,
+      "bgm_id": 5,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_031_fire_night",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_011",
+      "title": "Stage 011 下邳之战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 11,
+      "officer_id": 6,
+      "weapon_ids": [
+        6,
+        8
+      ],
+      "weather": "rain",
+      "difficulty": 0,
+      "bgm_id": 6,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_011_rain",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_006",
+      "title": "Stage 006 官渡之战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 6,
+      "officer_id": 7,
+      "weapon_ids": [
+        7,
+        9
+      ],
+      "weather": "night",
+      "difficulty": 1,
+      "bgm_id": 7,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_006_night",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_044",
+      "title": "Stage 044 长坂之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 44,
+      "officer_id": 8,
+      "weapon_ids": [
+        8,
+        10
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 8,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_044_fog",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_014",
+      "title": "Stage 014 定军山之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 14,
+      "officer_id": 9,
+      "weapon_ids": [
+        9,
+        11
+      ],
+      "weather": "fire_night",
+      "difficulty": 3,
+      "bgm_id": 9,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_014_fire_night",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_013",
+      "title": "Stage 013 合淝之战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 13,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        12
+      ],
+      "weather": "clear",
+      "difficulty": 4,
+      "bgm_id": 10,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_013_clear",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_000",
+      "title": "Stage 000 洛阳脱逃战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 0,
+      "officer_id": 11,
+      "weapon_ids": [
+        11,
+        13
+      ],
+      "weather": "night",
+      "difficulty": 5,
+      "bgm_id": 11,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_000_night",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_230",
+      "title": "Stage 230 十常侍之乱 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 230,
+      "officer_id": 12,
+      "weapon_ids": [
+        12,
+        14
+      ],
+      "weather": "dusk",
+      "difficulty": 0,
+      "bgm_id": 12,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_230_dusk",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_231",
+      "title": "Stage 231 虎牢关逃亡战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 231,
+      "officer_id": 13,
+      "weapon_ids": [
+        13,
+        15
+      ],
+      "weather": "dawn",
+      "difficulty": 1,
+      "bgm_id": 13,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_277",
+      "title": "Stage 277 虎牢关决战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 277,
+      "officer_id": 14,
+      "weapon_ids": [
+        14,
+        16
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 14,
+      "dxvk_oracle": true,
+      "oracle_tag": "stage_277_rain",
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_002",
+      "title": "Stage 002 兖州之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 2,
+      "officer_id": 15,
+      "weapon_ids": [
+        15,
+        17
+      ],
+      "weather": "storm",
+      "difficulty": 3,
+      "bgm_id": 15,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_003",
+      "title": "Stage 003 徐州之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 3,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        18
+      ],
+      "weather": "snow",
+      "difficulty": 4,
+      "bgm_id": 16,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_004",
+      "title": "Stage 004 献帝护卫战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 4,
+      "officer_id": 17,
+      "weapon_ids": [
+        17,
+        19
+      ],
+      "weather": "blizzard",
+      "difficulty": 5,
+      "bgm_id": 17,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_005",
+      "title": "Stage 005 宛城之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 5,
+      "officer_id": 18,
+      "weapon_ids": [
+        18,
+        20
+      ],
+      "weather": "fog",
+      "difficulty": 0,
+      "bgm_id": 18,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_007",
+      "title": "Stage 007 白狼山之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 7,
+      "officer_id": 19,
+      "weapon_ids": [
+        19,
+        21
+      ],
+      "weather": "fire_night",
+      "difficulty": 1,
+      "bgm_id": 19,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_008",
+      "title": "Stage 008 新野之战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 8,
+      "officer_id": 20,
+      "weapon_ids": [
+        20,
+        22
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 20,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_010",
+      "title": "Stage 010 濮阳之战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 10,
+      "officer_id": 21,
+      "weapon_ids": [
+        21,
+        23
+      ],
+      "weather": "night",
+      "difficulty": 3,
+      "bgm_id": 21,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_016",
+      "title": "Stage 016 建业压制战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 16,
+      "officer_id": 22,
+      "weapon_ids": [
+        22,
+        24
+      ],
+      "weather": "dusk",
+      "difficulty": 4,
+      "bgm_id": 22,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_017",
+      "title": "Stage 017 许昌政变战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 17,
+      "officer_id": 23,
+      "weapon_ids": [
+        23,
+        25
+      ],
+      "weather": "dawn",
+      "difficulty": 5,
+      "bgm_id": 23,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_018",
+      "title": "Stage 018 南郡追击战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 18,
+      "officer_id": 24,
+      "weapon_ids": [
+        24,
+        26
+      ],
+      "weather": "rain",
+      "difficulty": 0,
+      "bgm_id": 24,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_019",
+      "title": "Stage 019 白帝城之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 19,
+      "officer_id": 25,
+      "weapon_ids": [
+        25,
+        27
+      ],
+      "weather": "storm",
+      "difficulty": 1,
+      "bgm_id": 25,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_020",
+      "title": "Stage 020 襄阳之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 20,
+      "officer_id": 26,
+      "weapon_ids": [
+        26,
+        28
+      ],
+      "weather": "snow",
+      "difficulty": 2,
+      "bgm_id": 26,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_021",
+      "title": "Stage 021 吴郡平定战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 21,
+      "officer_id": 27,
+      "weapon_ids": [
+        27,
+        29
+      ],
+      "weather": "blizzard",
+      "difficulty": 3,
+      "bgm_id": 27,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_022",
+      "title": "Stage 022 小霸王惨祸 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 22,
+      "officer_id": 28,
+      "weapon_ids": [
+        28,
+        30
+      ],
+      "weather": "fog",
+      "difficulty": 4,
+      "bgm_id": 28,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_023",
+      "title": "Stage 023 赤壁之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 23,
+      "officer_id": 29,
+      "weapon_ids": [
+        29,
+        31
+      ],
+      "weather": "fire_night",
+      "difficulty": 5,
+      "bgm_id": 29,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_024",
+      "title": "Stage 024 南郡之战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 24,
+      "officer_id": 30,
+      "weapon_ids": [
+        30,
+        32
+      ],
+      "weather": "clear",
+      "difficulty": 0,
+      "bgm_id": 30,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_025",
+      "title": "Stage 025 荆州之战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 25,
+      "officer_id": 31,
+      "weapon_ids": [
+        31,
+        33
+      ],
+      "weather": "night",
+      "difficulty": 1,
+      "bgm_id": 31,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_026",
+      "title": "Stage 026 合淝之战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 26,
+      "officer_id": 32,
+      "weapon_ids": [
+        32,
+        34
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 32,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_027",
+      "title": "Stage 027 凉州之战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 27,
+      "officer_id": 33,
+      "weapon_ids": [
+        33,
+        35
+      ],
+      "weather": "dawn",
+      "difficulty": 3,
+      "bgm_id": 33,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_028",
+      "title": "Stage 028 于吉讨伐战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 28,
+      "officer_id": 34,
+      "weapon_ids": [
+        34,
+        36
+      ],
+      "weather": "rain",
+      "difficulty": 4,
+      "bgm_id": 34,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_029",
+      "title": "Stage 029 濡须口之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 29,
+      "officer_id": 35,
+      "weapon_ids": [
+        35,
+        37
+      ],
+      "weather": "storm",
+      "difficulty": 5,
+      "bgm_id": 35,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_030",
+      "title": "Stage 030 樊城之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 30,
+      "officer_id": 36,
+      "weapon_ids": [
+        36,
+        38
+      ],
+      "weather": "snow",
+      "difficulty": 0,
+      "bgm_id": 36,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_032",
+      "title": "Stage 032 石亭之战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 32,
+      "officer_id": 37,
+      "weapon_ids": [
+        37,
+        39
+      ],
+      "weather": "blizzard",
+      "difficulty": 1,
+      "bgm_id": 37,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_033",
+      "title": "Stage 033 合淝新城之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 33,
+      "officer_id": 38,
+      "weapon_ids": [
+        38,
+        40
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 38,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_034",
+      "title": "Stage 034 广陵之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 34,
+      "officer_id": 39,
+      "weapon_ids": [
+        39,
+        41
+      ],
+      "weather": "fire_night",
+      "difficulty": 3,
+      "bgm_id": 39,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_035",
+      "title": "Stage 035 寿春追击战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 35,
+      "officer_id": 40,
+      "weapon_ids": [
+        40,
+        42
+      ],
+      "weather": "clear",
+      "difficulty": 4,
+      "bgm_id": 44,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_036",
+      "title": "Stage 036 江夏防卫战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 36,
+      "officer_id": 41,
+      "weapon_ids": [
+        41,
+        43
+      ],
+      "weather": "night",
+      "difficulty": 5,
+      "bgm_id": 45,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_037",
+      "title": "Stage 037 汝南之战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 37,
+      "officer_id": 42,
+      "weapon_ids": [
+        42,
+        44
+      ],
+      "weather": "dusk",
+      "difficulty": 0,
+      "bgm_id": 46,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_038",
+      "title": "Stage 038 许昌攻略战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 38,
+      "officer_id": 43,
+      "weapon_ids": [
+        43,
+        45
+      ],
+      "weather": "dawn",
+      "difficulty": 1,
+      "bgm_id": 47,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_039",
+      "title": "Stage 039 新野突破战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 39,
+      "officer_id": 44,
+      "weapon_ids": [
+        44,
+        46
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 48,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_040",
+      "title": "Stage 040 黄巾起义 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 40,
+      "officer_id": 45,
+      "weapon_ids": [
+        45,
+        47
+      ],
+      "weather": "storm",
+      "difficulty": 3,
+      "bgm_id": 49,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_041",
+      "title": "Stage 041 虎牢关之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 41,
+      "officer_id": 46,
+      "weapon_ids": [
+        46,
+        48
+      ],
+      "weather": "snow",
+      "difficulty": 4,
+      "bgm_id": 50,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_042",
+      "title": "Stage 042 徐州防卫战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 42,
+      "officer_id": 47,
+      "weapon_ids": [
+        47,
+        49
+      ],
+      "weather": "blizzard",
+      "difficulty": 5,
+      "bgm_id": 51,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_043",
+      "title": "Stage 043 新野之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 43,
+      "officer_id": 48,
+      "weapon_ids": [
+        48,
+        50
+      ],
+      "weather": "fog",
+      "difficulty": 0,
+      "bgm_id": 52,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_045",
+      "title": "Stage 045 赤壁之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 45,
+      "officer_id": 49,
+      "weapon_ids": [
+        49,
+        51
+      ],
+      "weather": "fire_night",
+      "difficulty": 1,
+      "bgm_id": 53,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_046",
+      "title": "Stage 046 成都之战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 46,
+      "officer_id": 50,
+      "weapon_ids": [
+        50,
+        52
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 54,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_047",
+      "title": "Stage 047 定军山之战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 47,
+      "officer_id": 51,
+      "weapon_ids": [
+        51,
+        53
+      ],
+      "weather": "night",
+      "difficulty": 3,
+      "bgm_id": 55,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_048",
+      "title": "Stage 048 樊城之战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 48,
+      "officer_id": 52,
+      "weapon_ids": [
+        52,
+        54
+      ],
+      "weather": "dusk",
+      "difficulty": 4,
+      "bgm_id": 56,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_049",
+      "title": "Stage 049 官渡扰乱战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 49,
+      "officer_id": 53,
+      "weapon_ids": [
+        53,
+        55
+      ],
+      "weather": "dawn",
+      "difficulty": 5,
+      "bgm_id": 57,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_050",
+      "title": "Stage 050 夷陵之战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 50,
+      "officer_id": 54,
+      "weapon_ids": [
+        54,
+        56
+      ],
+      "weather": "rain",
+      "difficulty": 0,
+      "bgm_id": 58,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_051",
+      "title": "Stage 051 天水之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 51,
+      "officer_id": 55,
+      "weapon_ids": [
+        55,
+        57
+      ],
+      "weather": "storm",
+      "difficulty": 1,
+      "bgm_id": 59,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_053",
+      "title": "Stage 053 五丈原之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 53,
+      "officer_id": 56,
+      "weapon_ids": [
+        56,
+        58
+      ],
+      "weather": "snow",
+      "difficulty": 2,
+      "bgm_id": 60,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_054",
+      "title": "Stage 054 陈仓之战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 54,
+      "officer_id": 57,
+      "weapon_ids": [
+        57,
+        59
+      ],
+      "weather": "blizzard",
+      "difficulty": 3,
+      "bgm_id": 61,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_055",
+      "title": "Stage 055 陆口之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 55,
+      "officer_id": 58,
+      "weapon_ids": [
+        58,
+        60
+      ],
+      "weather": "fog",
+      "difficulty": 4,
+      "bgm_id": 62,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_056",
+      "title": "Stage 056 长安奇袭战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 56,
+      "officer_id": 59,
+      "weapon_ids": [
+        59,
+        61
+      ],
+      "weather": "fire_night",
+      "difficulty": 5,
+      "bgm_id": 63,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_057",
+      "title": "Stage 057 洛阳侵攻战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 57,
+      "officer_id": 60,
+      "weapon_ids": [
+        60,
+        62
+      ],
+      "weather": "clear",
+      "difficulty": 0,
+      "bgm_id": 64,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_058",
+      "title": "Stage 058 魏攻略战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 58,
+      "officer_id": 61,
+      "weapon_ids": [
+        61,
+        63
+      ],
+      "weather": "night",
+      "difficulty": 1,
+      "bgm_id": 65,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_059",
+      "title": "Stage 059 南中平定战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 59,
+      "officer_id": 62,
+      "weapon_ids": [
+        62,
+        64
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 66,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_060",
+      "title": "Stage 060 五丈原追击战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 60,
+      "officer_id": 63,
+      "weapon_ids": [
+        63,
+        65
+      ],
+      "weather": "dawn",
+      "difficulty": 3,
+      "bgm_id": 67,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_061",
+      "title": "Stage 061 襄平之战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 61,
+      "officer_id": 64,
+      "weapon_ids": [
+        64,
+        66
+      ],
+      "weather": "rain",
+      "difficulty": 4,
+      "bgm_id": 68,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_062",
+      "title": "Stage 062 兴势山之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 62,
+      "officer_id": 65,
+      "weapon_ids": [
+        65,
+        67
+      ],
+      "weather": "storm",
+      "difficulty": 5,
+      "bgm_id": 69,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_063",
+      "title": "Stage 063 正始之变 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 63,
+      "officer_id": 66,
+      "weapon_ids": [
+        66,
+        68
+      ],
+      "weather": "snow",
+      "difficulty": 0,
+      "bgm_id": 70,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_064",
+      "title": "Stage 064 东关之役 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 64,
+      "officer_id": 67,
+      "weapon_ids": [
+        67,
+        69
+      ],
+      "weather": "blizzard",
+      "difficulty": 1,
+      "bgm_id": 71,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_065",
+      "title": "Stage 065 铁笼山之战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 65,
+      "officer_id": 68,
+      "weapon_ids": [
+        68,
+        70
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 72,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_066",
+      "title": "Stage 066 毌丘俭、文钦之乱 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 66,
+      "officer_id": 69,
+      "weapon_ids": [
+        69,
+        71
+      ],
+      "weather": "fire_night",
+      "difficulty": 3,
+      "bgm_id": 73,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_067",
+      "title": "Stage 067 许昌之战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 67,
+      "officer_id": 70,
+      "weapon_ids": [
+        70,
+        72
+      ],
+      "weather": "clear",
+      "difficulty": 4,
+      "bgm_id": 74,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_068",
+      "title": "Stage 068 夏侯霸千里行 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 68,
+      "officer_id": 71,
+      "weapon_ids": [
+        71,
+        73
+      ],
+      "weather": "night",
+      "difficulty": 5,
+      "bgm_id": 75,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_069",
+      "title": "Stage 069 合淝新城之战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 69,
+      "officer_id": 72,
+      "weapon_ids": [
+        72,
+        74
+      ],
+      "weather": "dusk",
+      "difficulty": 0,
+      "bgm_id": 76,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_070",
+      "title": "Stage 070 诸葛诞之乱 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 70,
+      "officer_id": 73,
+      "weapon_ids": [
+        73,
+        75
+      ],
+      "weather": "dawn",
+      "difficulty": 1,
+      "bgm_id": 77,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_071",
+      "title": "Stage 071 皇帝发难 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 71,
+      "officer_id": 74,
+      "weapon_ids": [
+        74,
+        76
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 78,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_072",
+      "title": "Stage 072 洮阳之战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 72,
+      "officer_id": 75,
+      "weapon_ids": [
+        75,
+        77
+      ],
+      "weather": "storm",
+      "difficulty": 3,
+      "bgm_id": 79,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_073",
+      "title": "Stage 073 剑阁之战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 73,
+      "officer_id": 76,
+      "weapon_ids": [
+        76,
+        78
+      ],
+      "weather": "snow",
+      "difficulty": 4,
+      "bgm_id": 80,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_074",
+      "title": "Stage 074 成都之战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 74,
+      "officer_id": 77,
+      "weapon_ids": [
+        77,
+        79
+      ],
+      "weather": "blizzard",
+      "difficulty": 5,
+      "bgm_id": 81,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_075",
+      "title": "Stage 075 成都攻略战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 75,
+      "officer_id": 78,
+      "weapon_ids": [
+        78,
+        80
+      ],
+      "weather": "fog",
+      "difficulty": 0,
+      "bgm_id": 82,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_076",
+      "title": "Stage 076 建业之战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 76,
+      "officer_id": 79,
+      "weapon_ids": [
+        79,
+        81
+      ],
+      "weather": "fire_night",
+      "difficulty": 1,
+      "bgm_id": 83,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_077",
+      "title": "Stage 077 成都防卫战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 77,
+      "officer_id": 80,
+      "weapon_ids": [
+        80,
+        0
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 84,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_078",
+      "title": "Stage 078 赤壁决战 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 78,
+      "officer_id": 81,
+      "weapon_ids": [
+        81,
+        1
+      ],
+      "weather": "night",
+      "difficulty": 3,
+      "bgm_id": 85,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_079",
+      "title": "Stage 079 逆贼讨伐战 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 79,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        2
+      ],
+      "weather": "dusk",
+      "difficulty": 4,
+      "bgm_id": 86,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_080",
+      "title": "Stage 080 黄巾集结战 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 80,
+      "officer_id": 1,
+      "weapon_ids": [
+        1,
+        3
+      ],
+      "weather": "dawn",
+      "difficulty": 5,
+      "bgm_id": 87,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_081",
+      "title": "Stage 081 董卓诛灭战 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 81,
+      "officer_id": 2,
+      "weapon_ids": [
+        2,
+        4
+      ],
+      "weather": "rain",
+      "difficulty": 0,
+      "bgm_id": 88,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_082",
+      "title": "Stage 082 虎牢关紧追战 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 82,
+      "officer_id": 3,
+      "weapon_ids": [
+        3,
+        5
+      ],
+      "weather": "storm",
+      "difficulty": 1,
+      "bgm_id": 89,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_083",
+      "title": "Stage 083 下邳防卫战 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 83,
+      "officer_id": 4,
+      "weapon_ids": [
+        4,
+        6
+      ],
+      "weather": "snow",
+      "difficulty": 2,
+      "bgm_id": 400,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_084",
+      "title": "Stage 084 官渡奔走战 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 84,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        7
+      ],
+      "weather": "blizzard",
+      "difficulty": 3,
+      "bgm_id": 401,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_085",
+      "title": "Stage 085 南中救援战 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 85,
+      "officer_id": 6,
+      "weapon_ids": [
+        6,
+        8
+      ],
+      "weather": "fog",
+      "difficulty": 4,
+      "bgm_id": 402,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_086",
+      "title": "Stage 086 许昌幻影战 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 86,
+      "officer_id": 7,
+      "weapon_ids": [
+        7,
+        9
+      ],
+      "weather": "fire_night",
+      "difficulty": 5,
+      "bgm_id": 403,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_087",
+      "title": "Stage 087 白帝城救援战 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 87,
+      "officer_id": 8,
+      "weapon_ids": [
+        8,
+        10
+      ],
+      "weather": "clear",
+      "difficulty": 0,
+      "bgm_id": 404,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_088",
+      "title": "Stage 088 作战教学 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 88,
+      "officer_id": 9,
+      "weapon_ids": [
+        9,
+        11
+      ],
+      "weather": "night",
+      "difficulty": 1,
+      "bgm_id": 405,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_089",
+      "title": "Stage 089 兖州之战・许褚军 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 89,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        12
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 406,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_090",
+      "title": "Stage 090 白狼山之战・联合军 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 90,
+      "officer_id": 11,
+      "weapon_ids": [
+        11,
+        13
+      ],
+      "weather": "dawn",
+      "difficulty": 3,
+      "bgm_id": 407,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_091",
+      "title": "Stage 091 濮阳之战・吕布军 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 91,
+      "officer_id": 12,
+      "weapon_ids": [
+        12,
+        14
+      ],
+      "weather": "rain",
+      "difficulty": 4,
+      "bgm_id": 408,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_092",
+      "title": "Stage 092 潼关之战・联合军 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 92,
+      "officer_id": 13,
+      "weapon_ids": [
+        13,
+        15
+      ],
+      "weather": "storm",
+      "difficulty": 5,
+      "bgm_id": 409,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_093",
+      "title": "Stage 093 建业压制战・吴军 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 93,
+      "officer_id": 14,
+      "weapon_ids": [
+        14,
+        16
+      ],
+      "weather": "snow",
+      "difficulty": 0,
+      "bgm_id": 410,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_094",
+      "title": "Stage 094 襄阳之战・刘表军 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 94,
+      "officer_id": 15,
+      "weapon_ids": [
+        15,
+        17
+      ],
+      "weather": "blizzard",
+      "difficulty": 1,
+      "bgm_id": 411,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_095",
+      "title": "Stage 095 吴郡平定战・刘繇军 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 95,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        18
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 412,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_096",
+      "title": "Stage 096 小霸王惨祸・曹操军 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 96,
+      "officer_id": 17,
+      "weapon_ids": [
+        17,
+        19
+      ],
+      "weather": "fire_night",
+      "difficulty": 3,
+      "bgm_id": 413,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_097",
+      "title": "Stage 097 南郡之战・曹操军 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 97,
+      "officer_id": 18,
+      "weapon_ids": [
+        18,
+        20
+      ],
+      "weather": "clear",
+      "difficulty": 4,
+      "bgm_id": 414,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_098",
+      "title": "Stage 098 荆州之战・刘备军 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 98,
+      "officer_id": 19,
+      "weapon_ids": [
+        19,
+        21
+      ],
+      "weather": "night",
+      "difficulty": 5,
+      "bgm_id": 415,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_099",
+      "title": "Stage 099 凉州之战・反叛军 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 99,
+      "officer_id": 20,
+      "weapon_ids": [
+        20,
+        22
+      ],
+      "weather": "dusk",
+      "difficulty": 0,
+      "bgm_id": 416,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_100",
+      "title": "Stage 100 濡须口之战・魏军 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 100,
+      "officer_id": 21,
+      "weapon_ids": [
+        21,
+        23
+      ],
+      "weather": "dawn",
+      "difficulty": 1,
+      "bgm_id": 417,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_101",
+      "title": "Stage 101 石亭之战・魏军 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 101,
+      "officer_id": 22,
+      "weapon_ids": [
+        22,
+        24
+      ],
+      "weather": "rain",
+      "difficulty": 2,
+      "bgm_id": 418,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_102",
+      "title": "Stage 102 合淝新城之战・魏军 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 102,
+      "officer_id": 23,
+      "weapon_ids": [
+        23,
+        25
+      ],
+      "weather": "storm",
+      "difficulty": 3,
+      "bgm_id": 419,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_103",
+      "title": "Stage 103 广陵之战・魏军 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 103,
+      "officer_id": 24,
+      "weapon_ids": [
+        24,
+        26
+      ],
+      "weather": "snow",
+      "difficulty": 4,
+      "bgm_id": 420,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_104",
+      "title": "Stage 104 江夏防卫战・魏军 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 104,
+      "officer_id": 25,
+      "weapon_ids": [
+        25,
+        27
+      ],
+      "weather": "blizzard",
+      "difficulty": 5,
+      "bgm_id": 421,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_105",
+      "title": "Stage 105 汝南之战・魏军 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 105,
+      "officer_id": 26,
+      "weapon_ids": [
+        26,
+        28
+      ],
+      "weather": "fog",
+      "difficulty": 0,
+      "bgm_id": 422,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_106",
+      "title": "Stage 106 许昌攻略战・魏军 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 106,
+      "officer_id": 27,
+      "weapon_ids": [
+        27,
+        29
+      ],
+      "weather": "fire_night",
+      "difficulty": 1,
+      "bgm_id": 423,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_107",
+      "title": "Stage 107 成都之战・刘璋军 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 107,
+      "officer_id": 28,
+      "weapon_ids": [
+        28,
+        30
+      ],
+      "weather": "clear",
+      "difficulty": 2,
+      "bgm_id": 0,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_108",
+      "title": "Stage 108 天水之战・魏军 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 108,
+      "officer_id": 29,
+      "weapon_ids": [
+        29,
+        31
+      ],
+      "weather": "night",
+      "difficulty": 3,
+      "bgm_id": 1,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_109",
+      "title": "Stage 109 街亭之战・魏军 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 109,
+      "officer_id": 30,
+      "weapon_ids": [
+        30,
+        32
+      ],
+      "weather": "dusk",
+      "difficulty": 4,
+      "bgm_id": 2,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_110",
+      "title": "Stage 110 陈仓之战・魏军 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 110,
+      "officer_id": 31,
+      "weapon_ids": [
+        31,
+        33
+      ],
+      "weather": "dawn",
+      "difficulty": 5,
+      "bgm_id": 3,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_111",
+      "title": "Stage 111 陆口之战・吴军 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 111,
+      "officer_id": 32,
+      "weapon_ids": [
+        32,
+        34
+      ],
+      "weather": "rain",
+      "difficulty": 0,
+      "bgm_id": 4,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_112",
+      "title": "Stage 112 长安奇袭战・魏军 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 112,
+      "officer_id": 33,
+      "weapon_ids": [
+        33,
+        35
+      ],
+      "weather": "storm",
+      "difficulty": 1,
+      "bgm_id": 5,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_113",
+      "title": "Stage 113 洛阳侵攻战・魏军 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 113,
+      "officer_id": 34,
+      "weapon_ids": [
+        34,
+        36
+      ],
+      "weather": "snow",
+      "difficulty": 2,
+      "bgm_id": 6,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_114",
+      "title": "Stage 114 魏攻略战・魏军 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 114,
+      "officer_id": 35,
+      "weapon_ids": [
+        35,
+        37
+      ],
+      "weather": "blizzard",
+      "difficulty": 3,
+      "bgm_id": 7,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_115",
+      "title": "Stage 115 襄平之战・公孙渊军 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 115,
+      "officer_id": 36,
+      "weapon_ids": [
+        36,
+        38
+      ],
+      "weather": "fog",
+      "difficulty": 4,
+      "bgm_id": 8,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_116",
+      "title": "Stage 116 东关之役・吴军 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 116,
+      "officer_id": 37,
+      "weapon_ids": [
+        37,
+        39
+      ],
+      "weather": "fire_night",
+      "difficulty": 5,
+      "bgm_id": 9,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_117",
+      "title": "Stage 117 铁笼山之战・蜀军 (clear)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 117,
+      "officer_id": 38,
+      "weapon_ids": [
+        38,
+        40
+      ],
+      "weather": "clear",
+      "difficulty": 0,
+      "bgm_id": 10,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_118",
+      "title": "Stage 118 毌丘俭、文钦之乱・反叛军 (night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 118,
+      "officer_id": 39,
+      "weapon_ids": [
+        39,
+        41
+      ],
+      "weather": "night",
+      "difficulty": 1,
+      "bgm_id": 11,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_119",
+      "title": "Stage 119 许昌之战・反叛军 (dusk)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 119,
+      "officer_id": 40,
+      "weapon_ids": [
+        40,
+        42
+      ],
+      "weather": "dusk",
+      "difficulty": 2,
+      "bgm_id": 12,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_120",
+      "title": "Stage 120 合淝新城之战・诸葛恪军 (dawn)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 120,
+      "officer_id": 41,
+      "weapon_ids": [
+        41,
+        43
+      ],
+      "weather": "dawn",
+      "difficulty": 3,
+      "bgm_id": 13,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_121",
+      "title": "Stage 121 诸葛诞之乱・诸葛诞军 (rain)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 121,
+      "officer_id": 42,
+      "weapon_ids": [
+        42,
+        44
+      ],
+      "weather": "rain",
+      "difficulty": 4,
+      "bgm_id": 14,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_122",
+      "title": "Stage 122 洮阳之战・蜀军 (storm)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 122,
+      "officer_id": 43,
+      "weapon_ids": [
+        43,
+        45
+      ],
+      "weather": "storm",
+      "difficulty": 5,
+      "bgm_id": 15,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_123",
+      "title": "Stage 123 剑阁之战・蜀军 (snow)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 123,
+      "officer_id": 44,
+      "weapon_ids": [
+        44,
+        46
+      ],
+      "weather": "snow",
+      "difficulty": 0,
+      "bgm_id": 16,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_124",
+      "title": "Stage 124 成都之战・蜀军 (blizzard)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 124,
+      "officer_id": 45,
+      "weapon_ids": [
+        45,
+        47
+      ],
+      "weather": "blizzard",
+      "difficulty": 1,
+      "bgm_id": 17,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_125",
+      "title": "Stage 125 成都攻略战・蜀军 (fog)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 125,
+      "officer_id": 46,
+      "weapon_ids": [
+        46,
+        48
+      ],
+      "weather": "fog",
+      "difficulty": 2,
+      "bgm_id": 18,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "STG_126",
+      "title": "Stage 126 建业之战・吴军 (fire_night)",
+      "tier": "nightly",
+      "category": "stage_weather",
+      "mode": "free",
+      "stage_id": 126,
+      "officer_id": 47,
+      "weapon_ids": [
+        47,
+        49
+      ],
+      "weather": "fire_night",
+      "difficulty": 3,
+      "bgm_id": 19,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 960,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1890
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

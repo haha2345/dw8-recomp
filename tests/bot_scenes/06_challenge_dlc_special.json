@@ -1,0 +1,739 @@
+{
+  "schema_version": "dw8-bot-scene-suite/v1",
+  "category": "challenge_dlc_special",
+  "count": 18,
+  "scenes": [
+    {
+      "scene_id": "SP_CHG_00",
+      "title": "Challenge 暴风",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "challenge",
+      "stage_id": 317,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        16
+      ],
+      "weather": "clear",
+      "bgm_id": 84,
+      "dxvk_oracle": true,
+      "oracle_tag": "challenge_00",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "challenge_run",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_CHG_01",
+      "title": "Challenge 彗星",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "challenge",
+      "stage_id": 318,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        16
+      ],
+      "weather": "clear",
+      "bgm_id": 85,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "challenge_run",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_CHG_02",
+      "title": "Challenge 迅雷",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "challenge",
+      "stage_id": 319,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        16
+      ],
+      "weather": "clear",
+      "bgm_id": 86,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "challenge_run",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_CHG_03",
+      "title": "Challenge 百花",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "challenge",
+      "stage_id": 320,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        16
+      ],
+      "weather": "clear",
+      "bgm_id": 87,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "challenge_run",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_CHG_04",
+      "title": "Challenge 烈火",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "challenge",
+      "stage_id": 321,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        16
+      ],
+      "weather": "clear",
+      "bgm_id": 88,
+      "dxvk_oracle": true,
+      "oracle_tag": "challenge_04",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "challenge_run",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_GAL_00",
+      "title": "Gallery FMV Replay",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "gallery",
+      "stage_id": null,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        1
+      ],
+      "weather": "none",
+      "fmv_ids": [
+        2,
+        36
+      ],
+      "bgm_id": 404,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 0,
+        "nav_max_frames": 450,
+        "load_max_frames": 180,
+        "results_frames": 0,
+        "total_frames": 900
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "gallery_preview",
+        "play_fmv_batch"
+      ],
+      "expected_states": [
+        "GALLERY_SCREEN",
+        "FMV_PLAYBACK"
+      ]
+    },
+    {
+      "scene_id": "SP_GAL_01",
+      "title": "Gallery Encyclopedia",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "gallery",
+      "stage_id": null,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        1
+      ],
+      "weather": "none",
+      "bgm_id": 405,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 0,
+        "nav_max_frames": 450,
+        "load_max_frames": 180,
+        "results_frames": 0,
+        "total_frames": 900
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "gallery_preview"
+      ],
+      "expected_states": [
+        "GALLERY_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_DLC_GRP00",
+      "title": "DLC Visibility Group 0 (316440..316445)",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 0,
+      "weapon_ids": [
+        0,
+        5
+      ],
+      "weather": "clear",
+      "dlc_ids": [
+        316440,
+        316441,
+        316442,
+        316443,
+        316444,
+        316445
+      ],
+      "dlc_visibility_check": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "dlc_grp0",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "dlc_visibility_audit",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "DLC_LIST_VISIBLE",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_DLC_GRP01",
+      "title": "DLC Visibility Group 1 (316446..316821)",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 1,
+      "weapon_ids": [
+        1,
+        6
+      ],
+      "weather": "clear",
+      "dlc_ids": [
+        316446,
+        316447,
+        316448,
+        316820,
+        316821
+      ],
+      "dlc_visibility_check": true,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "dlc_visibility_audit",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "DLC_LIST_VISIBLE",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_DLC_GRP02",
+      "title": "DLC Visibility Group 2 (316860..316864)",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 2,
+      "weapon_ids": [
+        2,
+        7
+      ],
+      "weather": "clear",
+      "dlc_ids": [
+        316860,
+        316861,
+        316862,
+        316863,
+        316864
+      ],
+      "dlc_visibility_check": true,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "dlc_visibility_audit",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "DLC_LIST_VISIBLE",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_DLC_GRP03",
+      "title": "DLC Visibility Group 3 (316865..316869)",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 3,
+      "weapon_ids": [
+        3,
+        8
+      ],
+      "weather": "clear",
+      "dlc_ids": [
+        316865,
+        316866,
+        316867,
+        316868,
+        316869
+      ],
+      "dlc_visibility_check": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "dlc_grp3",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "dlc_visibility_audit",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "DLC_LIST_VISIBLE",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_OVERLAY_316869E",
+      "title": "316869E.bin Overlay & Japanese Voice DLC Audit",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        11
+      ],
+      "weather": "clear",
+      "dlc_ids": [
+        316869
+      ],
+      "dlc_visibility_check": true,
+      "overlay_316869e_check": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "overlay_316869e",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "overlay_316869e_audit",
+        "dlc_visibility_audit",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "DLC_LIST_VISIBLE",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_2P_00",
+      "title": "2P Split-Screen 虎牢关之战",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "2p",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        11
+      ],
+      "weather": "clear",
+      "dxvk_oracle": true,
+      "oracle_tag": "split_2p_00",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "two_player_split_check",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_2P_01",
+      "title": "2P Split-Screen 赤壁之战",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "2p",
+      "stage_id": 9,
+      "officer_id": 5,
+      "weapon_ids": [
+        5,
+        6
+      ],
+      "weather": "fire_night",
+      "dxvk_oracle": true,
+      "oracle_tag": "split_2p_01",
+      "frame_budget": {
+        "combat_frames": 900,
+        "nav_max_frames": 450,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 1830
+      },
+      "nav_timeout_frames": 450,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "two_player_split_check",
+        "combat_patrol_cycle",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_S3B_OMP1",
+      "title": "S3b XL Combat ForceOMP1 (OMP_NUM_THREADS=1)",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "s3b",
+      "stage_id": 230,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        81
+      ],
+      "weather": "night",
+      "omp_threads": 1,
+      "is_benchmark": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "s3b_omp1",
+      "frame_budget": {
+        "combat_frames": 1800,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 2780
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_NEW_C01_LUBU",
+      "title": "NEW-C01 Lu Bu 3D Cutscene Artifact Regression",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 231,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        0
+      ],
+      "weather": "dusk",
+      "is_benchmark": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "new_c01_lubu_cutscene",
+      "frame_budget": {
+        "combat_frames": 1200,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 2180
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "CUTSCENE_3D",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ],
+      "notes": "Guards against NEW-C01 eye/mouth block artifact and left shoulder pure-black triangle."
+    },
+    {
+      "scene_id": "SP_RSS_SOAK_10",
+      "title": "Single-Process 10-Battle RSS Slope Soak",
+      "tier": "nightly",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 10,
+      "weapon_ids": [
+        10,
+        0
+      ],
+      "weather": "clear",
+      "battle_count": 10,
+      "is_soak": true,
+      "dxvk_oracle": false,
+      "frame_budget": {
+        "combat_frames": 9000,
+        "nav_max_frames": 600,
+        "load_max_frames": 600,
+        "results_frames": 900,
+        "total_frames": 11100
+      },
+      "nav_timeout_frames": 600,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "ambition_chain_battles",
+        "combat_patrol_cycle",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    },
+    {
+      "scene_id": "SP_HULAO_1K_BENCH",
+      "title": "Hulao Gate 1000-Soldier Peak Benchmark",
+      "tier": "quick",
+      "category": "challenge_dlc_special",
+      "mode": "free",
+      "stage_id": 1,
+      "officer_id": 16,
+      "weapon_ids": [
+        16,
+        10
+      ],
+      "weather": "clear",
+      "difficulty": 4,
+      "is_benchmark": true,
+      "dxvk_oracle": true,
+      "oracle_tag": "hulao_1k_bench",
+      "frame_budget": {
+        "combat_frames": 2400,
+        "nav_max_frames": 500,
+        "load_max_frames": 300,
+        "results_frames": 180,
+        "total_frames": 3380
+      },
+      "nav_timeout_frames": 500,
+      "actions": [
+        "nav_to_prep",
+        "set_prep_slots",
+        "start_battle",
+        "combat_patrol_cycle",
+        "camera_sweep_360",
+        "capture_oracle_frame",
+        "force_victory",
+        "wait_results"
+      ],
+      "expected_states": [
+        "PREP_SCREEN",
+        "COMBAT_ACTIVE",
+        "RESULTS_SCREEN"
+      ]
+    }
+  ]
+}

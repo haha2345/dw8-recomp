@@ -1,0 +1,66 @@
+{
+  "schema_version": "dw8-bot-catalog-index/v1",
+  "canonical_ids_fixture": "tests/fixtures/dw8_canonical_ids.json",
+  "total_scenes": 280,
+  "quick_count": 24,
+  "nightly_count": 256,
+  "dxvk_oracle_count": 50,
+  "quick_scene_ids": [
+    "OFF_00",
+    "OFF_05",
+    "OFF_10",
+    "OFF_16",
+    "WSWAP_00",
+    "WSWAP_19",
+    "STG_001",
+    "STG_009",
+    "STG_015",
+    "STG_012",
+    "STG_052",
+    "STG_031",
+    "STY_00_Wei_Hist_01",
+    "STY_03_Wu_Hist_01",
+    "STY_06_Shu_Hist_01",
+    "STY_14_LuBu_Hist_01",
+    "AMB_00_Camp_Tongquetai",
+    "SP_CHG_00",
+    "SP_DLC_GRP00",
+    "SP_OVERLAY_316869E",
+    "SP_2P_00",
+    "SP_S3B_OMP1",
+    "SP_NEW_C01_LUBU",
+    "SP_HULAO_1K_BENCH"
+  ],
+  "suites": [
+    {
+      "file": "01_officers.json",
+      "category": "officer",
+      "count": 82
+    },
+    {
+      "file": "02_weapon_swaps.json",
+      "category": "weapon_swap",
+      "count": 20
+    },
+    {
+      "file": "03_stage_weather.json",
+      "category": "stage_weather",
+      "count": 130
+    },
+    {
+      "file": "04_story_if_fmv.json",
+      "category": "story_if_fmv",
+      "count": 18
+    },
+    {
+      "file": "05_ambition.json",
+      "category": "ambition",
+      "count": 12
+    },
+    {
+      "file": "06_challenge_dlc_special.json",
+      "category": "challenge_dlc_special",
+      "count": 18
+    }
+  ]
+}
