@@ -9,6 +9,9 @@
 #include "dw8_telemetry.h"
 #include "dw8_sched.h"
 #include "../sim/y700_sim.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -105,6 +108,11 @@ static void warn_sysfs_eacces_once(const char *path, int err) {
 }
 
 static uint64_t tel_monotonic_ns(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_clock_ns) {
+        return dw8_det_clock_ns();
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
@@ -562,23 +570,43 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
     pthread_mutex_lock(&g_tel_mtx);
     (void)probe_athermal_locked();
     snap.sample_count = g_latest.sample_count + 1ull;
-    new_gov = evaluate_governor_locked(&snap);
-    gov_changed = (memcmp(&new_gov, &g_gov_state, sizeof(new_gov)) != 0) || (snap.sample_count == 1ull);
-    g_gov_state = new_gov;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    const int det_frozen = (dw8_det_is_enabled && dw8_det_is_enabled()) ? 1 : 0;
+    if (det_frozen) {
+        /* RT-C05: Freeze dynamic thermal/power governor tier switching under DW8_DETERMINISTIC=1 */
+        new_gov     = g_gov_state;
+        gov_changed = 0;
+    } else
+#endif
+    {
+        new_gov = evaluate_governor_locked(&snap);
+        gov_changed = (memcmp(&new_gov, &g_gov_state, sizeof(new_gov)) != 0) || (snap.sample_count == 1ull);
+        g_gov_state = new_gov;
+    }
     snap.governor = new_gov;
     g_latest = snap;
     cb = g_gov_cb;
     cb_user = g_gov_user;
     int should_log_tel = 0;
-    if (g_last_tel_log_ns == 0ull ||
-        (snap.timestamp_ns > g_last_tel_log_ns && (snap.timestamp_ns - g_last_tel_log_ns) >= 1000000000ull)) {
-        g_last_tel_log_ns = snap.timestamp_ns;
-        should_log_tel = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (!det_frozen)
+#endif
+    {
+        if (g_last_tel_log_ns == 0ull ||
+            (snap.timestamp_ns > g_last_tel_log_ns && (snap.timestamp_ns - g_last_tel_log_ns) >= 1000000000ull)) {
+            g_last_tel_log_ns = snap.timestamp_ns;
+            should_log_tel = 1;
+        }
     }
     pthread_mutex_unlock(&g_tel_mtx);
 
-    dw8_sched_set_gpu_busy_pct(snap.gpu_busy_pct);
-    dw8_sched_set_prefer_power_efficiency(new_gov.prefer_power_efficiency);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (!det_frozen)
+#endif
+    {
+        dw8_sched_set_gpu_busy_pct(snap.gpu_busy_pct);
+        dw8_sched_set_prefer_power_efficiency(new_gov.prefer_power_efficiency);
+    }
 
     if (should_log_tel) {
         const char *lvl = "NORMAL";
@@ -694,6 +722,12 @@ static void *telemetry_poller_main(void *arg) {
 
 int dw8_telemetry_start_poller(uint32_t interval_ms) {
     (void)dw8_telemetry_init();
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+        /* RT-C05: Freeze 250ms background polling thread under DW8_DETERMINISTIC=1 */
+        return 0;
+    }
+#endif
     if (interval_ms == 0u) interval_ms = DW8_TELEMETRY_DEFAULT_POLL_MS;
     if (interval_ms < DW8_TELEMETRY_MIN_POLL_MS) interval_ms = DW8_TELEMETRY_MIN_POLL_MS;
     if (interval_ms > DW8_TELEMETRY_MAX_POLL_MS) interval_ms = DW8_TELEMETRY_MAX_POLL_MS;

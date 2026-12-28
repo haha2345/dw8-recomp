@@ -17,6 +17,9 @@
 #include "../core/dispatch.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <pthread.h>
 #include <stdio.h>
@@ -178,6 +181,72 @@ static uint32_t g_peak_frame_draws = 0;
 static uint32_t g_peak_frame_num   = 0;
 static uint64_t g_stat_state_calls = 0;
 static uint64_t g_stat_state_hits  = 0;
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+extern void dw8_faudio_det_pump_frame(uint32_t samples) __attribute__((weak));
+extern int  dw8_probe_current_state(uint32_t *out_draws) __attribute__((weak));
+
+#define DW8_D3D9_DET_SHADER_MAP_CAP 4096u
+typedef struct {
+    uint32_t shader_va;
+    uint64_t bc_hash64;
+} dw8_d3d9_det_shader_slot_t;
+
+static dw8_d3d9_det_shader_slot_t g_d3d9_det_shaders[DW8_D3D9_DET_SHADER_MAP_CAP];
+
+static uint32_t d3d9_det_sm3_dword_len(const uint32_t *p) {
+    if (!p) return 0u;
+    uint32_t i = 1u;
+    while (i < 16384u) {
+        uint32_t tok = p[i];
+        if (tok == 0x0000FFFFu) return i + 1u;
+        if ((tok & 0x0000FFFFu) == 0x0000FFFEu) {
+            uint32_t cdwords = (tok >> 16) & 0x7FFFu;
+            i += 1u + cdwords;
+        } else {
+            i += 1u;
+        }
+    }
+    return 1u;
+}
+
+static void d3d9_det_register_shader_bc(uint32_t shader_va, uint32_t func_va) {
+    if (!shader_va || !(dw8_det_is_enabled && dw8_det_is_enabled())) return;
+    uint64_t h = (uint64_t)shader_va;
+    if (func_va && g_dw8_mem_base && dw8_mem_is_committed(func_va, 8u) && dw8_det_fnv1a64_update) {
+        const uint32_t *bc = (const uint32_t *)DW8_PTR(func_va);
+        uint32_t dwords = d3d9_det_sm3_dword_len(bc);
+        if (dwords > 0u && dw8_mem_is_committed(func_va, dwords * 4u)) {
+            h = dw8_det_fnv1a64_update(DW8_DET_FNV1A64_OFFSET_BASIS, bc, (size_t)dwords * 4u);
+        }
+    }
+    uint32_t idx = ((shader_va >> 4) * 2654435761u) & (DW8_D3D9_DET_SHADER_MAP_CAP - 1u);
+    for (uint32_t step = 0u; step < DW8_D3D9_DET_SHADER_MAP_CAP; ++step) {
+        uint32_t pos = (idx + step) & (DW8_D3D9_DET_SHADER_MAP_CAP - 1u);
+        if (g_d3d9_det_shaders[pos].shader_va == 0u ||
+            g_d3d9_det_shaders[pos].shader_va == shader_va) {
+            g_d3d9_det_shaders[pos].shader_va = shader_va;
+            g_d3d9_det_shaders[pos].bc_hash64 = h;
+            return;
+        }
+    }
+}
+
+static uint64_t d3d9_det_lookup_shader_tok(uint32_t shader_va) {
+    if (shader_va == 0u) return 0ULL;
+    uint32_t idx = ((shader_va >> 4) * 2654435761u) & (DW8_D3D9_DET_SHADER_MAP_CAP - 1u);
+    for (uint32_t step = 0u; step < DW8_D3D9_DET_SHADER_MAP_CAP; ++step) {
+        uint32_t pos = (idx + step) & (DW8_D3D9_DET_SHADER_MAP_CAP - 1u);
+        if (g_d3d9_det_shaders[pos].shader_va == shader_va) {
+            return g_d3d9_det_shaders[pos].bc_hash64;
+        }
+        if (g_d3d9_det_shaders[pos].shader_va == 0u) {
+            break;
+        }
+    }
+    return (uint64_t)shader_va;
+}
+#endif
 
 static float    g_stub_clip_planes[8][4];
 static uint16_t g_stub_gamma_ramp[3][256];
@@ -4851,6 +4920,9 @@ static void dev_CreateVertexShader(CPU *c) {
     if (dw8_dxvk_active_fast()) {
         uint32_t vs_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_vertex_shader(self, func, &vs_va);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        d3d9_det_register_shader_bc(vs_va, func);
+#endif
         if (out) wr32(out, vs_va);
         DW8_RET_STDCALL(c, 3, hr);
         return;
@@ -4876,11 +4948,19 @@ static void dev_CreateVertexShader(CPU *c) {
         dw8_vk_create_shader(vs_va, bc, bc_dwords, 0);
     }
 #endif
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    d3d9_det_register_shader_bc(vs_va, func);
+#endif
     if (out) wr32(out, vs_va);
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetVertexShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), vs = DW8_ARG(c, 1);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_shader_bind) {
+        dw8_det_record_shader_bind(0, d3d9_det_lookup_shader_tok(vs));
+    }
+#endif
     pthread_mutex_lock(&g_sc_mtx);
     int can_cache = d3d9_sc_ready_locked(self);
     uint64_t saved_epoch = g_sc.epoch;
@@ -4950,6 +5030,9 @@ static void dev_CreatePixelShader(CPU *c) {
     if (dw8_dxvk_active_fast()) {
         uint32_t ps_va = 0;
         uint32_t hr = dw8_dxvk_dev_create_pixel_shader(self, func, &ps_va);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        d3d9_det_register_shader_bc(ps_va, func);
+#endif
         if (out) wr32(out, ps_va);
         DW8_RET_STDCALL(c, 3, hr);
         return;
@@ -4975,11 +5058,19 @@ static void dev_CreatePixelShader(CPU *c) {
         dw8_vk_create_shader(ps_va, bc, bc_dwords, 1);
     }
 #endif
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    d3d9_det_register_shader_bc(ps_va, func);
+#endif
     if (out) wr32(out, ps_va);
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }
 static void dev_SetPixelShader(CPU *c) {
     uint32_t self = DW8_ARG(c, 0), ps = DW8_ARG(c, 1);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_shader_bind) {
+        dw8_det_record_shader_bind(1, d3d9_det_lookup_shader_tok(ps));
+    }
+#endif
     pthread_mutex_lock(&g_sc_mtx);
     int can_cache = d3d9_sc_ready_locked(self);
     uint64_t saved_epoch = g_sc.epoch;
@@ -5262,6 +5353,11 @@ static void dev_CreateQuery(CPU *c) {
 
 static void dev_DrawPrimitive(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_draw) {
+        dw8_det_record_draw(DW8_ARG(c, 1), DW8_ARG(c, 3));
+    }
+#endif
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 4, dw8_dxvk_dev_draw_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2), DW8_ARG(c, 3)));
@@ -5276,6 +5372,11 @@ static void dev_DrawPrimitive(CPU *c) {
 }
 static void dev_DrawIndexedPrimitive(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_draw) {
+        dw8_det_record_draw(DW8_ARG(c, 1), DW8_ARG(c, 6));
+    }
+#endif
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (dw8_dxvk_active_fast()) {
         DW8_RET_STDCALL(c, 7, dw8_dxvk_dev_draw_indexed_primitive(DW8_ARG(c, 0), DW8_ARG(c, 1), (int32_t)DW8_ARG(c, 2),
@@ -5292,6 +5393,11 @@ static void dev_DrawIndexedPrimitive(CPU *c) {
 }
 static void dev_DrawPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_draw) {
+        dw8_det_record_draw(DW8_ARG(c, 1), DW8_ARG(c, 2));
+    }
+#endif
     /* Per D3D9 spec, DrawPrimitiveUP resets StreamSource[0] to NULL */
     pthread_mutex_lock(&g_sc_mtx);
     g_sc.stream_valid &= (uint16_t)~1u;
@@ -5319,6 +5425,11 @@ static void dev_DrawPrimitiveUP(CPU *c) {
 }
 static void dev_DrawIndexedPrimitiveUP(CPU *c) {
     __atomic_fetch_add(&g_draws_this_frame, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_record_draw) {
+        dw8_det_record_draw(DW8_ARG(c, 1), DW8_ARG(c, 4));
+    }
+#endif
     /* Per D3D9 spec, DrawIndexedPrimitiveUP resets StreamSource[0] and Indices to NULL */
     pthread_mutex_lock(&g_sc_mtx);
     g_sc.stream_valid &= (uint16_t)~1u;
@@ -5386,6 +5497,28 @@ static void dev_Present(CPU *c) {
 #elif defined(DW8_ENABLE_VK_ADRENO)
     if (dw8_vk_active_fast()) {
         dw8_vk_present_frame(DW8_ARG(c, 1), DW8_ARG(c, 2), frame);
+    }
+#endif
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+        if (dw8_det_k32_wait_workers_quiescent) {
+            dw8_det_k32_wait_workers_quiescent();
+        }
+        if (dw8_faudio_det_pump_frame) {
+            dw8_faudio_det_pump_frame(DW8_DET_FAUDIO_SAMPLES_PER_FRAME);
+        }
+        if (dw8_det_k32_wait_workers_quiescent) {
+            dw8_det_k32_wait_workers_quiescent();
+        }
+        uint32_t det_world_state = dw8_probe_current_state ? (uint32_t)dw8_probe_current_state(NULL) : 0u;
+        if (dw8_det_on_present) {
+            dw8_det_on_present(det_world_state, fdraws, g_stat_ib, NULL);
+        }
+        if (!(g_d3d9_max_frames > 0 && frame >= g_d3d9_max_frames)) {
+            if (dw8_det_k32_on_frame_advance && dw8_det_get_frame_idx) {
+                dw8_det_k32_on_frame_advance(dw8_det_get_frame_idx());
+            }
+        }
     }
 #endif
     if (g_frame_csv) {
@@ -6121,4 +6254,7 @@ void dw8_d3d9_shutdown(void) {
     g_last_frame_draws = 0;
     g_peak_frame_draws = 0;
     g_peak_frame_num   = 0;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    memset(g_d3d9_det_shaders, 0, sizeof(g_d3d9_det_shaders));
+#endif
 }

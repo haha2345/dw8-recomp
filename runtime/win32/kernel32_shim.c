@@ -17,6 +17,9 @@
 #include "../core/mem.h"
 #include "../hooks/dw8_hooks.h"
 #include "../sim/y700_sim.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <ctype.h>
 #include <dirent.h>
@@ -328,10 +331,20 @@ void dw8_guid_format(const dw8_guid_t *g, char *buf, size_t cap) {
              g->data4[4], g->data4[5], g->data4[6], g->data4[7]);
 }
 
-uint64_t dw8_monotonic_ms(void) {
+static uint64_t raw_monotonic_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
+uint64_t dw8_monotonic_ms(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_get_tick_count_ms) {
+        if (dw8_det_k32_poll_tick) dw8_det_k32_poll_tick();
+        return (uint64_t)dw8_det_get_tick_count_ms();
+    }
+#endif
+    return raw_monotonic_ms();
 }
 
 static uint64_t unix_to_filetime(time_t sec, long nsec) {
@@ -556,7 +569,7 @@ typedef struct {
     uint64_t mtime;
 } kobj_find_item_t;
 
-typedef struct {
+typedef struct kobj_s {
     hobj_kind_t kind;
     int         in_use;
     int         closed;
@@ -614,6 +627,16 @@ typedef struct {
             uint32_t        open_handles;
             int             priority;
             pid_t           ktid;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            int             det_registered;
+            int             det_busy;
+            int             det_cs_blocked;
+            int             det_sleep_parked;
+            int             det_multi_parked;
+            uint32_t        det_quiesce_yields;
+            uint64_t        det_wake_frame;
+            struct kobj_s  *det_wait_obj;
+#endif
         } thread;
         struct {
             kobj_find_item_t *items;
@@ -630,6 +653,559 @@ typedef struct {
 static pthread_mutex_t g_htbl_lock = PTHREAD_MUTEX_INITIALIZER;
 static kobj_t g_htbl[DW8_MAX_HANDLES];
 static _Thread_local kobj_t *g_tls_thread_obj = NULL;
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+/* ============================================================================
+ * Deterministic Cooperative Guest Scheduler & Frame Quiescence (M3.3 / RT-C05)
+ *
+ * Leaf-lock rule: g_det_sync_mtx is NEVER held while locking g_htbl_lock or any
+ * obj->u.*.mtx. g_det_busy_workers is strictly sum(w->u.thread.det_busy) across
+ * g_det_workers[], making counter drift/underflow/token leaks impossible.
+ * Under DW8_DET_VCOMP_SERIAL=1 (default for DW8_DETERMINISTIC=1), guest x86
+ * threads hold a single cooperative execution token selected deterministically
+ * in ascending-tid round-robin order, eliminating non-atomic 0x00AAF1B4 LCG and
+ * KTGL _beginthreadex combat-pool races while leaving native Vulkan/FFmpeg
+ * threads completely unthrottled.
+ * ============================================================================ */
+#define DW8_DET_MAX_WORKERS 256u
+
+static pthread_mutex_t   g_det_sync_mtx          = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t    g_det_quiesce_cv;
+static pthread_cond_t    g_det_wake_cv;
+static pthread_cond_t    g_det_exec_cv;
+static pthread_once_t    g_det_sync_cv_once      = PTHREAD_ONCE_INIT;
+static int32_t           g_det_busy_workers      = 0;
+static int               g_det_quiescing         = 0;
+static int               g_det_exec_held         = 0;
+static uint32_t          g_det_last_exec_key     = 0u;
+static int               g_det_main_active       = 0;
+static int               g_det_main_parked       = 0;
+static int32_t           g_det_main_waiting      = 0;
+static uint64_t          g_det_main_sleep_frame  = ~0ULL;
+static uint32_t          g_det_main_idle_sleeps  = 0u;
+static uint64_t          g_det_signal_epoch      = 1ULL;
+static kobj_t           *g_det_workers[DW8_DET_MAX_WORKERS];
+static uint32_t          g_det_worker_count      = 0u;
+
+static _Thread_local int      g_tls_det_is_main_guest = 0;
+static _Thread_local int      g_tls_det_is_worker     = 0;
+static _Thread_local int      g_tls_det_holds_exec    = 0;
+static _Thread_local uint32_t g_tls_det_zero_polls    = 0u;
+
+static void det_k32_worker_sleep_park(uint32_t ms);
+static void det_k32_main_sleep_yield(uint32_t ms);
+
+static void det_sync_init_cv_once(void) {
+    init_monotonic_cond(&g_det_quiesce_cv);
+    init_monotonic_cond(&g_det_wake_cv);
+    init_monotonic_cond(&g_det_exec_cv);
+}
+
+static inline void det_sync_ensure_cv_init(void) {
+    pthread_once(&g_det_sync_cv_once, det_sync_init_cv_once);
+}
+
+static inline int det_k32_enabled(void) {
+    return (dw8_det_is_enabled && dw8_det_is_enabled()) ? 1 : 0;
+}
+
+static inline int det_k32_serial_enabled(void) {
+    if (!det_k32_enabled()) return 0;
+    if (dw8_det_vcomp_serial_enabled) return dw8_det_vcomp_serial_enabled() ? 1 : 0;
+    return 1;
+}
+
+static inline uint64_t det_k32_cur_frame(void) {
+    return dw8_det_get_frame_idx ? dw8_det_get_frame_idx() : 0ULL;
+}
+
+static inline uint64_t det_k32_ms_to_frames(uint32_t ms) {
+    return (ms <= 16u) ? 1ULL : ((uint64_t)(ms + 16u) / 17ULL);
+}
+
+static void det_k32_set_thread_busy_locked(kobj_t *thr, int busy) {
+    if (!thr || thr->kind != HOBJ_THREAD || !thr->u.thread.det_registered) return;
+    int b = busy ? 1 : 0;
+    if (thr->u.thread.det_busy != b) {
+        thr->u.thread.det_busy = b;
+        g_det_busy_workers += b ? 1 : -1;
+        if (g_det_busy_workers <= 0) {
+            g_det_busy_workers = 0;
+            pthread_cond_broadcast(&g_det_quiesce_cv);
+        }
+        pthread_cond_broadcast(&g_det_exec_cv);
+    }
+}
+
+static void det_k32_register_worker(kobj_t *thr, int initially_busy) {
+    if (!thr || thr->kind != HOBJ_THREAD || !det_k32_enabled()) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (!thr->u.thread.det_registered && g_det_worker_count < DW8_DET_MAX_WORKERS) {
+        uint32_t tid = thr->u.thread.tid;
+        uint32_t pos = g_det_worker_count;
+        while (pos > 0u && g_det_workers[pos - 1u]->u.thread.tid > tid) {
+            g_det_workers[pos] = g_det_workers[pos - 1u];
+            pos--;
+        }
+        g_det_workers[pos] = thr;
+        g_det_worker_count++;
+        thr->u.thread.det_registered   = 1;
+        thr->u.thread.det_busy         = 0;
+        thr->u.thread.det_cs_blocked   = 0;
+        thr->u.thread.det_sleep_parked   = 0;
+        thr->u.thread.det_multi_parked   = 0;
+        thr->u.thread.det_quiesce_yields = 0u;
+        thr->u.thread.det_wake_frame     = 0ULL;
+        thr->u.thread.det_wait_obj     = NULL;
+    }
+    if (initially_busy) {
+        det_k32_set_thread_busy_locked(thr, 1);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static void det_k32_unregister_worker(kobj_t *thr) {
+    if (!thr || thr->kind != HOBJ_THREAD) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (thr->u.thread.det_registered) {
+        det_k32_set_thread_busy_locked(thr, 0);
+        thr->u.thread.det_cs_blocked   = 0;
+        thr->u.thread.det_sleep_parked   = 0;
+        thr->u.thread.det_multi_parked   = 0;
+        thr->u.thread.det_quiesce_yields = 0u;
+        thr->u.thread.det_wake_frame     = 0ULL;
+        thr->u.thread.det_wait_obj     = NULL;
+        for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+            if (g_det_workers[i] == thr) {
+                for (uint32_t j = i; j + 1u < g_det_worker_count; ++j) {
+                    g_det_workers[j] = g_det_workers[j + 1u];
+                }
+                g_det_worker_count--;
+                break;
+            }
+        }
+        thr->u.thread.det_registered = 0;
+        pthread_cond_broadcast(&g_det_exec_cv);
+        pthread_cond_broadcast(&g_det_quiesce_cv);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+/* Returns 0xFFFFFFFFu if no guest thread is eligible, 0u for DW8_Main, or worker tid. */
+static uint32_t det_exec_pick_next_locked(void) {
+    uint32_t first_any   = 0xFFFFFFFFu;
+    uint32_t first_after = 0xFFFFFFFFu;
+
+    if (g_det_main_active && !g_det_main_parked) {
+        first_any = 0u;
+    }
+    for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+        kobj_t *w = g_det_workers[i];
+        if (w->u.thread.det_busy && !w->u.thread.det_cs_blocked && !w->u.thread.exited) {
+            uint32_t k = w->u.thread.tid;
+            if (first_any == 0xFFFFFFFFu) first_any = k;
+            if (k > g_det_last_exec_key) {
+                first_after = k;
+                break;
+            }
+        }
+    }
+    return (first_after != 0xFFFFFFFFu) ? first_after : first_any;
+}
+
+static inline uint32_t det_exec_my_key(void) {
+    if (g_tls_det_is_main_guest) return 0u;
+    if (g_tls_thread_obj && g_tls_thread_obj->kind == HOBJ_THREAD) {
+        return g_tls_thread_obj->u.thread.tid;
+    }
+    return 0xFFFFFFFEu;
+}
+
+static void det_exec_release_locked(void) {
+    if (g_tls_det_holds_exec) {
+        g_tls_det_holds_exec = 0;
+        g_det_last_exec_key  = det_exec_my_key();
+        g_det_exec_held      = 0;
+        pthread_cond_broadcast(&g_det_exec_cv);
+    }
+}
+
+static void det_exec_acquire(void) {
+    if (!det_k32_serial_enabled()) return;
+    if (!g_tls_det_is_main_guest && !g_tls_det_is_worker) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_cs_blocked   = 0;
+        g_tls_thread_obj->u.thread.det_sleep_parked = 0;
+        g_tls_thread_obj->u.thread.det_multi_parked = 0;
+        g_tls_thread_obj->u.thread.det_wait_obj     = NULL;
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+    } else if (g_tls_det_is_main_guest) {
+        g_det_main_parked = 0;
+    }
+    if (!g_tls_det_holds_exec) {
+        uint32_t my_key = det_exec_my_key();
+        while (!dw8_win32_is_shutting_down()) {
+            if (!g_det_exec_held && det_exec_pick_next_locked() == my_key) {
+                g_det_exec_held      = 1;
+                g_tls_det_holds_exec = 1;
+                break;
+            }
+            pthread_cond_wait(&g_det_exec_cv, &g_det_sync_mtx);
+        }
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static inline void det_k32_ensure_worker_exec(void) {
+    if (DW8_UNLIKELY(g_tls_det_is_worker && !g_tls_det_holds_exec && det_k32_serial_enabled())) {
+        det_exec_acquire();
+    } else if (DW8_UNLIKELY(g_tls_det_is_worker && det_k32_enabled() &&
+                            g_tls_thread_obj && !g_tls_thread_obj->u.thread.det_busy)) {
+        pthread_mutex_lock(&g_det_sync_mtx);
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+        pthread_mutex_unlock(&g_det_sync_mtx);
+    }
+}
+
+static void det_k32_note_worker_progress(void) {
+    if (DW8_UNLIKELY(det_k32_enabled() && (g_tls_det_is_worker || g_tls_det_is_main_guest))) {
+        pthread_mutex_lock(&g_det_sync_mtx);
+        if (g_det_quiescing) {
+            for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+                g_det_workers[i]->u.thread.det_quiesce_yields = 0u;
+            }
+        }
+        pthread_mutex_unlock(&g_det_sync_mtx);
+    }
+}
+
+static void det_exec_yield(void) {
+    if (!det_k32_enabled()) return;
+    if (!g_tls_det_is_main_guest && !g_tls_det_is_worker) return;
+    int serial = det_k32_serial_enabled();
+    if (serial && !g_tls_det_holds_exec) {
+        det_exec_acquire();
+        return;
+    }
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_det_quiescing && g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_quiesce_yields++;
+        if (g_tls_thread_obj->u.thread.det_quiesce_yields >= 128u) {
+            uint64_t target_f = det_k32_cur_frame() + 1ULL;
+            g_tls_thread_obj->u.thread.det_quiesce_yields = 0u;
+            g_tls_thread_obj->u.thread.det_sleep_parked   = 1;
+            g_tls_thread_obj->u.thread.det_wake_frame     = target_f;
+            det_k32_set_thread_busy_locked(g_tls_thread_obj, 0);
+            if (serial) det_exec_release_locked();
+            while (g_tls_thread_obj->u.thread.det_sleep_parked &&
+                   det_k32_cur_frame() < target_f &&
+                   g_det_main_waiting == 0 &&
+                   !dw8_win32_is_shutting_down()) {
+                pthread_cond_wait(&g_det_wake_cv, &g_det_sync_mtx);
+            }
+            g_tls_thread_obj->u.thread.det_sleep_parked = 0;
+            g_tls_thread_obj->u.thread.det_wake_frame   = 0ULL;
+            det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+            if (serial) {
+                uint32_t my_key = det_exec_my_key();
+                while (!dw8_win32_is_shutting_down()) {
+                    if (!g_det_exec_held && det_exec_pick_next_locked() == my_key) {
+                        g_det_exec_held      = 1;
+                        g_tls_det_holds_exec = 1;
+                        break;
+                    }
+                    pthread_cond_wait(&g_det_exec_cv, &g_det_sync_mtx);
+                }
+            }
+            pthread_mutex_unlock(&g_det_sync_mtx);
+            return;
+        }
+    }
+    if (!serial) {
+        pthread_mutex_unlock(&g_det_sync_mtx);
+        sched_yield();
+        return;
+    }
+    det_exec_release_locked();
+    uint32_t my_key = det_exec_my_key();
+    while (!dw8_win32_is_shutting_down()) {
+        if (!g_det_exec_held && det_exec_pick_next_locked() == my_key) {
+            g_det_exec_held      = 1;
+            g_tls_det_holds_exec = 1;
+            break;
+        }
+        pthread_cond_wait(&g_det_exec_cv, &g_det_sync_mtx);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+void dw8_det_k32_enter_main_guest(void) {
+    if (!det_k32_enabled()) return;
+    det_sync_ensure_cv_init();
+    g_tls_det_is_main_guest = 1;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    g_det_main_active  = 1;
+    g_det_main_parked  = 0;
+    g_det_main_waiting = 0;
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    if (det_k32_serial_enabled()) {
+        det_exec_acquire();
+    }
+}
+
+void dw8_det_k32_leave_main_guest(void) {
+    if (!g_tls_det_is_main_guest) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    det_exec_release_locked();
+    g_det_main_active  = 0;
+    g_det_main_parked  = 0;
+    g_det_main_waiting = 0;
+    pthread_cond_broadcast(&g_det_exec_cv);
+    pthread_cond_broadcast(&g_det_wake_cv);
+    pthread_cond_broadcast(&g_det_quiesce_cv);
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    g_tls_det_is_main_guest = 0;
+}
+
+static uint64_t det_k32_get_signal_epoch(void) {
+    return __atomic_load_n(&g_det_signal_epoch, __ATOMIC_ACQUIRE);
+}
+
+static void det_k32_prewake_obj(kobj_t *wait_obj, uint32_t max_to_wake) {
+    if (!det_k32_enabled() || !wait_obj || max_to_wake == 0u) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    uint32_t woken = 0u;
+    for (uint32_t i = 0u; i < g_det_worker_count && woken < max_to_wake; ++i) {
+        kobj_t *w = g_det_workers[i];
+        if (w->u.thread.det_wait_obj == wait_obj) {
+            w->u.thread.det_wait_obj   = NULL;
+            w->u.thread.det_wake_frame = 0ULL;
+            det_k32_set_thread_busy_locked(w, 1);
+            woken++;
+        }
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static void det_k32_bump_signal_epoch(void) {
+    if (!det_k32_enabled()) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    __atomic_add_fetch(&g_det_signal_epoch, 1ULL, __ATOMIC_RELEASE);
+    for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+        kobj_t *w = g_det_workers[i];
+        if (w->u.thread.det_multi_parked) {
+            w->u.thread.det_multi_parked = 0;
+            det_k32_set_thread_busy_locked(w, 1);
+        }
+    }
+    pthread_cond_broadcast(&g_det_wake_cv);
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static void det_k32_on_msg_wait_poll_idle(void) {
+    if (!det_k32_enabled()) return;
+    if (g_tls_det_is_worker) {
+        det_k32_worker_sleep_park(16u);
+    } else if (g_tls_det_is_main_guest) {
+        det_k32_main_sleep_yield(0u);
+    }
+}
+
+static void det_k32_zero_wait_poll_yield(void) {
+    if (!det_k32_serial_enabled()) return;
+    if (!g_tls_det_is_worker && !g_tls_det_is_main_guest) return;
+    if (((++g_tls_det_zero_polls) & 15u) == 0u) {
+        if (g_tls_det_is_main_guest) {
+            det_k32_main_sleep_yield(0u);
+        } else {
+            det_exec_yield();
+        }
+    }
+}
+
+void dw8_det_k32_poll_tick(void) {
+    if (DW8_UNLIKELY(det_k32_serial_enabled() && (g_tls_det_is_main_guest || g_tls_det_is_worker))) {
+        if (((++g_tls_det_zero_polls) & 255u) == 0u) {
+            if (g_tls_det_is_main_guest) {
+                det_k32_main_sleep_yield(0u);
+            } else {
+                det_exec_yield();
+            }
+        }
+    }
+}
+
+static void det_k32_park_on_single_obj(kobj_t *wait_obj, uint64_t deadline_frame, int first_enter) {
+    if (!det_k32_enabled()) return;
+    if (!g_tls_det_is_main_guest && !g_tls_det_is_worker) return;
+    det_sync_ensure_cv_init();
+    g_tls_det_zero_polls = 0u;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_tls_det_is_main_guest) {
+        if (first_enter) {
+            g_det_main_waiting++;
+            for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+                kobj_t *w = g_det_workers[i];
+                if (w->u.thread.det_sleep_parked) {
+                    w->u.thread.det_sleep_parked = 0;
+                    det_k32_set_thread_busy_locked(w, 1);
+                }
+            }
+            pthread_cond_broadcast(&g_det_wake_cv);
+        }
+        g_det_main_parked = 1;
+        det_exec_release_locked();
+    } else if (g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_wait_obj   = wait_obj;
+        g_tls_thread_obj->u.thread.det_wake_frame = deadline_frame;
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 0);
+        det_exec_release_locked();
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static void det_k32_unpark_before_obj_unlock(void) {
+    if (!det_k32_enabled()) return;
+    if (!g_tls_det_is_main_guest && !g_tls_det_is_worker) return;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_tls_det_is_main_guest) {
+        if (g_det_main_waiting > 0) g_det_main_waiting--;
+        g_det_main_parked = 0;
+        pthread_cond_broadcast(&g_det_exec_cv);
+    } else if (g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_wait_obj   = NULL;
+        g_tls_thread_obj->u.thread.det_wake_frame = 0ULL;
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+}
+
+static void det_k32_main_sleep_yield(uint32_t ms) {
+    (void)ms;
+    if (!det_k32_enabled() || !g_tls_det_is_main_guest) return;
+    g_tls_det_zero_polls = 0u;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    uint64_t cur_f = det_k32_cur_frame();
+    if (cur_f != g_det_main_sleep_frame) {
+        g_det_main_sleep_frame = cur_f;
+        g_det_main_idle_sleeps = 0u;
+    }
+    int should_yield = 0;
+    if (g_det_busy_workers > 0) {
+        g_det_main_idle_sleeps = 0u;
+        should_yield = 1;
+    } else {
+        g_det_main_idle_sleeps++;
+        if ((g_det_main_idle_sleeps & 31u) == 0u) {
+            __atomic_add_fetch(&g_det_signal_epoch, 1ULL, __ATOMIC_RELEASE);
+            for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+                kobj_t *w = g_det_workers[i];
+                if (w->u.thread.det_sleep_parked) {
+                    w->u.thread.det_sleep_parked = 0;
+                    w->u.thread.det_wake_frame   = 0ULL;
+                    det_k32_set_thread_busy_locked(w, 1);
+                    should_yield = 1;
+                } else if ((w->u.thread.det_wait_obj != NULL || w->u.thread.det_multi_parked) &&
+                           w->u.thread.det_wake_frame > 0ULL) {
+                    w->u.thread.det_multi_parked = 0;
+                    w->u.thread.det_wake_frame   = 0ULL;
+                    det_k32_set_thread_busy_locked(w, 1);
+                    should_yield = 1;
+                }
+            }
+            if (should_yield) {
+                pthread_cond_broadcast(&g_det_wake_cv);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    if (should_yield) {
+        if (det_k32_serial_enabled()) {
+            det_exec_yield();
+        } else {
+            dw8_det_k32_wait_workers_quiescent();
+        }
+    }
+}
+
+void dw8_det_k32_wait_workers_quiescent(void) {
+    if (!det_k32_enabled()) return;
+    if (g_tls_det_is_worker) return;
+    det_sync_ensure_cv_init();
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += 15;
+    int released_main = 0;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    g_det_quiescing = 1;
+    for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+        g_det_workers[i]->u.thread.det_quiesce_yields = 0u;
+    }
+    if (g_det_busy_workers > 0 && g_tls_det_is_main_guest) {
+        g_det_main_parked = 1;
+        det_exec_release_locked();
+        released_main = 1;
+    }
+    while (g_det_busy_workers > 0 && !dw8_win32_is_shutting_down()) {
+        if (pthread_cond_timedwait(&g_det_quiesce_cv, &g_det_sync_mtx, &ts) == ETIMEDOUT) {
+            fprintf(stderr, "[det] WARN: worker quiescence wait timed out (busy_workers=%d)\n",
+                    (int)g_det_busy_workers);
+            break;
+        }
+    }
+    g_det_quiescing = 0;
+    if (released_main) {
+        g_det_main_parked = 0;
+        pthread_cond_broadcast(&g_det_exec_cv);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    if (released_main) {
+        det_exec_acquire();
+    }
+}
+
+void dw8_det_k32_on_frame_advance(uint64_t new_frame_idx) {
+    if (!det_k32_enabled()) return;
+    if (g_tls_det_is_worker) return;
+    g_tls_det_zero_polls = 0u;
+    det_sync_ensure_cv_init();
+    int any_woken = 0;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    g_det_main_sleep_frame = new_frame_idx;
+    g_det_main_idle_sleeps = 0u;
+    __atomic_add_fetch(&g_det_signal_epoch, 1ULL, __ATOMIC_RELEASE);
+    for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+        kobj_t *w = g_det_workers[i];
+        if (w->u.thread.det_sleep_parked && w->u.thread.det_wake_frame <= new_frame_idx) {
+            w->u.thread.det_sleep_parked = 0;
+            w->u.thread.det_wake_frame   = 0ULL;
+            det_k32_set_thread_busy_locked(w, 1);
+            any_woken = 1;
+        } else if ((w->u.thread.det_wait_obj != NULL || w->u.thread.det_multi_parked) &&
+                   w->u.thread.det_wake_frame > 0ULL &&
+                   w->u.thread.det_wake_frame <= new_frame_idx) {
+            w->u.thread.det_multi_parked = 0;
+            det_k32_set_thread_busy_locked(w, 1);
+            any_woken = 1;
+        }
+    }
+    pthread_cond_broadcast(&g_det_wake_cv);
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    if (any_woken) {
+        dw8_det_k32_wait_workers_quiescent();
+    }
+}
+#endif
 
 static void file_finalize_before_close_locked(kobj_t *obj);
 
@@ -678,6 +1254,9 @@ static void kobj_destroy_locked(kobj_t *obj) {
         pthread_mutex_destroy(&obj->u.sem.mtx);
         pthread_cond_destroy(&obj->u.sem.cv);
     } else if (obj->kind == HOBJ_THREAD) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_unregister_worker(obj);
+#endif
         pthread_mutex_destroy(&obj->u.thread.mtx);
         pthread_cond_destroy(&obj->u.thread.cv);
     }
@@ -715,6 +1294,15 @@ static void htbl_release(kobj_t *obj) {
 }
 
 static void win32_wake_all_waiters(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    __atomic_add_fetch(&g_det_signal_epoch, 1ULL, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&g_det_exec_cv);
+    pthread_cond_broadcast(&g_det_wake_cv);
+    pthread_cond_broadcast(&g_det_quiesce_cv);
+    pthread_mutex_unlock(&g_det_sync_mtx);
+#endif
     pthread_mutex_lock(&g_htbl_lock);
     for (uint32_t i = 1; i < DW8_MAX_HANDLES; ++i) {
         kobj_t *obj = &g_htbl[i];
@@ -908,14 +1496,118 @@ static void guest_thread_release_resources(void) {
     }
 }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static void make_abs_timeout(struct timespec *ts, uint32_t ms);
+
+static void det_k32_worker_sleep_park(uint32_t ms) {
+    if (!det_k32_enabled() || !g_tls_det_is_worker || !g_tls_thread_obj) return;
+    g_tls_det_zero_polls = 0u;
+    det_sync_ensure_cv_init();
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_det_main_waiting > 0) {
+        pthread_mutex_unlock(&g_det_sync_mtx);
+        det_exec_yield();
+        return;
+    }
+    uint64_t target_f = det_k32_cur_frame() + det_k32_ms_to_frames(ms);
+    g_tls_thread_obj->u.thread.det_sleep_parked = 1;
+    g_tls_thread_obj->u.thread.det_wake_frame   = target_f;
+    det_k32_set_thread_busy_locked(g_tls_thread_obj, 0);
+    det_exec_release_locked();
+    while (g_tls_thread_obj->u.thread.det_sleep_parked &&
+           det_k32_cur_frame() < target_f &&
+           g_det_main_waiting == 0 &&
+           !dw8_win32_is_shutting_down()) {
+        pthread_cond_wait(&g_det_wake_cv, &g_det_sync_mtx);
+    }
+    g_tls_thread_obj->u.thread.det_sleep_parked = 0;
+    g_tls_thread_obj->u.thread.det_wake_frame   = 0ULL;
+    det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    det_exec_acquire();
+}
+
+static int det_k32_multi_wait_park(uint64_t seen_epoch, uint32_t timeout_ms,
+                                   uint64_t deadline_frame, const struct timespec *rt_deadline,
+                                   int first_enter) {
+    int timed_out = 0;
+    det_sync_ensure_cv_init();
+    g_tls_det_zero_polls = 0u;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_tls_det_is_main_guest) {
+        if (first_enter) {
+            g_det_main_waiting++;
+            for (uint32_t i = 0u; i < g_det_worker_count; ++i) {
+                kobj_t *w = g_det_workers[i];
+                if (w->u.thread.det_sleep_parked) {
+                    w->u.thread.det_sleep_parked = 0;
+                    det_k32_set_thread_busy_locked(w, 1);
+                }
+            }
+            pthread_cond_broadcast(&g_det_wake_cv);
+        }
+        g_det_main_parked = 1;
+        det_exec_release_locked();
+    } else if (g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_multi_parked = 1;
+        g_tls_thread_obj->u.thread.det_wake_frame   = deadline_frame;
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 0);
+        det_exec_release_locked();
+    }
+
+    if (__atomic_load_n(&g_det_signal_epoch, __ATOMIC_ACQUIRE) == seen_epoch &&
+        !dw8_win32_is_shutting_down()) {
+        if (timeout_ms == 0xFFFFFFFFu) {
+            while (__atomic_load_n(&g_det_signal_epoch, __ATOMIC_ACQUIRE) == seen_epoch &&
+                   !dw8_win32_is_shutting_down()) {
+                pthread_cond_wait(&g_det_wake_cv, &g_det_sync_mtx);
+            }
+        } else {
+            while (__atomic_load_n(&g_det_signal_epoch, __ATOMIC_ACQUIRE) == seen_epoch &&
+                   !dw8_win32_is_shutting_down()) {
+                if (!g_tls_det_is_main_guest && g_det_main_waiting == 0) {
+                    uint64_t wf = (g_tls_thread_obj) ? g_tls_thread_obj->u.thread.det_wake_frame : deadline_frame;
+                    if (wf == 0ULL || det_k32_cur_frame() >= wf) {
+                        timed_out = 1;
+                        break;
+                    }
+                    struct timespec slice_ts;
+                    make_abs_timeout(&slice_ts, 2u);
+                    (void)pthread_cond_timedwait(&g_det_wake_cv, &g_det_sync_mtx, &slice_ts);
+                } else {
+                    if (pthread_cond_timedwait(&g_det_wake_cv, &g_det_sync_mtx, rt_deadline) == ETIMEDOUT) {
+                        timed_out = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (g_tls_det_is_worker && g_tls_thread_obj) {
+        g_tls_thread_obj->u.thread.det_multi_parked = 0;
+        if (timed_out) g_tls_thread_obj->u.thread.det_wake_frame = 0ULL;
+        det_k32_set_thread_busy_locked(g_tls_thread_obj, 1);
+    }
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    return timed_out;
+}
+#endif
+
 static void guest_thread_mark_exited(kobj_t *obj, uint32_t exit_code) {
     if (obj && obj->kind == HOBJ_THREAD) {
         pthread_mutex_lock(&obj->u.thread.mtx);
         obj->u.thread.exit_code = exit_code;
         obj->u.thread.exited = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_prewake_obj(obj, 0xFFFFFFFFu);
+#endif
         pthread_cond_broadcast(&obj->u.thread.cv);
         pthread_mutex_unlock(&obj->u.thread.mtx);
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_unregister_worker(obj);
+#endif
         pthread_mutex_lock(&g_htbl_lock);
         obj->u.thread.cleanup_ready = 1;
         if (obj->in_use && obj->kind == HOBJ_THREAD && obj->closed && obj->ref_cnt == 0u) {
@@ -923,6 +1615,15 @@ static void guest_thread_mark_exited(kobj_t *obj, uint32_t exit_code) {
         }
         pthread_mutex_unlock(&g_htbl_lock);
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (g_tls_det_holds_exec) {
+        pthread_mutex_lock(&g_det_sync_mtx);
+        det_exec_release_locked();
+        pthread_mutex_unlock(&g_det_sync_mtx);
+    }
+    g_tls_det_is_worker = 0;
+    det_k32_bump_signal_epoch();
+#endif
     g_tls_thread_obj = NULL;
     if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
         dw8_crash_set_active_cpu(NULL);
@@ -948,6 +1649,13 @@ static void *guest_thread_trampoline(void *arg) {
     obj->u.thread.ktid = (pid_t)syscall(SYS_gettid);
 #endif
     while (obj->u.thread.suspended && !dw8_win32_is_shutting_down()) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (det_k32_enabled()) {
+            pthread_mutex_lock(&g_det_sync_mtx);
+            det_k32_set_thread_busy_locked(obj, 0);
+            pthread_mutex_unlock(&g_det_sync_mtx);
+        }
+#endif
         pthread_cond_wait(&obj->u.thread.cv, &obj->u.thread.mtx);
     }
     if (dw8_win32_is_shutting_down()) {
@@ -960,6 +1668,12 @@ static void *guest_thread_trampoline(void *arg) {
     uint32_t tid = obj->u.thread.tid;
     uint32_t start_va = obj->u.thread.start_va;
     uint32_t param = obj->u.thread.param;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (det_k32_enabled()) {
+        g_tls_det_is_worker = 1;
+        det_k32_register_worker(obj, 1);
+    }
+#endif
     pthread_mutex_unlock(&obj->u.thread.mtx);
 
     g_tls_tid = tid;
@@ -1010,6 +1724,9 @@ static void *guest_thread_trampoline(void *arg) {
     if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
         dw8_crash_set_active_cpu(&cpu);
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_exec_acquire();
+#endif
     dw8_x28_dispatch(&cpu, start_va);
     if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
         dw8_crash_set_active_cpu(NULL);
@@ -1034,8 +1751,43 @@ static void make_abs_timeout(struct timespec *ts, uint32_t ms) {
     }
 }
 
-uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static int det_k32_cond_timedwait_obj(pthread_cond_t *cv, pthread_mutex_t *mtx,
+                                      uint64_t deadline_frame, const struct timespec *rt_deadline) {
+    if (!det_k32_enabled() || g_tls_det_is_main_guest) {
+        return pthread_cond_timedwait(cv, mtx, rt_deadline);
+    }
+    int main_waiting = 0;
+    uint64_t wf = deadline_frame;
+    pthread_mutex_lock(&g_det_sync_mtx);
+    main_waiting = (g_det_main_waiting > 0);
+    if (g_tls_thread_obj) wf = g_tls_thread_obj->u.thread.det_wake_frame;
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    if (main_waiting) {
+        return pthread_cond_timedwait(cv, mtx, rt_deadline);
+    }
+    if (wf == 0ULL || det_k32_cur_frame() >= wf) {
+        return ETIMEDOUT;
+    }
+    struct timespec slice_ts;
+    make_abs_timeout(&slice_ts, 2u);
+    (void)pthread_cond_timedwait(cv, mtx, &slice_ts);
+    pthread_mutex_lock(&g_det_sync_mtx);
+    if (g_tls_thread_obj) wf = g_tls_thread_obj->u.thread.det_wake_frame;
+    pthread_mutex_unlock(&g_det_sync_mtx);
+    return (wf == 0ULL || det_k32_cur_frame() >= wf) ? ETIMEDOUT : 0;
+}
+#endif
+
+static uint32_t wait_handle_internal(uint32_t handle, uint32_t timeout_ms, int from_msg_wait, int inner_scan) {
+    (void)from_msg_wait;
+    (void)inner_scan;
     if (dw8_win32_is_shutting_down()) return DW8_WAIT_FAILED;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (!inner_scan) {
+        det_k32_ensure_worker_exec();
+    }
+#endif
     kobj_t *obj = htbl_acquire(handle);
     if (!obj) return DW8_WAIT_FAILED;
 
@@ -1047,11 +1799,21 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
             }
             pthread_mutex_unlock(&obj->u.event.mtx);
             htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (from_msg_wait) det_k32_ensure_worker_exec();
+#endif
             return DW8_WAIT_OBJECT_0;
         }
         if (timeout_ms == 0) {
             pthread_mutex_unlock(&obj->u.event.mtx);
             htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (from_msg_wait) {
+                det_k32_on_msg_wait_poll_idle();
+            } else if (!inner_scan) {
+                det_k32_zero_wait_poll_yield();
+            }
+#endif
             return DW8_WAIT_TIMEOUT;
         }
         uint32_t gen = obj->u.event.pulse_gen;
@@ -1060,21 +1822,49 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
         if (timeout_ms != 0xFFFFFFFFu) {
             make_abs_timeout(&ts, timeout_ms);
         }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        uint64_t deadline_f = (timeout_ms != 0xFFFFFFFFu && det_k32_enabled())
+                                  ? (det_k32_cur_frame() + det_k32_ms_to_frames(timeout_ms))
+                                  : 0ULL;
+        int first_park = 1;
+#endif
         while (!obj->u.event.signaled &&
                obj->u.event.pulse_gen == gen &&
                obj->u.event.pulse_credits == 0) {
             if (dw8_win32_is_shutting_down()) {
                 obj->u.event.waiters--;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
                 pthread_mutex_unlock(&obj->u.event.mtx);
                 htbl_release(obj);
                 return DW8_WAIT_FAILED;
             }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_park_on_single_obj(obj, deadline_f, first_park);
+            first_park = 0;
+#endif
             if (timeout_ms == 0xFFFFFFFFu) {
                 pthread_cond_wait(&obj->u.event.cv, &obj->u.event.mtx);
-            } else if (pthread_cond_timedwait(&obj->u.event.cv, &obj->u.event.mtx, &ts) == ETIMEDOUT) {
+            } else
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (det_k32_cond_timedwait_obj(&obj->u.event.cv, &obj->u.event.mtx, deadline_f, &ts) == ETIMEDOUT)
+#else
+            if (pthread_cond_timedwait(&obj->u.event.cv, &obj->u.event.mtx, &ts) == ETIMEDOUT)
+#endif
+            {
+                if (obj->u.event.signaled || obj->u.event.pulse_gen != gen || obj->u.event.pulse_credits > 0) {
+                    break;
+                }
                 obj->u.event.waiters--;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                det_k32_unpark_before_obj_unlock();
+#endif
                 pthread_mutex_unlock(&obj->u.event.mtx);
                 htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (!inner_scan) det_exec_acquire();
+#endif
                 return DW8_WAIT_TIMEOUT;
             }
         }
@@ -1086,8 +1876,14 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
         } else if (obj->u.event.pulse_credits > 0) {
             obj->u.event.pulse_credits--;
         }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
         pthread_mutex_unlock(&obj->u.event.mtx);
         htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (!inner_scan) det_exec_acquire();
+#endif
         return DW8_WAIT_OBJECT_0;
     }
 
@@ -1098,29 +1894,70 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
             make_abs_timeout(&ts, timeout_ms);
         }
         pthread_mutex_lock(&obj->u.mutex.mtx);
-        while (obj->u.mutex.lock_count > 0 && obj->u.mutex.owner_tid != me) {
-            if (dw8_win32_is_shutting_down()) {
-                pthread_mutex_unlock(&obj->u.mutex.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_FAILED;
-            }
+        if (obj->u.mutex.lock_count > 0 && obj->u.mutex.owner_tid != me) {
             if (timeout_ms == 0) {
                 pthread_mutex_unlock(&obj->u.mutex.mtx);
                 htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (from_msg_wait) {
+                    det_k32_on_msg_wait_poll_idle();
+                } else if (!inner_scan && g_tls_det_is_worker && ((++g_tls_det_zero_polls & 15u) == 0u)) {
+                    det_exec_yield();
+                }
+#endif
                 return DW8_WAIT_TIMEOUT;
             }
-            if (timeout_ms == 0xFFFFFFFFu) {
-                pthread_cond_wait(&obj->u.mutex.cv, &obj->u.mutex.mtx);
-            } else if (pthread_cond_timedwait(&obj->u.mutex.cv, &obj->u.mutex.mtx, &ts) == ETIMEDOUT) {
-                pthread_mutex_unlock(&obj->u.mutex.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_TIMEOUT;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            uint64_t deadline_f = (timeout_ms != 0xFFFFFFFFu && det_k32_enabled())
+                                      ? (det_k32_cur_frame() + det_k32_ms_to_frames(timeout_ms))
+                                      : 0ULL;
+            int first_park = 1;
+#endif
+            while (obj->u.mutex.lock_count > 0 && obj->u.mutex.owner_tid != me) {
+                if (dw8_win32_is_shutting_down()) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.mutex.mtx);
+                    htbl_release(obj);
+                    return DW8_WAIT_FAILED;
+                }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                det_k32_park_on_single_obj(obj, deadline_f, first_park);
+                first_park = 0;
+#endif
+                if (timeout_ms == 0xFFFFFFFFu) {
+                    pthread_cond_wait(&obj->u.mutex.cv, &obj->u.mutex.mtx);
+                } else
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (det_k32_cond_timedwait_obj(&obj->u.mutex.cv, &obj->u.mutex.mtx, deadline_f, &ts) == ETIMEDOUT)
+#else
+                if (pthread_cond_timedwait(&obj->u.mutex.cv, &obj->u.mutex.mtx, &ts) == ETIMEDOUT)
+#endif
+                {
+                    if (!(obj->u.mutex.lock_count > 0 && obj->u.mutex.owner_tid != me)) break;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.mutex.mtx);
+                    htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!inner_scan) det_exec_acquire();
+#endif
+                    return DW8_WAIT_TIMEOUT;
+                }
             }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
         }
         obj->u.mutex.owner_tid = me;
         obj->u.mutex.lock_count++;
         pthread_mutex_unlock(&obj->u.mutex.mtx);
         htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (from_msg_wait || !inner_scan) det_exec_acquire();
+#endif
         return DW8_WAIT_OBJECT_0;
     }
 
@@ -1130,28 +1967,69 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
             make_abs_timeout(&ts, timeout_ms);
         }
         pthread_mutex_lock(&obj->u.sem.mtx);
-        while (obj->u.sem.count <= 0) {
-            if (dw8_win32_is_shutting_down()) {
-                pthread_mutex_unlock(&obj->u.sem.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_FAILED;
-            }
+        if (obj->u.sem.count <= 0) {
             if (timeout_ms == 0) {
                 pthread_mutex_unlock(&obj->u.sem.mtx);
                 htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (from_msg_wait) {
+                    det_k32_on_msg_wait_poll_idle();
+                } else if (!inner_scan && g_tls_det_is_worker && ((++g_tls_det_zero_polls & 15u) == 0u)) {
+                    det_exec_yield();
+                }
+#endif
                 return DW8_WAIT_TIMEOUT;
             }
-            if (timeout_ms == 0xFFFFFFFFu) {
-                pthread_cond_wait(&obj->u.sem.cv, &obj->u.sem.mtx);
-            } else if (pthread_cond_timedwait(&obj->u.sem.cv, &obj->u.sem.mtx, &ts) == ETIMEDOUT) {
-                pthread_mutex_unlock(&obj->u.sem.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_TIMEOUT;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            uint64_t deadline_f = (timeout_ms != 0xFFFFFFFFu && det_k32_enabled())
+                                      ? (det_k32_cur_frame() + det_k32_ms_to_frames(timeout_ms))
+                                      : 0ULL;
+            int first_park = 1;
+#endif
+            while (obj->u.sem.count <= 0) {
+                if (dw8_win32_is_shutting_down()) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.sem.mtx);
+                    htbl_release(obj);
+                    return DW8_WAIT_FAILED;
+                }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                det_k32_park_on_single_obj(obj, deadline_f, first_park);
+                first_park = 0;
+#endif
+                if (timeout_ms == 0xFFFFFFFFu) {
+                    pthread_cond_wait(&obj->u.sem.cv, &obj->u.sem.mtx);
+                } else
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (det_k32_cond_timedwait_obj(&obj->u.sem.cv, &obj->u.sem.mtx, deadline_f, &ts) == ETIMEDOUT)
+#else
+                if (pthread_cond_timedwait(&obj->u.sem.cv, &obj->u.sem.mtx, &ts) == ETIMEDOUT)
+#endif
+                {
+                    if (obj->u.sem.count > 0) break;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.sem.mtx);
+                    htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!inner_scan) det_exec_acquire();
+#endif
+                    return DW8_WAIT_TIMEOUT;
+                }
             }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
         }
         obj->u.sem.count--;
         pthread_mutex_unlock(&obj->u.sem.mtx);
         htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (from_msg_wait || !inner_scan) det_exec_acquire();
+#endif
         return DW8_WAIT_OBJECT_0;
     }
 
@@ -1161,27 +2039,68 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
             make_abs_timeout(&ts, timeout_ms);
         }
         pthread_mutex_lock(&obj->u.thread.mtx);
-        while (!obj->u.thread.exited) {
-            if (dw8_win32_is_shutting_down()) {
-                pthread_mutex_unlock(&obj->u.thread.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_FAILED;
-            }
+        if (!obj->u.thread.exited) {
             if (timeout_ms == 0) {
                 pthread_mutex_unlock(&obj->u.thread.mtx);
                 htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (from_msg_wait) {
+                    det_k32_on_msg_wait_poll_idle();
+                } else if (!inner_scan && g_tls_det_is_worker && ((++g_tls_det_zero_polls & 15u) == 0u)) {
+                    det_exec_yield();
+                }
+#endif
                 return DW8_WAIT_TIMEOUT;
             }
-            if (timeout_ms == 0xFFFFFFFFu) {
-                pthread_cond_wait(&obj->u.thread.cv, &obj->u.thread.mtx);
-            } else if (pthread_cond_timedwait(&obj->u.thread.cv, &obj->u.thread.mtx, &ts) == ETIMEDOUT) {
-                pthread_mutex_unlock(&obj->u.thread.mtx);
-                htbl_release(obj);
-                return DW8_WAIT_TIMEOUT;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            uint64_t deadline_f = (timeout_ms != 0xFFFFFFFFu && det_k32_enabled())
+                                      ? (det_k32_cur_frame() + det_k32_ms_to_frames(timeout_ms))
+                                      : 0ULL;
+            int first_park = 1;
+#endif
+            while (!obj->u.thread.exited) {
+                if (dw8_win32_is_shutting_down()) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.thread.mtx);
+                    htbl_release(obj);
+                    return DW8_WAIT_FAILED;
+                }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                det_k32_park_on_single_obj(obj, deadline_f, first_park);
+                first_park = 0;
+#endif
+                if (timeout_ms == 0xFFFFFFFFu) {
+                    pthread_cond_wait(&obj->u.thread.cv, &obj->u.thread.mtx);
+                } else
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                if (det_k32_cond_timedwait_obj(&obj->u.thread.cv, &obj->u.thread.mtx, deadline_f, &ts) == ETIMEDOUT)
+#else
+                if (pthread_cond_timedwait(&obj->u.thread.cv, &obj->u.thread.mtx, &ts) == ETIMEDOUT)
+#endif
+                {
+                    if (obj->u.thread.exited) break;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    det_k32_unpark_before_obj_unlock();
+#endif
+                    pthread_mutex_unlock(&obj->u.thread.mtx);
+                    htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+                    if (!inner_scan) det_exec_acquire();
+#endif
+                    return DW8_WAIT_TIMEOUT;
+                }
             }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (!first_park) det_k32_unpark_before_obj_unlock();
+#endif
         }
         pthread_mutex_unlock(&obj->u.thread.mtx);
         htbl_release(obj);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (from_msg_wait || !inner_scan) det_exec_acquire();
+#endif
         return DW8_WAIT_OBJECT_0;
     }
 
@@ -1189,10 +2108,20 @@ uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
     return DW8_WAIT_OBJECT_0;
 }
 
-uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all, uint32_t timeout_ms) {
+uint32_t dw8_wait_handle(uint32_t handle, uint32_t timeout_ms) {
+    return wait_handle_internal(handle, timeout_ms, 0, 0);
+}
+
+static uint32_t wait_multiple_internal(uint32_t count, const uint32_t *handles, int wait_all,
+                                       uint32_t timeout_ms, int from_msg_wait) {
+    (void)from_msg_wait;
     if (count == 0 || count > 64u || !handles) return DW8_WAIT_FAILED;
     if (dw8_win32_is_shutting_down()) return DW8_WAIT_FAILED;
-    if (count == 1) return dw8_wait_handle(handles[0], timeout_ms);
+    if (count == 1) return wait_handle_internal(handles[0], timeout_ms, from_msg_wait, 0);
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
 
     kobj_t *objs[64];
     for (uint32_t i = 0; i < count; ++i) {
@@ -1206,25 +2135,31 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
     }
 
     if (wait_all) {
-        uint64_t start = dw8_monotonic_ms();
+        uint64_t start = raw_monotonic_ms();
         uint32_t res = DW8_WAIT_OBJECT_0;
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t rem = timeout_ms;
             if (timeout_ms != 0xFFFFFFFFu) {
-                uint64_t elapsed = dw8_monotonic_ms() - start;
+                uint64_t elapsed = raw_monotonic_ms() - start;
                 rem = (elapsed >= timeout_ms) ? 0u : (timeout_ms - (uint32_t)elapsed);
             }
-            uint32_t r = dw8_wait_handle(handles[i], rem);
+            uint32_t r = wait_handle_internal(handles[i], rem, 0, 0);
             if (r != DW8_WAIT_OBJECT_0) {
                 res = r;
                 break;
             }
         }
         for (uint32_t i = 0; i < count; ++i) htbl_release(objs[i]);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (from_msg_wait) {
+            if (res == DW8_WAIT_TIMEOUT) det_k32_on_msg_wait_poll_idle();
+            else det_k32_ensure_worker_exec();
+        }
+#endif
         return res;
     }
 
-    uint64_t start = dw8_monotonic_ms();
+    uint64_t start = raw_monotonic_ms();
     uint32_t saved_gen[64];
     for (uint32_t i = 0; i < count; ++i) {
         if (objs[i]->kind == HOBJ_EVENT) {
@@ -1237,9 +2172,23 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
         }
     }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    uint64_t deadline_f = (timeout_ms != 0 && timeout_ms != 0xFFFFFFFFu && det_k32_enabled())
+                              ? (det_k32_cur_frame() + det_k32_ms_to_frames(timeout_ms))
+                              : 0ULL;
+    struct timespec rt_deadline;
+    if (timeout_ms != 0 && timeout_ms != 0xFFFFFFFFu) {
+        make_abs_timeout(&rt_deadline, timeout_ms);
+    }
+    int det_parked_multi = 0;
+#endif
+
     uint32_t result = DW8_WAIT_TIMEOUT;
     useconds_t sleep_us = 100u;
     for (;;) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        uint64_t det_seen_epoch = det_k32_get_signal_epoch();
+#endif
         if (dw8_win32_is_shutting_down()) {
             result = DW8_WAIT_FAILED;
             break;
@@ -1268,15 +2217,31 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
                     break;
                 }
                 pthread_mutex_unlock(&o->u.event.mtx);
-            } else if (dw8_wait_handle(handles[i], 0) == DW8_WAIT_OBJECT_0) {
+            } else if (wait_handle_internal(handles[i], 0, 0, 1) == DW8_WAIT_OBJECT_0) {
                 result = DW8_WAIT_OBJECT_0 + i;
                 found = 1;
                 break;
             }
         }
-        if (found) break;
-        if (timeout_ms == 0) { result = DW8_WAIT_TIMEOUT; break; }
-        uint64_t elapsed = dw8_monotonic_ms() - start;
+        if (found) {
+            break;
+        }
+        if (timeout_ms == 0) {
+            result = DW8_WAIT_TIMEOUT;
+            break;
+        }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (det_k32_enabled() && (g_tls_det_is_worker || g_tls_det_is_main_guest)) {
+            int first_p = !det_parked_multi;
+            det_parked_multi = 1;
+            if (det_k32_multi_wait_park(det_seen_epoch, timeout_ms, deadline_f, &rt_deadline, first_p)) {
+                result = DW8_WAIT_TIMEOUT;
+                break;
+            }
+            continue;
+        }
+#endif
+        uint64_t elapsed = raw_monotonic_ms() - start;
         if (timeout_ms != 0xFFFFFFFFu && elapsed >= timeout_ms) {
             result = DW8_WAIT_TIMEOUT;
             break;
@@ -1293,6 +2258,16 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
         }
     }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (det_parked_multi && g_tls_det_is_main_guest) {
+        pthread_mutex_lock(&g_det_sync_mtx);
+        if (g_det_main_waiting > 0) g_det_main_waiting--;
+        g_det_main_parked = 0;
+        pthread_cond_broadcast(&g_det_exec_cv);
+        pthread_mutex_unlock(&g_det_sync_mtx);
+    }
+#endif
+
     for (uint32_t i = 0; i < count; ++i) {
         if (objs[i]->kind == HOBJ_EVENT) {
             pthread_mutex_lock(&objs[i]->u.event.mtx);
@@ -1301,7 +2276,22 @@ uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all
         }
         htbl_release(objs[i]);
     }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (from_msg_wait) {
+        if (result == DW8_WAIT_TIMEOUT) det_k32_on_msg_wait_poll_idle();
+        else det_k32_ensure_worker_exec();
+    } else if (timeout_ms == 0 && result == DW8_WAIT_TIMEOUT) {
+        det_k32_zero_wait_poll_yield();
+    } else if (det_parked_multi) {
+        det_exec_acquire();
+    }
+#endif
     return result;
+}
+
+uint32_t dw8_wait_multiple(uint32_t count, const uint32_t *handles, int wait_all, uint32_t timeout_ms) {
+    return wait_multiple_internal(count, handles, wait_all, timeout_ms, 1);
 }
 
 /* ============================================================================
@@ -2306,6 +3296,13 @@ static void k32_GetSystemInfo(CPU *c) {
         uint32_t num_cpus = (nproc > 0) ? (uint32_t)nproc : 4u;
         if (num_cpus < 2u) num_cpus = 2u;
         if (num_cpus > 8u) num_cpus = 8u;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (dw8_det_vcomp_serial_enabled && dw8_det_vcomp_serial_enabled()) {
+            /* Serialize KTGL's custom Win32 combat task pool alongside OpenMP
+             * when DW8_DET_VCOMP_SERIAL=1 (eliminating unlocked 0x00AAF1B4 LCG races). */
+            num_cpus = 1u;
+        }
+#endif
         uint32_t proc_mask = (1u << num_cpus) - 1u;
 
         memset(DW8_PTR(va), 0, 36);
@@ -2543,6 +3540,23 @@ void dw8_win32_shutdown(void) {
     }
     if (remaining == 0u) {
         memset(g_htbl, 0, sizeof(g_htbl));
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_sync_ensure_cv_init();
+        pthread_mutex_lock(&g_det_sync_mtx);
+        g_det_busy_workers  = 0;
+        g_det_exec_held     = 0;
+        g_det_last_exec_key = 0u;
+        g_det_main_active   = 0;
+        g_det_main_parked   = 0;
+        g_det_main_waiting  = 0;
+        g_det_worker_count  = 0u;
+        memset(g_det_workers, 0, sizeof(g_det_workers));
+        pthread_mutex_unlock(&g_det_sync_mtx);
+        g_tls_det_is_main_guest = 0;
+        g_tls_det_is_worker     = 0;
+        g_tls_det_holds_exec    = 0;
+        g_tls_det_zero_polls    = 0u;
+#endif
     }
     pthread_mutex_unlock(&g_htbl_lock);
 
@@ -2607,9 +3621,25 @@ static void k32_TerminateProcess(CPU *c) {
 }
 
 static void k32_GetCurrentProcess(CPU *c)   { DW8_RET_STDCALL(c, 0, 0xFFFFFFFFu); }
-static void k32_GetCurrentProcessId(CPU *c) { DW8_RET_STDCALL(c, 0, (uint32_t)getpid()); }
+static void k32_GetCurrentProcessId(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+        DW8_RET_STDCALL(c, 0, DW8_DET_FIXED_PID);
+        return;
+    }
+#endif
+    DW8_RET_STDCALL(c, 0, (uint32_t)getpid());
+}
 static void k32_GetCurrentThread(CPU *c)    { DW8_RET_STDCALL(c, 0, 0xFFFFFFFEu); }
-static void k32_GetCurrentThreadId(CPU *c)  { DW8_RET_STDCALL(c, 0, current_tid(c)); }
+static void k32_GetCurrentThreadId(CPU *c)  {
+    uint32_t tid = current_tid(c);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_seed_thread_ptd) {
+        dw8_det_seed_thread_ptd(c->fs_base, tid);
+    }
+#endif
+    DW8_RET_STDCALL(c, 0, tid);
+}
 static void k32_GetLastError(CPU *c)        { DW8_RET_STDCALL(c, 0, dw8_get_last_error(c)); }
 static void k32_SetLastError(CPU *c)        { dw8_set_last_error(c, DW8_ARG(c, 0)); DW8_RET_STDCALL_VOID(c, 1); }
 static void k32_IsDebuggerPresent(CPU *c)   { DW8_RET_STDCALL(c, 0, 0); }
@@ -2878,12 +3908,33 @@ static void k32_InitializeCriticalSectionAndSpinCount(CPU *c) {
 }
 
 static void k32_EnterCriticalSection(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     pthread_mutex_t *m = cs_get_or_create(DW8_ARG(c, 0));
-    if (m) pthread_mutex_lock(m);
+    if (m) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (det_k32_serial_enabled() && g_tls_det_holds_exec) {
+            while (pthread_mutex_trylock(m) != 0) {
+                if (g_tls_det_is_main_guest) {
+                    det_k32_main_sleep_yield(0u);
+                } else {
+                    det_exec_yield();
+                }
+            }
+        } else
+#endif
+        {
+            pthread_mutex_lock(m);
+        }
+    }
     DW8_RET_STDCALL_VOID(c, 1);
 }
 
 static void k32_LeaveCriticalSection(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     pthread_mutex_t *m = cs_get_or_create(DW8_ARG(c, 0));
     if (m) pthread_mutex_unlock(m);
     DW8_RET_STDCALL_VOID(c, 1);
@@ -2895,30 +3946,45 @@ static void k32_DeleteCriticalSection(CPU *c) {
 }
 
 static void k32_InterlockedIncrement(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_det_k32_poll_tick();
+#endif
     uint32_t va = DW8_ARG(c, 0);
     uint32_t r = atomic_xadd32(va, 1u) + 1u;
     DW8_RET_STDCALL(c, 1, r);
 }
 
 static void k32_InterlockedDecrement(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_det_k32_poll_tick();
+#endif
     uint32_t va = DW8_ARG(c, 0);
     uint32_t r = atomic_xadd32(va, 0xFFFFFFFFu) - 1u;
     DW8_RET_STDCALL(c, 1, r);
 }
 
 static void k32_InterlockedExchange(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_det_k32_poll_tick();
+#endif
     uint32_t va  = DW8_ARG(c, 0);
     uint32_t val = DW8_ARG(c, 1);
     DW8_RET_STDCALL(c, 2, atomic_xchg32(va, val));
 }
 
 static void k32_InterlockedExchangeAdd(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_det_k32_poll_tick();
+#endif
     uint32_t va  = DW8_ARG(c, 0);
     uint32_t val = DW8_ARG(c, 1);
     DW8_RET_STDCALL(c, 2, atomic_xadd32(va, val));
 }
 
 static void k32_InterlockedCompareExchange(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_det_k32_poll_tick();
+#endif
     uint32_t va   = DW8_ARG(c, 0);
     uint32_t exch = DW8_ARG(c, 1);
     uint32_t cmp  = DW8_ARG(c, 2);
@@ -2941,13 +4007,23 @@ static void k32_CreateEventA(CPU *c) {
 }
 
 static void k32_SetEvent(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     kobj_t *obj = htbl_acquire(DW8_ARG(c, 0));
     if (obj && obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
         obj->u.event.signaled = 1;
         obj->u.event.pulse_credits = 0;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_prewake_obj(obj, obj->u.event.manual_reset ? 0xFFFFFFFFu : 1u);
+#endif
         pthread_cond_broadcast(&obj->u.event.cv);
         pthread_mutex_unlock(&obj->u.event.mtx);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_note_worker_progress();
+        det_k32_bump_signal_epoch();
+#endif
         htbl_release(obj);
         DW8_RET_STDCALL(c, 1, 1);
         return;
@@ -2957,6 +4033,9 @@ static void k32_SetEvent(CPU *c) {
 }
 
 static void k32_ResetEvent(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     kobj_t *obj = htbl_acquire(DW8_ARG(c, 0));
     if (obj && obj->kind == HOBJ_EVENT) {
         pthread_mutex_lock(&obj->u.event.mtx);
@@ -2972,6 +4051,9 @@ static void k32_ResetEvent(CPU *c) {
 }
 
 static void k32_PulseEvent(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     static uint32_t s_pulse_count = 0;
     uint32_t h = DW8_ARG(c, 0);
     kobj_t *obj = htbl_acquire(h);
@@ -2985,12 +4067,24 @@ static void k32_PulseEvent(CPU *c) {
         obj->u.event.signaled = 0;
         if (obj->u.event.manual_reset) {
             obj->u.event.pulse_gen++;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_prewake_obj(obj, 0xFFFFFFFFu);
+#endif
             pthread_cond_broadcast(&obj->u.event.cv);
         } else if (obj->u.event.waiters > 0) {
             obj->u.event.pulse_credits++;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_prewake_obj(obj, 1u);
+            if (det_k32_enabled()) pthread_cond_broadcast(&obj->u.event.cv);
+            else
+#endif
             pthread_cond_signal(&obj->u.event.cv);
         }
         pthread_mutex_unlock(&obj->u.event.mtx);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_note_worker_progress();
+        det_k32_bump_signal_epoch();
+#endif
         htbl_release(obj);
         DW8_RET_STDCALL(c, 1, 1);
         return;
@@ -3016,6 +4110,9 @@ static void k32_CreateMutexA(CPU *c) {
 }
 
 static void k32_ReleaseMutex(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     kobj_t *obj = htbl_acquire(DW8_ARG(c, 0));
     if (!obj || obj->kind != HOBJ_MUTEX) {
         if (obj) htbl_release(obj);
@@ -3030,11 +4127,19 @@ static void k32_ReleaseMutex(CPU *c) {
         obj->u.mutex.lock_count--;
         if (obj->u.mutex.lock_count == 0) {
             obj->u.mutex.owner_tid = 0;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_prewake_obj(obj, 1u);
+            if (det_k32_enabled()) pthread_cond_broadcast(&obj->u.mutex.cv);
+            else
+#endif
             pthread_cond_signal(&obj->u.mutex.cv);
         }
         ok = 1;
     }
     pthread_mutex_unlock(&obj->u.mutex.mtx);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (ok) det_k32_bump_signal_epoch();
+#endif
     htbl_release(obj);
     if (!ok) {
         dw8_set_last_error(c, 288u); /* ERROR_NOT_OWNER */
@@ -3060,6 +4165,9 @@ static void k32_CreateSemaphoreA(CPU *c) {
 }
 
 static void k32_ReleaseSemaphore(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     kobj_t *obj = htbl_acquire(DW8_ARG(c, 0));
     int32_t rel = (int32_t)DW8_ARG(c, 1);
     uint32_t prev_va = DW8_ARG(c, 2);
@@ -3068,8 +4176,15 @@ static void k32_ReleaseSemaphore(CPU *c) {
         if (prev_va) wr32(prev_va, (uint32_t)obj->u.sem.count);
         obj->u.sem.count += rel;
         if (obj->u.sem.count > obj->u.sem.max_count) obj->u.sem.count = obj->u.sem.max_count;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_prewake_obj(obj, (uint32_t)rel);
+#endif
         pthread_cond_broadcast(&obj->u.sem.cv);
         pthread_mutex_unlock(&obj->u.sem.mtx);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_note_worker_progress();
+        det_k32_bump_signal_epoch();
+#endif
         htbl_release(obj);
         DW8_RET_STDCALL(c, 3, 1);
         return;
@@ -3079,6 +4194,9 @@ static void k32_ReleaseSemaphore(CPU *c) {
 }
 
 static void k32_CreateThread(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     uint32_t stack_sz   = DW8_ARG(c, 1);
     uint32_t start_va   = DW8_ARG(c, 2);
     uint32_t param      = DW8_ARG(c, 3);
@@ -3119,9 +4237,17 @@ static void k32_CreateThread(CPU *c) {
     pthread_mutex_lock(&g_active_threads_lock);
     g_active_guest_threads++;
     pthread_mutex_unlock(&g_active_threads_lock);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (det_k32_enabled()) {
+        det_k32_register_worker(obj, obj->u.thread.suspended ? 0 : 1);
+    }
+#endif
 
     if (pthread_create(&obj->u.thread.pt, NULL, guest_thread_trampoline, tb) != 0) {
         free(tb);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        det_k32_unregister_worker(obj);
+#endif
         pthread_mutex_lock(&g_active_threads_lock);
         if (g_active_guest_threads > 0u) g_active_guest_threads--;
         pthread_cond_broadcast(&g_active_threads_cv);
@@ -3138,6 +4264,9 @@ static void k32_CreateThread(CPU *c) {
 }
 
 static void k32_ResumeThread(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+#endif
     kobj_t *obj = htbl_acquire(DW8_ARG(c, 0));
     if (!obj || obj->kind != HOBJ_THREAD) {
         if (obj) htbl_release(obj);
@@ -3150,6 +4279,11 @@ static void k32_ResumeThread(CPU *c) {
     if (obj->u.thread.suspended > 0) {
         obj->u.thread.suspended--;
         if (obj->u.thread.suspended == 0) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (det_k32_enabled() && !obj->u.thread.exited) {
+                det_k32_register_worker(obj, 1);
+            }
+#endif
             pthread_cond_broadcast(&obj->u.thread.cv);
         }
     }
@@ -3266,7 +4400,7 @@ static void k32_GetExitCodeThread(CPU *c) {
 }
 
 static void k32_WaitForSingleObject(CPU *c) {
-    uint32_t r = dw8_wait_handle(DW8_ARG(c, 0), DW8_ARG(c, 1));
+    uint32_t r = wait_handle_internal(DW8_ARG(c, 0), DW8_ARG(c, 1), 0, 0);
     DW8_RET_STDCALL(c, 2, r);
 }
 
@@ -3281,7 +4415,7 @@ static void k32_WaitForMultipleObjects(CPU *c) {
     }
     uint32_t handles[64];
     for (uint32_t i = 0; i < count; ++i) handles[i] = rd32(arr_va + i * 4u);
-    uint32_t r = dw8_wait_multiple(count, handles, wait_all != 0, timeout);
+    uint32_t r = wait_multiple_internal(count, handles, wait_all != 0, timeout, 0);
     DW8_RET_STDCALL(c, 4, r);
 }
 
@@ -3333,12 +4467,27 @@ static void k32_CloseHandle(CPU *c) {
 /* --- Time & Sleep --- */
 static void k32_QueryPerformanceFrequency(CPU *c) {
     uint32_t va = DW8_ARG(c, 0);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_qpf_hz) {
+        if (va) wr64(va, dw8_det_qpf_hz());
+        DW8_RET_STDCALL(c, 1, 1);
+        return;
+    }
+#endif
     if (va) wr64(va, 1000000000ull); /* 1 GHz (nanosecond resolution) */
     DW8_RET_STDCALL(c, 1, 1);
 }
 
 static void k32_QueryPerformanceCounter(CPU *c) {
     uint32_t va = DW8_ARG(c, 0);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_qpc_ticks) {
+        dw8_det_k32_poll_tick();
+        if (va) wr64(va, dw8_det_qpc_ticks());
+        DW8_RET_STDCALL(c, 1, 1);
+        return;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
@@ -3350,6 +4499,13 @@ static void k32_QueryPerformanceCounter(CPU *c) {
 }
 
 static void k32_GetTickCount(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_get_tick_count_ms) {
+        dw8_det_k32_poll_tick();
+        DW8_RET_STDCALL(c, 0, dw8_det_get_tick_count_ms());
+        return;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
@@ -3361,6 +4517,13 @@ static void k32_GetTickCount(CPU *c) {
 
 static void k32_GetSystemTimeAsFileTime(CPU *c) {
     uint32_t va = DW8_ARG(c, 0);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_system_time_as_filetime) {
+        if (va) wr64(va, dw8_det_system_time_as_filetime());
+        DW8_RET_STDCALL_VOID(c, 1);
+        return;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     if (va) wr64(va, unix_to_filetime(ts.tv_sec, ts.tv_nsec));
@@ -3369,6 +4532,19 @@ static void k32_GetSystemTimeAsFileTime(CPU *c) {
 
 static void k32_GetLocalTime(CPU *c) {
     uint32_t va = DW8_ARG(c, 0);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_get_local_time_fields) {
+        uint16_t f[8];
+        dw8_det_get_local_time_fields(f);
+        if (va) {
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                wr16(va + i * 2u, f[i]);
+            }
+        }
+        DW8_RET_STDCALL_VOID(c, 1);
+        return;
+    }
+#endif
     struct timeval tv;
     gettimeofday(&tv, NULL);
     struct tm tm_now;
@@ -3440,6 +4616,29 @@ static void k32_Sleep(CPU *c) {
         DW8_RET_STDCALL_VOID(c, 1);
         return;
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+        det_k32_ensure_worker_exec();
+        if (dw8_det_sleep_ms) {
+            dw8_det_sleep_ms(ms);
+        } else if (dw8_det_clock_ns) {
+            (void)dw8_det_clock_ns();
+        }
+        if (g_tls_det_is_worker) {
+            if (ms > 0u) {
+                det_k32_worker_sleep_park(ms);
+            } else {
+                det_exec_yield();
+            }
+        } else if (g_tls_det_is_main_guest) {
+            det_k32_main_sleep_yield(ms);
+        } else if (!(dw8_det_is_main_thread && dw8_det_is_main_thread()) && ms > 0u) {
+            sched_yield();
+        }
+        DW8_RET_STDCALL_VOID(c, 1);
+        return;
+    }
+#endif
     if (ms == 0 && !dw8_win32_is_app_paused()) {
         sched_yield();
     } else {
@@ -3553,14 +4752,24 @@ static void signal_overlapped_event(uint32_t ovl_va) {
         if (ev && ev->kind == HOBJ_EVENT) {
             pthread_mutex_lock(&ev->u.event.mtx);
             ev->u.event.signaled = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_prewake_obj(ev, ev->u.event.manual_reset ? 0xFFFFFFFFu : 1u);
+#endif
             pthread_cond_broadcast(&ev->u.event.cv);
             pthread_mutex_unlock(&ev->u.event.mtx);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            det_k32_bump_signal_epoch();
+#endif
         }
         if (ev) htbl_release(ev);
     }
 }
 
 static void k32_ReadFile(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+    det_k32_note_worker_progress();
+#endif
     uint32_t h        = DW8_ARG(c, 0);
     uint32_t buf_va   = DW8_ARG(c, 1);
     uint32_t nbytes   = DW8_ARG(c, 2);
@@ -3654,6 +4863,10 @@ static void k32_ReadFile(CPU *c) {
 }
 
 static void k32_WriteFile(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    det_k32_ensure_worker_exec();
+    det_k32_note_worker_progress();
+#endif
     uint32_t h        = DW8_ARG(c, 0);
     uint32_t buf_va   = DW8_ARG(c, 1);
     uint32_t nbytes   = DW8_ARG(c, 2);

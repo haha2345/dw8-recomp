@@ -195,20 +195,26 @@ echo "[build_host] Archiving ${BUILD_DIR}/libdw8_runtime.a..."
 rm -f "${BUILD_DIR}/libdw8_runtime.a"
 ar rcs "${BUILD_DIR}/libdw8_runtime.a" "${COMPILED_OBJS[@]}"
 
+HOST_DET_OBJ=""
+if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
+    HOST_DET_OBJ="${BUILD_DIR}/obj/dw8_det_runtime.c.o"
+    ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_OBJ}"
+fi
+
 echo "[build_host] Building smoke_test..."
-${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" \
+${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" ${HOST_DET_OBJ} \
     "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
     -o "${BUILD_DIR}/smoke_test" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
 echo "[build_host] Building y700_twin_selftest..."
-${CC} ${CFLAGS} -funsigned-char ${LDFLAGS_GC} "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" \
+${CC} ${CFLAGS} -funsigned-char ${LDFLAGS_GC} "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" ${HOST_DET_OBJ} \
     "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
     -o "${BUILD_DIR}/y700_twin_selftest" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
 if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
-    ${CC} ${CFLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+    ${CC} ${CFLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_OBJ} \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
         -o "${BUILD_DIR}/dw8_host" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
@@ -258,7 +264,12 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         compile_batch_parallel "${BUILD_DIR}/obj_full" "${FULL_C_FLAGS}" "${FULL_CXX_FLAGS}" "${#FULL_C_SOURCES[@]}" "${FULL_C_SOURCES[@]}" "${FULL_CXX_SOURCES[@]}"
         rm -f "${BUILD_DIR}/libdw8_runtime_full.a"
         ar rcs "${BUILD_DIR}/libdw8_runtime_full.a" "${COMPILED_OBJS[@]}"
-        ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" \
+        HOST_DET_FULL_OBJ=""
+        if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
+            HOST_DET_FULL_OBJ="${BUILD_DIR}/obj_full/dw8_det_runtime.c.o"
+            ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_FULL_OBJ}"
+        fi
+        ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_FULL_OBJ} \
             "${LIFTED_LIB}" \
             "${BUILD_DIR}/libdw8_runtime_full.a" \
             "${BUILD_DIR}/libdw8_debug_obs.a" \
@@ -292,9 +303,14 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
     compile_batch_parallel "${BUILD_DIR}/obj_y700" "${Y700_C_FLAGS}" "${Y700_CXX_FLAGS}" "${#Y700_C_SOURCES[@]}" "${Y700_C_SOURCES[@]}" "${Y700_CXX_SOURCES[@]}"
     rm -f "${BUILD_DIR}/libdw8_runtime_y700.a"
     ar rcs "${BUILD_DIR}/libdw8_runtime_y700.a" "${COMPILED_OBJS[@]}"
+    HOST_DET_Y700_OBJ=""
+    if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
+        HOST_DET_Y700_OBJ="${BUILD_DIR}/obj_y700/dw8_det_runtime.c.o"
+        ${CC} ${Y700_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_det_runtime.c" -o "${HOST_DET_Y700_OBJ}"
+    fi
     # Force-pull archive members satisfying Phase A weak hooks from vk_adreno/shims
     PHASE_A_FORCE_SYMS="-Wl,-u,dw8_atomic_write_file -Wl,-u,dw8_android_acquire_window_for_present -Wl,-u,dw8_watchdog_heartbeat -Wl,-u,dw8_crash_register_vk_breadcrumbs -Wl,-u,dw8_hitch_record"
-    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} -rdynamic ${PHASE_A_FORCE_SYMS} "${REPO_ROOT}/host_pc/main.c" \
+    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} -rdynamic ${PHASE_A_FORCE_SYMS} "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_Y700_OBJ} \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime_y700.a" \
         "${BUILD_DIR}/libdw8_debug_obs.a" \

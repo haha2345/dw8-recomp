@@ -49,7 +49,7 @@
   - **边界**：新 `tests/host_seh_trampoline_test.c`；`main.c:588`、`kernel32_shim.c`（`guest_thread_trampoline`）、`vcomp_shim.c`、`jni_bridge.cpp` 补 `dw8_crash_set_active_cpu(&cpu)`；改 `dw8_crash_handler.{h,c}`、`seh_unwinder.c:110-325`、`runtime/core/dispatch.c`。
   - **DoD**：**仅 `g_tls_seh_top != NULL`+四重谓词**经 `ucontext` 跳 `longjmp` 桩，**无活跃帧或未受保护崩溃 100% 留 `dw8_fatal_sig_handler` 原样落盘走 `libsigchain`**；补 `0x2CC` `CONTEXT`（XMM/x87/MXCSR）与 `RaiseException`/受保护 `CONTINUE_EXECUTION` 改 `ctx.Eip` 派发；`check_x28_abi.py`、ASan+`qemu-aarch64` 及 `--inject-crash=segv|abrt|hang|x28_poison` 全绿；**双盲**：无帧崩溃/非 SafeSEH/递归 SEGV 原样落盘（0 栈篡改）。
 
-- [ ] **`M3.3`：`DW8_DETERMINISTIC=1` 全源时钟、音视频/遥测收口与分叉器（`WP-C2` | `P0-06b` §8.2, `RT-C05`）**
+- [x] **`M3.3`：`DW8_DETERMINISTIC=1` 全源时钟、音视频/遥测收口与分叉器（`WP-C2` | `P0-06b` §8.2, `RT-C05`）** *(✅ `S3` 2700 帧 `0` 分叉, `f500` 双盲, 117/117)*
   - **边界**：新 `host_pc/dw8_det_runtime.{h,c}`、`tests/host_determinism_test.c`；`#ifdef DW8_TEST_AUTOMATION` 改 `main.c:326-389`、`misc_win32_shim.c:446-452`、`kernel32_shim.c:3325-3372`、`vcomp_shim.c`、`d3d9_shim.c:5380`、`faudio_backend.c`、`dshow_shim.c:253`、`dw8_telemetry.c`。
   - **DoD**：5 Win32 时钟+`dshow_now_ns()` 走 `+16.6667ms` 与微步进；`faudio_backend.c` 于 `Present` 按 `800` 样本/帧同步排空 `OnBufferEnd`/`OnStreamEnd`；冻结 `dw8_telemetry.c` `250ms` 调档；播种 `0x00AAF1B4`/`0x00A21654`/`0x00A217D8` 与 `[ptd+0x14]`（驱动 `__thiscall` `L_00586B60` 实例一致）；`S3` 双跑 `fnv1a64` **`0` 分叉**；**双盲**：第 `500` 帧扰动报 `first_divergent_frame==500`。
 

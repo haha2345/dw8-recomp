@@ -34,6 +34,9 @@ extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__
 #include "../runtime/vk_adreno/vk_adreno_backend.h"
 #endif
 #include "../runtime/sim/y700_sim.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "dw8_det_runtime.h"
+#endif
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -321,12 +324,51 @@ int main(int argc, char **argv) {
     int num_dumps = 0;
     const char *input_scripts[16];
     int num_scripts = 0;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    int cli_det_set = 0;
+    int cli_det_val = 0;
+    int cli_seed_set = 0;
+    uint32_t cli_rng_seed = DW8_DET_DEFAULT_RNG_SEED;
+    const char *cli_det_trace = NULL;
+#endif
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trace") == 0) {
             trace = 1;
         } else if (strcmp(argv[i], "--drs-sweep") == 0) {
             drs_sweep = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        } else if (strcmp(argv[i], "--deterministic") == 0) {
+            cli_det_set = 1;
+            cli_det_val = 1;
+        } else if (strncmp(argv[i], "--deterministic=", 16) == 0) {
+            cli_det_set = 1;
+            cli_det_val = (strcmp(argv[i] + 16, "0") != 0 && strcasecmp(argv[i] + 16, "false") != 0) ? 1 : 0;
+        } else if (strcmp(argv[i], "--rng-seed") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long sv = strtoul(argv[++i], &endp, 0);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "[host] ERROR: invalid --rng-seed '%s'\n", argv[i]);
+                return 2;
+            }
+            cli_seed_set = 1;
+            cli_rng_seed = (uint32_t)sv;
+        } else if (strncmp(argv[i], "--rng-seed=", 11) == 0) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long sv = strtoul(argv[i] + 11, &endp, 0);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "[host] ERROR: invalid --rng-seed '%s'\n", argv[i] + 11);
+                return 2;
+            }
+            cli_seed_set = 1;
+            cli_rng_seed = (uint32_t)sv;
+        } else if (strcmp(argv[i], "--det-trace") == 0 && i + 1 < argc) {
+            cli_det_trace = argv[++i];
+        } else if (strncmp(argv[i], "--det-trace=", 12) == 0) {
+            cli_det_trace = argv[i] + 12;
+#endif
         } else if (strcmp(argv[i], "--inject-crash") == 0 && i + 1 < argc) {
             inject_crash_mode = argv[++i];
         } else if (strncmp(argv[i], "--inject-crash=", 15) == 0) {
@@ -400,6 +442,27 @@ int main(int argc, char **argv) {
     static char writable_abs[4096];
     char startup_cwd[2048];
     if (!getcwd(startup_cwd, sizeof(startup_cwd))) startup_cwd[0] = '\0';
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    static char det_trace_abs[4096];
+    if (cli_det_trace && cli_det_trace[0] && cli_det_trace[0] != '/' && startup_cwd[0] != '\0') {
+        snprintf(det_trace_abs, sizeof(det_trace_abs), "%s/%s", startup_cwd, cli_det_trace);
+        cli_det_trace = det_trace_abs;
+    } else if (!cli_det_trace || !cli_det_trace[0]) {
+        const char *env_dt = getenv("DW8_DET_TRACE");
+        if (env_dt && env_dt[0] && env_dt[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(det_trace_abs, sizeof(det_trace_abs), "%s/%s", startup_cwd, env_dt);
+            setenv("DW8_DET_TRACE", det_trace_abs, 1);
+        }
+    }
+    if (dw8_det_init_from_env_and_cli) {
+        if (dw8_det_init_from_env_and_cli(cli_det_set, cli_det_val,
+                                          cli_seed_set, cli_rng_seed,
+                                          cli_det_trace) != 0) {
+            return 2;
+        }
+    }
+#endif
 
     /* Multi-instance writable isolation: keep game_dir read-only for Launch.exe/RES/RES_EMP/.dpk */
     if (!writable_dir || !writable_dir[0]) {
@@ -582,6 +645,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_seed_guest_rng) {
+        dw8_det_seed_guest_rng();
+    }
+#endif
+
     CPU cpu;
     memset(&cpu, 0, sizeof(cpu));
     cpu.esp = stack_top;
@@ -597,6 +666,11 @@ int main(int argc, char **argv) {
     jmp_buf main_exit_jb;
     dw8_crash_set_active_cpu(&cpu);
     dw8_win32_set_main_exit_jmpbuf(&main_exit_jb, 1);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_k32_enter_main_guest) {
+        dw8_det_k32_enter_main_guest();
+    }
+#endif
     if (setjmp(main_exit_jb) == 0) {
         dispatch(&cpu, pe.entry_point_va);
         exit_code = (int)cpu.eax;
@@ -605,6 +679,11 @@ int main(int argc, char **argv) {
         exit_code = 0;
         fprintf(stderr, "[host] Main thread exited cooperatively via ExitProcess/TerminateProcess\n");
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_k32_leave_main_guest) {
+        dw8_det_k32_leave_main_guest();
+    }
+#endif
     dw8_win32_set_main_exit_jmpbuf(NULL, 0);
     dw8_crash_set_active_cpu(NULL);
 
@@ -631,6 +710,11 @@ int main(int argc, char **argv) {
     dw8_dispatch_shutdown();
     dw8_crash_handler_shutdown();
     dw8_ring_log_shutdown();
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_shutdown) {
+        dw8_det_shutdown();
+    }
+#endif
     dw8_mem_shutdown();
     return exit_code;
 }

@@ -20,6 +20,9 @@
 #include "../core/mem.h"
 #include "../sim/y700_sim.h"
 #include "../win32/win32_common.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <errno.h>
 #include <limits.h>
@@ -859,6 +862,12 @@ void dw8_vcomp_shutdown(void) {
 static void vc_omp_get_num_procs(CPU *c) {
     dw8_vcomp_check_ktgl_ctx();
     __atomic_fetch_add(&g_stat_vcomp_get_num_procs, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_vcomp_serial_enabled && dw8_det_vcomp_serial_enabled()) {
+        DW8_RET_CDECL(c, 1u);
+        return;
+    }
+#endif
     DW8_RET_CDECL(c, (uint32_t)vcomp_get_max_procs());
 }
 
@@ -906,6 +915,11 @@ static void vc_fork(CPU *c) {
     if (ifval == 0 || g_tls_in_parallel) {
         /* if(0) or nested parallel region runs synchronously with T = 1 */
         T = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    } else if (dw8_det_vcomp_serial_enabled && dw8_det_vcomp_serial_enabled()) {
+        /* RT-C05: DW8_DET_VCOMP_SERIAL=1 default under DW8_DETERMINISTIC=1 */
+        T = 1;
+#endif
     } else {
         int32_t req = (one_shot > 0)
             ? one_shot

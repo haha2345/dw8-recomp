@@ -21,6 +21,9 @@
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #include "../win32/archive_vfs.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 void dw8_dshow_set_paused(int paused);
 
@@ -249,10 +252,21 @@ static uint32_t        g_dshow_freelist[DW8_DSHOW_FREELIST_CAP];
 static uint32_t        g_dshow_free_count = 0;
 
 static uint64_t dshow_now_ns(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_dshow_now_ns) {
+        return dw8_det_dshow_now_ns();
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+uint64_t dw8_dshow_query_now_ns_for_test(void) {
+    return dshow_now_ns();
+}
+#endif
 
 static uint32_t alloc_dshow_obj(uint32_t vtbl, uint32_t kind, uint32_t idx, uint32_t gen) {
     uint32_t o = 0u;
@@ -1009,6 +1023,13 @@ static void *dshow_decode_worker(void *arg) {
         pthread_mutex_unlock(&g->decode_lock);
 
         if (need_wait_4ms) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+                (void)dshow_now_ns();
+                sched_yield();
+                continue;
+            }
+#endif
             struct timespec ts;
             clock_gettime(CLOCK_MONOTONIC, &ts);
             ts.tv_nsec += 4000000L;
@@ -1444,7 +1465,11 @@ static void mctrl_Run(CPU *c) {
     g->state         = 2u;
 
 #ifdef DW8_ENABLE_FFMPEG
-    if (!g->worker_started) {
+    if (!g->worker_started
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        && !(dw8_det_is_enabled && dw8_det_is_enabled())
+#endif
+    ) {
         g->worker_stop = 0;
         if (pthread_create(&g->worker, NULL, dshow_decode_worker, g) == 0) {
             g->worker_started = 1;
@@ -1582,6 +1607,26 @@ static void mevent_GetEvent(CPU *c) {
 
     g->poll_calls++;
     int64_t pos_100ns = graph_current_pos_100ns_locked(g);
+
+#if defined(DW8_ENABLE_FFMPEG) && defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && g->state == 2u && !g->app_paused) {
+        pthread_mutex_unlock(&g->lock);
+        pthread_mutex_lock(&g->decode_lock);
+        for (int det_step = 0; det_step < 16; ++det_step) {
+            pthread_mutex_lock(&g->lock);
+            int have_due = (g->v_eof || g->f_count >= 4u) &&
+                           (!g->a_open || g->a_eof || g->pending_pcm_frames == 0u);
+            pthread_mutex_unlock(&g->lock);
+            int vr = step_video_or_muxed(g);
+            int ar = step_audio_separate(g);
+            if (have_due || (vr == 0 && ar == 0)) {
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g->decode_lock);
+        pthread_mutex_lock(&g->lock);
+    }
+#endif
 
 #ifdef DW8_ENABLE_FFMPEG
     uint8_t *up_buf = NULL;

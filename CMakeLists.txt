@@ -195,19 +195,27 @@ find_package(ZLIB REQUIRED)
 target_link_libraries(dw8_runtime PUBLIC ${DW8_SIM_KIT_LIBS} Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
 
 if(DW8_BUILD_HOST_PC)
-    add_executable(smoke_test host_pc/smoke_test.c)
+    set(_DW8_HOST_DET_SRCS "")
+    if(_DW8_TEST_AUTOMATION_INT EQUAL 1)
+        list(APPEND _DW8_HOST_DET_SRCS host_pc/dw8_det_runtime.c)
+    endif()
+
+    add_executable(smoke_test host_pc/smoke_test.c ${_DW8_HOST_DET_SRCS})
+    target_compile_definitions(smoke_test PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
     target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(smoke_test PRIVATE "-Wl,--gc-sections")
     target_link_libraries(smoke_test PRIVATE dw8_runtime dw8_debug_obs)
 
-    add_executable(y700_twin_selftest tools/sim/y700_twin_selftest.c)
+    add_executable(y700_twin_selftest tools/sim/y700_twin_selftest.c ${_DW8_HOST_DET_SRCS})
+    target_compile_definitions(y700_twin_selftest PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
     target_compile_options(y700_twin_selftest PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(y700_twin_selftest PRIVATE "-Wl,--gc-sections")
     target_link_libraries(y700_twin_selftest PRIVATE dw8_runtime dw8_debug_obs)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
-        add_executable(dw8_host host_pc/main.c)
+        add_executable(dw8_host host_pc/main.c ${_DW8_HOST_DET_SRCS})
+        target_compile_definitions(dw8_host PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
         target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
         target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic")
         target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime dw8_debug_obs)
@@ -241,6 +249,7 @@ if(DW8_BUILD_HOST_PC)
             endif()
             add_executable(dw8_host_full
                 host_pc/main.c
+                ${_DW8_HOST_DET_SRCS}
                 ${DW8_RUNTIME_C_SOURCES}
                 ${DW8_RUNTIME_CXX_SOURCES}
                 ${DW8_MOD_RUNTIME_SOURCES}
@@ -294,6 +303,7 @@ if(DW8_BUILD_HOST_PC)
             # Y700 production-stack simulator (vk_adreno + ktgl_hook + FAudio + SDL2 + FFmpeg, NO dxvk-native)
             add_executable(dw8_host_y700
                 host_pc/main.c
+                ${_DW8_HOST_DET_SRCS}
                 ${DW8_RUNTIME_C_SOURCES}
                 ${DW8_RUNTIME_CXX_SOURCES}
                 ${DW8_MOD_RUNTIME_SOURCES}

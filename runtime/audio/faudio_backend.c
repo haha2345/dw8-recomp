@@ -210,6 +210,9 @@ static void faudio_apply_pause_state(void) {}
 #include "../core/dw8_abi.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <FAudio.h>
 #include <FAPO.h>
@@ -314,6 +317,10 @@ typedef struct {
     FAudio             *engine;
     FAudioVoice        *master_voice;
     faudio_master_dsp_t master_dsp;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    int                 det_guest_running;
+    uint32_t            det_sample_accum;
+#endif
 } faudio_engine_slot_t;
 
 typedef struct {
@@ -389,6 +396,32 @@ static uint64_t g_stat_buffers_submitted = 0;
 static uint64_t g_stat_bytes_submitted = 0;
 static uint64_t g_stat_callbacks_dispatched = 0;
 static uint64_t g_stat_callbacks_dropped = 0;
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+extern void FAudio_INTERNAL_UpdateEngine(FAudio *audio, float *output);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern void  dw8_crash_set_active_cpu(void *cpu_ptr);
+__attribute__((weak)) extern void *dw8_crash_get_active_cpu(void);
+#endif
+static uint64_t g_det_faudio_pumped_samples = 0ULL;
+static uint64_t g_det_faudio_pumped_quanta  = 0ULL;
+
+static inline int faudio_det_active(void) {
+    return (dw8_det_is_enabled && dw8_det_is_enabled()) ? 1 : 0;
+}
+
+static void faudio_det_pause_all_sdl_devices(void) {
+#ifdef DW8_ENABLE_SDL2
+    int sdl_out_cnt = SDL_GetNumAudioDevices(0);
+    uint32_t upper = (sdl_out_cnt > 0) ? ((uint32_t)sdl_out_cnt + 64u) : 64u;
+    for (SDL_AudioDeviceID dev_id = 2u; dev_id <= upper; ++dev_id) {
+        if (SDL_GetAudioDeviceStatus(dev_id) == SDL_AUDIO_PLAYING) {
+            SDL_PauseAudioDevice(dev_id, 1);
+        }
+    }
+#endif
+}
+#endif
 
 /* Optional mixed PCM WAV capture when DW8_AUDIO_DUMP_WAV=<path> is set (zero lock overhead when unset) */
 static pthread_mutex_t g_wav_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -808,6 +841,14 @@ static int ensure_cb_worker_started(void) {
         }
     }
     g_cb_shutdown = 0;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        /* RT-C05: Disable background async callback worker under DW8_DETERMINISTIC=1;
+         * callbacks drain synchronously on main thread via dw8_faudio_det_pump_frame(800). */
+        pthread_mutex_unlock(&g_cb_lock);
+        return 0;
+    }
+#endif
     if (pthread_create(&g_cb_thread, NULL, faudio_cb_worker, NULL) != 0) {
         pthread_mutex_unlock(&g_cb_lock);
         fprintf(stderr, "[faudio] Failed to spawn callback worker thread\n");
@@ -992,6 +1033,25 @@ static FAudio *lookup_engine(uint32_t guest_obj, int ensure_init) {
     pthread_mutex_unlock(&g_faudio_lock);
 
     if (eng && need_init) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if (faudio_det_active()) {
+            setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#ifdef DW8_ENABLE_SDL2
+            SDL_setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#endif
+            if (FAudio_Initialize(eng, 0u, FAUDIO_DEFAULT_PROCESSOR) == FAUDIO_OK) {
+                FAudio_StopEngine(eng);
+                pthread_mutex_lock(&g_faudio_lock);
+                faudio_engine_slot_t *ds = find_engine_locked(guest_obj);
+                if (ds) {
+                    ds->det_guest_running = paused ? 0 : 1;
+                    ds->det_sample_accum  = 0u;
+                }
+                pthread_mutex_unlock(&g_faudio_lock);
+            }
+            return eng;
+        }
+#endif
         if (FAudio_Initialize(eng, 0u, FAUDIO_DEFAULT_PROCESSOR) == FAUDIO_OK && paused) {
             FAudio_StopEngine(eng);
         }
@@ -1192,6 +1252,10 @@ int dw8_faudio_engine_create(uint32_t guest_obj) {
             g_engines[i].guest_obj    = guest_obj;
             g_engines[i].engine       = eng;
             g_engines[i].master_voice = NULL;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+            g_engines[i].det_guest_running = 0;
+            g_engines[i].det_sample_accum  = 0u;
+#endif
             placed_slot = &g_engines[i];
             break;
         }
@@ -1287,12 +1351,36 @@ uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32
     if (force_fast_audio) {
         safe_flags = 0u; /* Force 48kHz default/low-latency quantum instead of 1024 */
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    const int det_mode = faudio_det_active();
+    if (det_mode) {
+        safe_flags = 0u;
+        setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#ifdef DW8_ENABLE_SDL2
+        SDL_setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#endif
+    }
+#endif
     pthread_mutex_lock(&g_faudio_lock);
     s = find_engine_locked(guest_obj);
-    if (s) s->init_flags = safe_flags;
+    if (s) {
+        s->init_flags = safe_flags;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        s->det_sample_accum = 0u;
+#endif
+    }
     int paused = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u);
     pthread_mutex_unlock(&g_faudio_lock);
     uint32_t hr = FAudio_Initialize(eng, safe_flags, FAUDIO_DEFAULT_PROCESSOR);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (det_mode && hr == FAUDIO_OK) {
+        FAudio_StopEngine(eng);
+        pthread_mutex_lock(&g_faudio_lock);
+        s = find_engine_locked(guest_obj);
+        if (s) s->det_guest_running = paused ? 0 : 1;
+        pthread_mutex_unlock(&g_faudio_lock);
+    } else
+#endif
     if (hr == FAUDIO_OK && paused) {
         FAudio_StopEngine(eng);
     }
@@ -1413,9 +1501,23 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
     /* Y700 AAudio native baseline: always default/pin to 48 kHz stereo under DW8_Y700_SIM=1 */
     if (channels == 0u) channels = 2u;
     if (sample_rate == 0u ||
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        faudio_det_active() ||
+#endif
         (getenv("DW8_Y700_SIM") && strcmp(getenv("DW8_Y700_SIM"), "0") != 0)) {
         sample_rate = 48000u;
     }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#ifdef DW8_ENABLE_SDL2
+        SDL_setenv("DW8_AUDIO_QUANTUM", "800", 1);
+#endif
+        /* Keep eng->active == 0 while SDL opens audio device so background thread mixes 0 blocks */
+        FAudio_StopEngine(eng);
+    }
+#endif
 
     /* Validate device index against available count */
     uint32_t dev_cnt = 0;
@@ -1430,6 +1532,13 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
                 channels, sample_rate, device_index, hr);
         return hr ? hr : DW8_E_FAIL;
     }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        FAudio_StopEngine(eng);
+        faudio_det_pause_all_sdl_devices();
+    }
+#endif
 
     FAudioVoiceDetails vd;
     memset(&vd, 0, sizeof(vd));
@@ -1696,11 +1805,30 @@ uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t g
 
 uint32_t dw8_faudio_engine_start(uint32_t guest_obj) {
     FAudio *eng = lookup_engine(guest_obj, 1);
-    return eng ? FAudio_StartEngine(eng) : DW8_E_FAIL;
+    if (!eng) return DW8_E_FAIL;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        pthread_mutex_lock(&g_faudio_lock);
+        faudio_engine_slot_t *s = find_engine_locked(guest_obj);
+        if (s) s->det_guest_running = 1;
+        pthread_mutex_unlock(&g_faudio_lock);
+        FAudio_StopEngine(eng);
+        return DW8_S_OK;
+    }
+#endif
+    return FAudio_StartEngine(eng);
 }
 
 void dw8_faudio_engine_stop(uint32_t guest_obj) {
     FAudio *eng = lookup_engine(guest_obj, 0);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        pthread_mutex_lock(&g_faudio_lock);
+        faudio_engine_slot_t *s = find_engine_locked(guest_obj);
+        if (s) s->det_guest_running = 0;
+        pthread_mutex_unlock(&g_faudio_lock);
+    }
+#endif
     if (eng) FAudio_StopEngine(eng);
 }
 
@@ -2406,6 +2534,23 @@ static void faudio_set_engine_duck_targets(int ducked) {
 }
 
 static void faudio_apply_pause_state(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (faudio_det_active()) {
+        void (*pause_cb)(int) = NULL;
+        int p = (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) != 0u) ? 1 : 0;
+        pthread_mutex_lock(&g_faudio_lock);
+        if (p == g_engine_paused_applied) {
+            pthread_mutex_unlock(&g_faudio_lock);
+            return;
+        }
+        g_engine_paused_applied = p;
+        pause_cb = g_faudio_pause_cb;
+        pthread_mutex_unlock(&g_faudio_lock);
+        faudio_det_pause_all_sdl_devices();
+        if (pause_cb) pause_cb(p);
+        return;
+    }
+#endif
     for (;;) {
         FAudio *engs[DW8_MAX_FAUDIO_ENGINES];
         faudio_engine_slot_t *slots[DW8_MAX_FAUDIO_ENGINES];
@@ -2664,7 +2809,166 @@ void dw8_faudio_shutdown(void) {
         for (int r = 0; r < 64 && FAudio_Release(engines_to_release[i]) > 0u; ++r) {
         }
     }
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    __atomic_store_n(&g_det_faudio_pumped_samples, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_det_faudio_pumped_quanta, 0ULL, __ATOMIC_RELEASE);
+#endif
 }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static void faudio_det_drain_cb_queue_sync(void) {
+    pthread_mutex_lock(&g_cb_lock);
+    if (g_cb_count == 0u) {
+        pthread_mutex_unlock(&g_cb_lock);
+        return;
+    }
+    if (!g_cb_stack_top && g_dw8_mem_base) {
+        uint32_t stack_bottom = 0u;
+        g_cb_stack_top = dw8_stack_alloc(DW8_CB_STACK_SIZE, &stack_bottom);
+        if (g_cb_stack_top) {
+            g_cb_tib_va = dw8_tib_alloc(0xFA01u, g_cb_stack_top, stack_bottom);
+        }
+    }
+    pthread_mutex_unlock(&g_cb_lock);
+
+    void *saved_active_cpu = NULL;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_get_active_cpu != 0u) {
+        saved_active_cpu = dw8_crash_get_active_cpu();
+    }
+#endif
+
+    for (uint32_t drained = 0u; drained < DW8_CB_QUEUE_CAP; ++drained) {
+        pthread_mutex_lock(&g_cb_lock);
+        if (g_cb_count == 0u || g_cb_shutdown) {
+            pthread_mutex_unlock(&g_cb_lock);
+            break;
+        }
+        cb_event_t ev = g_cb_queue[g_cb_head];
+        g_cb_head = (g_cb_head + 1u) % DW8_CB_QUEUE_CAP;
+        g_cb_count--;
+        if (ev.slot_idx == DW8_CB_SLOT_ENGINE && ev.vtbl_slot == 1u && ev.generation < DW8_MAX_ENG_CBS) {
+            g_eng_cbs[ev.generation].pass_end_pending = 0;
+        }
+        pthread_mutex_unlock(&g_cb_lock);
+
+        int alive = 0;
+        pthread_mutex_lock(&g_faudio_lock);
+        if (ev.slot_idx == DW8_CB_SLOT_ENGINE) {
+            if (ev.generation < DW8_MAX_ENG_CBS &&
+                g_eng_cbs[ev.generation].active &&
+                !g_eng_cbs[ev.generation].destroying &&
+                g_eng_cbs[ev.generation].guest_cb_va == ev.guest_cb_va) {
+                alive = 1;
+            }
+        } else if (ev.slot_idx < DW8_MAX_FAUDIO_VOICES &&
+                   g_voices[ev.slot_idx].used &&
+                   !g_voices[ev.slot_idx].destroying &&
+                   g_voices[ev.slot_idx].generation == ev.generation) {
+            alive = 1;
+        }
+        pthread_mutex_unlock(&g_faudio_lock);
+
+        if (alive && ev.guest_cb_va && g_dw8_mem_base && g_cb_stack_top && g_cb_tib_va) {
+            dw8_x28_ensure_base();
+            uint32_t vtbl = rd32(ev.guest_cb_va);
+            if (vtbl) {
+                uint32_t fn_va = rd32(vtbl + ev.vtbl_slot * 4u);
+                if (fn_va) {
+                    CPU cb_cpu;
+                    memset(&cb_cpu, 0, sizeof(cb_cpu));
+                    cb_cpu.esp     = g_cb_stack_top;
+                    cb_cpu.fs_base = g_cb_tib_va;
+                    cb_cpu.ecx     = ev.guest_cb_va;
+                    cb_cpu.eip     = fn_va;
+
+                    if (ev.nargs >= 2u) push32(&cb_cpu, ev.arg2);
+                    if (ev.nargs >= 1u) push32(&cb_cpu, ev.arg1);
+                    push32(&cb_cpu, ev.guest_cb_va);
+                    push32(&cb_cpu, 0x0EFFFFFEu);
+
+#if defined(__GNUC__) || defined(__clang__)
+                    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+                        dw8_crash_set_active_cpu(&cb_cpu);
+                    }
+#endif
+                    dw8_x28_dispatch(&cb_cpu, fn_va);
+#if defined(__GNUC__) || defined(__clang__)
+                    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+                        dw8_crash_set_active_cpu(saved_active_cpu);
+                    }
+#endif
+                    dw8_x28_ensure_base();
+                    __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
+                }
+            }
+        }
+    }
+}
+
+void dw8_faudio_det_pump_frame(uint32_t samples) {
+    if (!faudio_det_active() || samples == 0u) return;
+
+    if (atomic_load_explicit(&g_pause_reasons, memory_order_acquire) == 0u) {
+        struct {
+            FAudio  *eng;
+            uint32_t q_frames;
+            uint32_t out_ch;
+            uint32_t quanta;
+        } work[DW8_MAX_FAUDIO_ENGINES];
+        int work_cnt = 0;
+
+        pthread_mutex_lock(&g_faudio_lock);
+        for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
+            if (g_engines[i].used && g_engines[i].initialized &&
+                g_engines[i].engine && g_engines[i].master_voice &&
+                g_engines[i].det_guest_running) {
+                uint32_t qf = g_engines[i].master_dsp.frames ? g_engines[i].master_dsp.frames : 800u;
+                uint32_t ch = g_engines[i].master_dsp.channels ? g_engines[i].master_dsp.channels : 2u;
+                g_engines[i].det_sample_accum += samples;
+                uint32_t nq = g_engines[i].det_sample_accum / qf;
+                g_engines[i].det_sample_accum %= qf;
+                if (nq > 0u) {
+                    work[work_cnt].eng      = g_engines[i].engine;
+                    work[work_cnt].q_frames = qf;
+                    work[work_cnt].out_ch   = ch;
+                    work[work_cnt].quanta   = nq;
+                    work_cnt++;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_faudio_lock);
+
+        float stack_mix[800u * DW8_MASTER_MAX_CH];
+        for (int i = 0; i < work_cnt; ++i) {
+            size_t floats = (size_t)work[i].q_frames * (size_t)work[i].out_ch;
+            float *mix_buf = (floats <= (sizeof(stack_mix) / sizeof(stack_mix[0])))
+                                 ? stack_mix
+                                 : (float *)calloc(floats, sizeof(float));
+            if (!mix_buf) continue;
+            for (uint32_t q = 0u; q < work[i].quanta; ++q) {
+                memset(mix_buf, 0, floats * sizeof(float));
+                FAudio_StartEngine(work[i].eng);
+                FAudio_INTERNAL_UpdateEngine(work[i].eng, mix_buf);
+                FAudio_StopEngine(work[i].eng);
+                __atomic_fetch_add(&g_det_faudio_pumped_samples, (uint64_t)work[i].q_frames, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&g_det_faudio_pumped_quanta, 1ULL, __ATOMIC_RELAXED);
+            }
+            if (mix_buf != stack_mix) {
+                free(mix_buf);
+            }
+        }
+    }
+
+    faudio_det_drain_cb_queue_sync();
+}
+
+void dw8_faudio_det_get_stats(uint64_t *out_samples, uint64_t *out_quanta, uint64_t *out_callbacks) {
+    if (out_samples)   *out_samples   = __atomic_load_n(&g_det_faudio_pumped_samples, __ATOMIC_ACQUIRE);
+    if (out_quanta)    *out_quanta    = __atomic_load_n(&g_det_faudio_pumped_quanta, __ATOMIC_ACQUIRE);
+    if (out_callbacks) *out_callbacks = __atomic_load_n(&g_stat_callbacks_dispatched, __ATOMIC_ACQUIRE);
+}
+#endif
 
 /* ---- Cutscene PCM Streamer (for DirectShow FFmpeg decoder) ---- */
 

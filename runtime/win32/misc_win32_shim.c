@@ -14,6 +14,9 @@
 #include "atomic_file.h"
 #include "../core/dispatch.h"
 #include "../core/mem.h"
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include "../../host_pc/dw8_det_runtime.h"
+#endif
 
 #include <ctype.h>
 #include <errno.h>
@@ -363,6 +366,11 @@ static int reg_get_dt_normalize(void) {
 }
 
 uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled()) {
+        return raw_ns;
+    }
+#endif
     int init_enabled = 1;
     if (__atomic_load_n(&g_dt_norm_inited, __ATOMIC_ACQUIRE) == 0) {
         const char *force_orig = getenv("DW8_FORCE_ORIG");
@@ -444,6 +452,13 @@ uint32_t dw8_misc_get_language_id(void) {
 }
 
 static void winmm_timeGetTime(CPU *c) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_det_is_enabled && dw8_det_is_enabled() && dw8_det_time_get_time_ms) {
+        if (dw8_det_k32_poll_tick) dw8_det_k32_poll_tick();
+        DW8_RET_STDCALL(c, 0, dw8_det_time_get_time_ms());
+        return;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t raw_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
