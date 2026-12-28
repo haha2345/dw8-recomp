@@ -44,6 +44,7 @@ __attribute__((weak)) void  dw8_watchdog_heartbeat(int thread_slot);
 __attribute__((weak)) void  dw8_watchdog_set_exempt(uint32_t mask, int enable);
 __attribute__((weak)) void  dw8_crash_record_gfx_op(uint32_t op_tag, uint32_t arg0, uint32_t arg1);
 __attribute__((weak)) void  dw8_crash_register_vk_breadcrumbs(const void *gpu_slots, uint32_t slot_count, const void *cpu_draw_ring, uint32_t draw_ring_cap);
+void dw8_vk_reset_stream_source_freq(void);
 }
 
 namespace fs = std::filesystem;
@@ -263,6 +264,30 @@ uint32_t env_u32(const char *name, uint32_t def) {
     if (!v || !v[0]) return def;
     long val = std::strtol(v, nullptr, 0);
     return val > 0 ? static_cast<uint32_t>(val) : def;
+}
+
+void resolve_guarded_vk_out_dims(bool sim_mode, uint32_t &out_w, uint32_t &out_h) {
+    uint32_t req_w = env_u32("DW8_VK_OUT_W", DW8_VK_NATIVE_WIDTH);
+    uint32_t req_h = env_u32("DW8_VK_OUT_H", DW8_VK_NATIVE_HEIGHT);
+    if (req_w != DW8_VK_NATIVE_WIDTH || req_h != DW8_VK_NATIVE_HEIGHT) {
+        const bool allow_oracle_1200p =
+            (env_truthy("DW8_DXVK_ORACLE_1200P") != 0) &&
+            (req_w == 1920u && req_h == 1200u);
+        const bool allow_vvl_fast =
+            (sim_mode || env_truthy("DW8_Y700_SIM") != 0) &&
+            (env_truthy("DW8_VK_VALIDATION") != 0);
+        if (!allow_oracle_1200p && !allow_vvl_fast) {
+            std::fprintf(stderr,
+                         "[vk_adreno] Guard rejected non-3040x1904 DW8_VK_OUT_W/H=%ux%u "
+                         "(requires DW8_DXVK_ORACLE_1200P=1 for 1920x1200 or DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1); "
+                         "clamping to 3040x1904\n",
+                         req_w, req_h);
+            req_w = DW8_VK_NATIVE_WIDTH;
+            req_h = DW8_VK_NATIVE_HEIGHT;
+        }
+    }
+    out_w = req_w;
+    out_h = req_h;
 }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
@@ -858,6 +883,7 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
 }
 
 bool init_device_objects_locked(AdrenoBackend &b) {
+    dw8_vk_reset_stream_source_freq();
     /* Load PipelineCache (with 6D .cache.meta verification) + prewarm .dw8spv / .dw8vk / user_learned.dw8vk */
     dw8_vk_load_prewarm_caches(b.prewarm_dir.c_str());
 
@@ -1872,7 +1898,7 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
         ivci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                            VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE};
     }
-    ivci.subresourceRange = {aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT ? (aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : aspect) : aspect, 0, eff_mips, 0, array_layers ? array_layers : 1u};
+    ivci.subresourceRange = {aspect, 0, eff_mips, 0, array_layers ? array_layers : 1u};
     if (b.sim_mode && dw8_y700_sim_is_enabled() &&
         (ivci.subresourceRange.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         if (dw8_y700_sim_check_depth_view_swizzle(
@@ -2171,14 +2197,15 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
                 b.vk.pfn_vkCmdBindVertexBuffers(cmd, st, 1, &vb, &vo);
             }
         }
+        const uint32_t inst_cnt = p->_vb_pad ? p->_vb_pad : 1u;
         if (p->is_indexed) {
             if (p->ib_u64 != 0) {
                 VkBuffer ib = reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(p->ib_u64));
                 b.vk.pfn_vkCmdBindIndexBuffer(cmd, ib, p->ib_off, static_cast<VkIndexType>(p->itype));
             }
-            b.vk.pfn_vkCmdDrawIndexed(cmd, p->vcnt, 1, p->first_i, p->base_v, 0);
+            b.vk.pfn_vkCmdDrawIndexed(cmd, p->vcnt, inst_cnt, p->first_i, p->base_v, 0);
         } else {
-            b.vk.pfn_vkCmdDraw(cmd, p->vcnt, 1, p->first_v, 0);
+            b.vk.pfn_vkCmdDraw(cmd, p->vcnt, inst_cnt, p->first_v, 0);
         }
         break;
     }
@@ -2450,6 +2477,8 @@ void init_default_d3d9_states(AdrenoBackend &b) {
     b.render_states[57]  = 0u;          /* D3DRS_STENCILREF = 0 */
     b.render_states[58]  = 0xFFFFFFFFu; /* D3DRS_STENCILMASK */
     b.render_states[59]  = 0xFFFFFFFFu; /* D3DRS_STENCILWRITEMASK */
+    b.render_states[154] = 0x3F800000u; /* D3DRS_POINTSIZE = 1.0f */
+    b.render_states[166] = 0x42800000u; /* D3DRS_POINTSIZE_MAX = 64.0f */
     b.render_states[168] = 0xFu;        /* D3DRS_COLORWRITEENABLE = RGBA */
     b.render_states[171] = 1u;          /* D3DRS_BLENDOP = ADD */
     b.render_states[185] = 0u;          /* D3DRS_TWOSIDEDSTENCILMODE = FALSE */
@@ -2491,6 +2520,8 @@ void init_default_d3d9_states(AdrenoBackend &b) {
     b.dmap_sampler_states[6] = 1u;
     b.push_consts.ps_alpha_ref = 0.0f;
     b.push_consts.ps_alpha_func = 0u;
+    b.push_consts.vs_point_size = 1.0f;
+    b.push_consts.vs_point_max = 64.0f;
 }
 
 void reset_gamma_ramp_identity(AdrenoBackend &b) {
@@ -2845,8 +2876,7 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
         return 0;
     }
 
-    b.out_width = env_u32("DW8_VK_OUT_W", DW8_VK_NATIVE_WIDTH);
-    b.out_height = env_u32("DW8_VK_OUT_H", DW8_VK_NATIVE_HEIGHT);
+    resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
     b.bench_cpu_only = env_truthy("DW8_VK_BENCH_CPU_ONLY");
     b.fdm_requested = env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
 
@@ -3040,8 +3070,7 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
         b.out_width = width;
         b.out_height = height;
     } else {
-        b.out_width = env_u32("DW8_VK_OUT_W", DW8_VK_NATIVE_WIDTH);
-        b.out_height = env_u32("DW8_VK_OUT_H", DW8_VK_NATIVE_HEIGHT);
+        resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
     }
     b.guest_bb_w = (width > 0u) ? width : 1920u;
     b.guest_bb_h = (height > 0u) ? height : 1200u;
@@ -3158,6 +3187,7 @@ int dw8_vk_d3d9_reset(uint32_t width, uint32_t height, uint32_t backbuf_fmt,
     std::memset(b.bound_vb, 0, sizeof(b.bound_vb));
     std::memset(b.bound_vb_off, 0, sizeof(b.bound_vb_off));
     std::memset(b.bound_vb_stride, 0, sizeof(b.bound_vb_stride));
+    dw8_vk_reset_stream_source_freq();
     b.bound_ib = 0u;
     b.bound_vdecl = 0u;
     b.bound_fvf = 0u;
@@ -3367,7 +3397,7 @@ int dw8_vk_handle_device_lost(void) {
         if (tex.is_depth) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-        VkImageCreateFlags cflags = (!tex.is_depth && !tex.is_rt && !tex.is_3d &&
+        VkImageCreateFlags cflags = (!tex.is_depth && !tex.is_3d &&
                                      srgb_counterpart_format(tex.vk_fmt) != VK_FORMAT_UNDEFINED)
                                         ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
         if (tex.is_cube) cflags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -3821,12 +3851,26 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                         }
                         for (uint32_t k = 0; k < cnt; ++k) {
                             const PsoKey &pk = manifest_keys[k];
+                            auto &vattrs = manifest_attrs[k];
+                            for (size_t ai = 0; ai < vattrs.size(); ++ai) {
+                                if (vattrs[ai].stream >= 4u) continue;
+                                for (size_t aj = 0; aj < ai; ++aj) {
+                                    if (vattrs[aj].stream == vattrs[ai].stream &&
+                                        vattrs[aj].offset == vattrs[ai].offset) {
+                                        vattrs[ai].stream = 4u;
+                                        vattrs[ai].offset = 0u;
+                                        vattrs[ai].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+                                        vattrs[ai].stride = 0u;
+                                        break;
+                                    }
+                                }
+                            }
                             auto pit = b.prewarm_pso_attrs.find(pk);
                             if (pit == b.prewarm_pso_attrs.end()) {
                                 b.prewarm_pso_keys.push_back(pk);
-                                b.prewarm_pso_attrs[pk] = std::move(manifest_attrs[k]);
-                            } else if (pit->second.empty() && !manifest_attrs[k].empty()) {
-                                pit->second = std::move(manifest_attrs[k]);
+                                b.prewarm_pso_attrs[pk] = std::move(vattrs);
+                            } else if (pit->second.empty() && !vattrs.empty()) {
+                                pit->second = std::move(vattrs);
                             }
                         }
                     }

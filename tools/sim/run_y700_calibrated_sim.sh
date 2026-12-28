@@ -90,8 +90,8 @@ python3 "${REPO_ROOT}/tools/sim/check_dw8_assets.py" \
     "${REPO_ROOT}/build/host_pc/y700_matrix_out/preflight_assets.json"
 
 if [[ ${SKIP_BUILD} -eq 0 ]]; then
-    echo "=== [build] Building dw8_host_y700 + tests linked to y700-sim-kit (-j$(nproc)) ==="
-    DW8_SKIP_DXVK_FULL=1 JOBS="$(nproc)" bash "${REPO_ROOT}/host_pc/build_host.sh"
+    echo "=== [build] Building dw8_host_full + dw8_host_y700 + tests linked to y700-sim-kit (-j$(nproc)) ==="
+    JOBS="$(nproc)" bash "${REPO_ROOT}/host_pc/build_host.sh"
 fi
 
 echo "=== [gates] Running core contract selftests (y700-sim-kit + audit + twin) ==="

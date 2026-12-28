@@ -83,6 +83,12 @@ struct WindowLeaseGuard {
 
 constexpr uint64_t kFenceTimeoutNs = 2000000000ULL; /* 2.0s bounded wait */
 
+/* D3D9 SetStreamSourceFreq state (D3DSTREAMSOURCE_INDEXEDDATA=0x40000000, D3DSTREAMSOURCE_INSTANCEDATA=0x80000000) */
+uint32_t g_vk_stream_freq[16] = {
+    1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u,
+    1u, 1u, 1u, 1u, 1u, 1u, 1u, 1u
+};
+
 uint64_t monotonic_now_ns() {
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -130,7 +136,7 @@ VkFormat decl_type_to_vk_format(uint8_t type) {
     case 2: return VK_FORMAT_R32G32B32_SFLOAT;    /* FLOAT3 */
     case 3: return VK_FORMAT_R32G32B32A32_SFLOAT; /* FLOAT4 */
     case 4: return VK_FORMAT_B8G8R8A8_UNORM;      /* D3DCOLOR */
-    case 5: return VK_FORMAT_R8G8B8A8_USCALED;           /* UBYTE4 */
+    case 5: return VK_FORMAT_R8G8B8A8_UNORM;      /* UBYTE4 (scaled *255 in VS via vs_dec3n_attr_mask[16..31]) */
     case 6: return VK_FORMAT_R16G16_SSCALED;             /* SHORT2 */
     case 7: return VK_FORMAT_R16G16B16A16_SSCALED;       /* SHORT4 */
     case 8: return VK_FORMAT_R8G8B8A8_UNORM;             /* UBYTE4N */
@@ -159,11 +165,20 @@ void build_fvf_elems(uint32_t fvf, std::vector<RawVertexElem> &out, uint32_t &ou
     } else if (pos >= 0x06u) {
         out.push_back({0, static_cast<uint16_t>(off), 2 /* FLOAT3 */, 0, 0 /* POSITION */, 0});
         off += 12u;
-        const uint32_t nb = (pos - 4u) / 2u;
+        uint32_t nb = (pos - 4u) / 2u;
+        uint8_t beta_type = 0xFFu;
+        if (fvf & 0x8000u /* D3DFVF_LASTBETA_D3DCOLOR */) beta_type = 4u;
+        else if (fvf & 0x1000u /* D3DFVF_LASTBETA_UBYTE4 */) beta_type = 5u;
+        else if (nb == 5u) beta_type = 0u;
+        if (beta_type != 0xFFu && nb > 0u) nb--;
         if (nb > 0u) {
             uint8_t bw_type = static_cast<uint8_t>(std::min<uint32_t>(nb - 1u, 3u));
             out.push_back({0, static_cast<uint16_t>(off), bw_type, 0, 1 /* BLENDWEIGHT */, 0});
             off += nb * 4u;
+        }
+        if (beta_type != 0xFFu) {
+            out.push_back({0, static_cast<uint16_t>(off), beta_type, 0, 2 /* BLENDINDICES */, 0});
+            off += 4u;
         }
     }
     if (fvf & 0x10u) { /* D3DFVF_NORMAL */
@@ -265,6 +280,15 @@ static int ops_env_truthy(const char *name) {
     const char *v = std::getenv(name);
     if (!v || !v[0] || std::strcmp(v, "0") == 0) return 0;
     return 1;
+}
+
+static float ops_env_float(const char *name, float def_val) {
+    const char *v = std::getenv(name);
+    if (!v || !v[0]) return def_val;
+    char *endp = nullptr;
+    float parsed = std::strtof(v, &endp);
+    if (endp == v || !std::isfinite(parsed)) return def_val;
+    return parsed;
 }
 
 static bool ops_env_default_on(const char *name) {
@@ -377,7 +401,20 @@ VkSampler get_or_create_sampler(AdrenoBackend &b, uint32_t stage) {
     const bool want_aniso = (mag == 3u || min == 3u || (mip != 0u && max_aniso_raw > 1u) ||
                              (!force_orig && is_3d_mipmapped && (mag >= 2u || min >= 2u)));
     const float hw_max_aniso = std::max(1.0f, std::min(16.0f, b.phys_props.limits.maxSamplerAnisotropy));
-    const uint32_t eff_aniso = want_aniso
+    bool force_nearest = false;
+    if (b.bound_tex[stage] != 0u && (mag >= 2u || min >= 2u || mip >= 2u || want_aniso)) {
+        auto tit = b.textures.find(b.bound_tex[stage]);
+        if (tit != b.textures.end() && tit->second.vk_fmt != VK_FORMAT_UNDEFINED &&
+            b.vk.pfn_vkGetPhysicalDeviceFormatProperties) {
+            VkFormatProperties fp{};
+            b.vk.pfn_vkGetPhysicalDeviceFormatProperties(b.phys, tit->second.vk_fmt, &fp);
+            if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0u) {
+                force_nearest = true;
+            }
+        }
+    }
+
+    const uint32_t eff_aniso = (!force_nearest && want_aniso)
                                    ? std::min<uint32_t>(
                                          static_cast<uint32_t>(hw_max_aniso),
                                          (max_aniso_raw > 1u) ? max_aniso_raw : 16u)
@@ -389,30 +426,17 @@ VkSampler get_or_create_sampler(AdrenoBackend &b, uint32_t stage) {
                          (static_cast<uint64_t>(min & 7u) << 12) |
                          (static_cast<uint64_t>(mip & 7u) << 15) |
                          (static_cast<uint64_t>(eff_aniso & 0x1Fu) << 18) |
-                         (static_cast<uint64_t>(static_cast<uint32_t>(bias_q + 64) & 0xFFu) << 24);
+                         (static_cast<uint64_t>(static_cast<uint32_t>(bias_q + 64) & 0xFFu) << 24) |
+                         (force_nearest ? (1ULL << 32) : 0ULL);
     auto it = b.sampler_cache.find(key);
     if (it != b.sampler_cache.end()) return it->second;
 
-    VkFilter mag_vk = (mag >= 2u) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    VkFilter min_vk = (min >= 2u) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    /* Guard D32_SFLOAT_S8_UINT / depth textures on backends that lack LINEAR depth filtering */
-    if (b.bound_tex[stage] != 0u && (mag_vk == VK_FILTER_LINEAR || min_vk == VK_FILTER_LINEAR)) {
-        auto tit = b.textures.find(b.bound_tex[stage]);
-        if (tit != b.textures.end() && tit->second.is_depth &&
-            tit->second.vk_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT &&
-            b.vk.pfn_vkGetPhysicalDeviceFormatProperties) {
-            VkFormatProperties fp{};
-            b.vk.pfn_vkGetPhysicalDeviceFormatProperties(b.phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
-            if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0u) {
-                mag_vk = VK_FILTER_NEAREST;
-                min_vk = VK_FILTER_NEAREST;
-            }
-        }
-    }
+    VkFilter mag_vk = (!force_nearest && mag >= 2u) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    VkFilter min_vk = (!force_nearest && min >= 2u) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = mag_vk;
     sci.minFilter = min_vk;
-    sci.mipmapMode = (mip >= 2u) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sci.mipmapMode = (!force_nearest && mip >= 2u) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sci.addressModeU = d3d_addr_to_vk(au);
     sci.addressModeV = d3d_addr_to_vk(av);
     sci.addressModeW = d3d_addr_to_vk(aw);
@@ -913,7 +937,7 @@ TextureObj *active_depth_target(AdrenoBackend &b) {
     return &b.scene_depth;
 }
 
-VkBuffer upload_transient_bytes(AdrenoBackend &b, const void *data, uint32_t bytes, VkBufferUsageFlags usage,
+[[maybe_unused]] VkBuffer upload_transient_bytes(AdrenoBackend &b, const void *data, uint32_t bytes, VkBufferUsageFlags usage,
                                 VkDeviceMemory &out_mem) {
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = std::max<uint32_t>(bytes, 64u);
@@ -1041,6 +1065,58 @@ static bool alloc_frame_desc_sets(AdrenoBackend &b, const VkDescriptorSetLayout 
     return false;
 }
 
+static inline uint32_t compute_vs_dec3n_attr_mask(const AdrenoBackend &b) {
+    if (b.bound_vs == 0u || (b.bound_vdecl == 0u && b.bound_fvf == 0u)) return 0u;
+    auto sit = b.shaders.find(b.bound_vs);
+    if (sit == b.shaders.end()) return 0u;
+    std::vector<RawVertexElem> fvf_elems;
+    const std::vector<RawVertexElem> *elems_ptr = nullptr;
+    if (b.bound_vdecl != 0u) {
+        auto dit = b.vdecls.find(b.bound_vdecl);
+        if (dit != b.vdecls.end() && !dit->second.raw_elems.empty()) {
+            elems_ptr = &dit->second.raw_elems;
+        }
+    }
+    if (!elems_ptr && b.bound_fvf != 0u) {
+        uint32_t fvf_stride = 0u;
+        build_fvf_elems(b.bound_fvf, fvf_elems, fvf_stride);
+        if (!fvf_elems.empty()) elems_ptr = &fvf_elems;
+    }
+    if (!elems_ptr) return 0u;
+
+    const ShaderObj &vs = sit->second;
+    const auto &raw_elems = *elems_ptr;
+    auto find_elem = [&](uint8_t usage, uint8_t uindex) -> const RawVertexElem * {
+        for (const auto &e : raw_elems) {
+            if (e.usage == usage && e.usage_idx == uindex) return &e;
+        }
+        return nullptr;
+    };
+
+    uint32_t mask = 0u;
+    for (uint32_t reg = 0u; reg < 16u; ++reg) {
+        if (!((vs.input_mask >> reg) & 1u)) continue;
+        const RawVertexElem *match = nullptr;
+        if (vs.vs_in_decls[reg].declared) {
+            match = find_elem(vs.vs_in_decls[reg].usage, vs.vs_in_decls[reg].uindex);
+            if (!match && vs.vs_in_decls[reg].usage == 9u /* POSITIONT */) {
+                match = find_elem(0u /* POSITION */, vs.vs_in_decls[reg].uindex);
+            } else if (!match && vs.vs_in_decls[reg].usage == 0u) {
+                match = find_elem(9u, vs.vs_in_decls[reg].uindex);
+            }
+        }
+        if (!match && !vs.vs_in_decls[reg].declared && reg < raw_elems.size()) match = &raw_elems[reg];
+        if (match) {
+            if (match->type == 13u /* UDEC3 */ || match->type == 14u /* DEC3N */) {
+                mask |= (1u << reg);
+            } else if (match->type == 5u /* UBYTE4 -> R8G8B8A8_UNORM * 255.0f */) {
+                mask |= (1u << (16u + reg));
+            }
+        }
+    }
+    return mask;
+}
+
 void prepare_draw_packet(AdrenoBackend &b, VkPipeline pipe,
                          VkBuffer vs_ubo_buf, uint32_t vs_ubo_off,
                          VkBuffer ps_ubo_buf, uint32_t ps_ubo_off,
@@ -1125,6 +1201,16 @@ void prepare_draw_packet(AdrenoBackend &b, VkPipeline pipe,
     b.push_consts.ps_alpha_func = af_pc;
     b.push_consts.ps_alpha_ref = (b.render_states[24] & 0xFFu) / 255.0f;
     b.push_consts.vs_clip_plane_mask = b.render_states[152] & 0x3Fu;
+    b.push_consts.vs_dec3n_attr_mask = compute_vs_dec3n_attr_mask(b);
+    {
+        float ptsz = 1.0f, ptmx = 64.0f;
+        if (b.render_states[154] != 0u) std::memcpy(&ptsz, &b.render_states[154], sizeof(float));
+        if (b.render_states[166] != 0u) std::memcpy(&ptmx, &b.render_states[166], sizeof(float));
+        if (!std::isfinite(ptsz) || ptsz <= 0.0f) ptsz = 1.0f;
+        if (!std::isfinite(ptmx) || ptmx < 1.0f) ptmx = 64.0f;
+        b.push_consts.vs_point_size = ptsz;
+        b.push_consts.vs_point_max = ptmx;
+    }
 
     /* Per-frame memoized descriptor sets for Set 0 (UBOs b0/b1), Set 1 (Samplers 0..19), Set 2 (LocalRead)
      * without ever mutating an already-bound set or resetting a pool mid-frame. */
@@ -1257,10 +1343,11 @@ void prepare_draw_packet(AdrenoBackend &b, VkPipeline pipe,
     std::memcpy(&db_slope, &b.render_states[175], sizeof(float));
     if (!std::isfinite(db_const)) db_const = 0.0f;
     if (!std::isfinite(db_slope)) db_slope = 0.0f;
+    const float user_db_scale = ops_env_float("DW8_VK_DEPTH_BIAS_SCALE", 1.0f);
     const VkFormat active_ds_fmt = ds ? ds->vk_fmt : b.depth_vk_fmt;
     const float db_scale = dw8_vk_depth_bias_scale_for_format(static_cast<uint32_t>(active_ds_fmt));
-    db_const = std::max(-16777216.0f, std::min(16777216.0f, db_const * db_scale));
-    db_slope = std::max(-16.0f, std::min(16.0f, db_slope));
+    db_const = std::max(-16777216.0f, std::min(16777216.0f, db_const * db_scale * user_db_scale));
+    db_slope = std::max(-16.0f, std::min(16.0f, db_slope * user_db_scale));
 
     const uint32_t bf_argb = b.render_states[193]; /* D3DRS_BLENDFACTOR (0xAARRGGBB) */
     pkt.frame_idx = b.cur_frame;
@@ -2450,11 +2537,18 @@ VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
             stream_used |= (1u << a.stream);
             if (a.stream < 4u && a.stride > stream_stride[a.stream]) stream_stride[a.stream] = a.stride;
         }
-        vias.push_back({a.location, a.stream, a.format, a.offset});
+        const VkFormat eff_fmt = (a.format == VK_FORMAT_R8G8B8A8_USCALED)
+                                     ? VK_FORMAT_R8G8B8A8_UNORM
+                                     : a.format;
+        vias.push_back({a.location, a.stream, eff_fmt, a.offset});
     }
+    const uint32_t inst_stream_mask = (key.depth_stencil_key >> 24) & 0xFu;
     for (uint32_t st = 0; st < 4u; ++st) {
         if ((stream_used >> st) & 1u) {
-            vibs.push_back({st, stream_stride[st] ? stream_stride[st] : 32u, VK_VERTEX_INPUT_RATE_VERTEX});
+            const VkVertexInputRate rate = ((inst_stream_mask >> st) & 1u)
+                                               ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                               : VK_VERTEX_INPUT_RATE_VERTEX;
+            vibs.push_back({st, stream_stride[st] ? stream_stride[st] : 32u, rate});
         }
     }
     if ((stream_used >> 4u) & 1u) {
@@ -2478,7 +2572,10 @@ VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = static_cast<VkCullModeFlags>(key.cull_mode);
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
-    rs.depthBiasEnable = ((key._pad >> 29) & 1u) ? VK_TRUE : VK_FALSE;
+    rs.depthBiasEnable = (((key._pad >> 29) & 1u) &&
+                          ops_env_float("DW8_VK_DEPTH_BIAS_SCALE", 1.0f) != 0.0f)
+                             ? VK_TRUE
+                             : VK_FALSE;
     rs.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
@@ -2507,7 +2604,8 @@ VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
     st_op.reference = 0u;
     dss.front = st_op;
     /* Two-sided stencil 17 bits packed in frozen 64B "D8V2" PsoKey::depth_stencil_key[6..22] (0 = single-sided) */
-    const bool two_sided = sten_en && (((key.depth_stencil_key >> 6) & 1u) != 0u);
+    const bool two_sided = sten_en && (((key.depth_stencil_key >> 6) & 1u) != 0u) &&
+                           ops_env_default_on("DW8_VK_TWOSIDED_STENCIL");
     if (two_sided) {
         const uint32_t back_fn    = (key.depth_stencil_key >> 7)  & 0xFu;
         const uint32_t back_fail  = (key.depth_stencil_key >> 11) & 0xFu;
@@ -2719,6 +2817,15 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
     const uint32_t bop_a = b.render_states[209] ? b.render_states[209] : 1u;
     const uint32_t cwm   = b.render_states[168] & 0xFu;
 
+    uint32_t inst_stream_mask = 0u;
+    if (!from_up && (g_vk_stream_freq[0] & 0x40000000u) != 0u) {
+        for (uint32_t st = 1u; st < 4u; ++st) {
+            if (((used_streams_mask >> st) & 1u) && ((g_vk_stream_freq[st] & 0x80000000u) != 0u)) {
+                inst_stream_mask |= (1u << st);
+            }
+        }
+    }
+
     uint32_t vhash = has_vdecl ? vdecl_content_hash : (b.bound_fvf ^ 0xA5A50000u);
     vhash ^= stride0 * 2654435761u;
     for (uint32_t st = 1u; st < 4u; ++st) {
@@ -2727,6 +2834,7 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
             vhash ^= (st_stride * 2246822519u) ^ (st * 3266489917u);
         }
     }
+    if (inst_stream_mask != 0u) vhash ^= (inst_stream_mask * 0x9E3779B9u) ^ 0x494E5354u;
     if (is_rhw_draw && vs == nullptr) vhash ^= 0x10101010u;
 
     TextureObj *rt0 = active_color_target(b);
@@ -2735,7 +2843,8 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
     const uint32_t eff_zen = ds0 ? zen : 0u;
     const uint32_t eff_zwe = ds0 ? zwe : 0u;
     const uint32_t sten_en = (ds0 && vk_format_has_stencil(ds0->vk_fmt) && b.render_states[52]) ? 1u : 0u;
-    const uint32_t two_sided = (sten_en && b.render_states[185] != 0u) ? 1u : 0u;
+    const uint32_t two_sided = (sten_en && b.render_states[185] != 0u &&
+                                ops_env_default_on("DW8_VK_TWOSIDED_STENCIL")) ? 1u : 0u;
     const uint32_t two_sided_bits = two_sided
                                         ? ((1u << 6) |
                                            ((b.render_states[189] & 0xFu) << 7) |
@@ -2743,7 +2852,9 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
                                            ((b.render_states[187] & 0xFu) << 15) |
                                            ((b.render_states[188] & 0xFu) << 19))
                                         : 0u;
-    const uint32_t has_bias = (b.render_states[195] != 0u || b.render_states[175] != 0u) ? 1u : 0u;
+    const float user_db_scale = ops_env_float("DW8_VK_DEPTH_BIAS_SCALE", 1.0f);
+    const uint32_t has_bias = (user_db_scale != 0.0f &&
+                               (b.render_states[195] != 0u || b.render_states[175] != 0u)) ? 1u : 0u;
     const uint32_t cwm1 = b.render_states[190] & 0xFu;
     const uint32_t cwm2 = b.render_states[191] & 0xFu;
     const uint32_t cwm3 = b.render_states[192] & 0xFu;
@@ -2754,7 +2865,10 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
     key.vdecl_hash = vhash;
     key.prim_topology = static_cast<uint32_t>(d3d_to_vk_topology(prim_type));
     if (rt0) {
-        key.color_format = use_srgb_rt ? VK_FORMAT_B8G8R8A8_SRGB : static_cast<uint32_t>(rt0->vk_fmt);
+        const VkFormat srgb_rt_fmt = use_srgb_rt ? srgb_counterpart_format(rt0->vk_fmt) : VK_FORMAT_UNDEFINED;
+        key.color_format = (use_srgb_rt && srgb_rt_fmt != VK_FORMAT_UNDEFINED)
+                               ? static_cast<uint32_t>(srgb_rt_fmt)
+                               : static_cast<uint32_t>(rt0->vk_fmt);
         key.rt_count = 1u;
         if (b.bound_rt[0] != 0) {
             for (uint32_t i = 1; i < kMaxRenderTargets; ++i) {
@@ -2774,7 +2888,8 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
     }
     key.depth_format = ds0 ? static_cast<uint32_t>(ds0->vk_fmt) : static_cast<uint32_t>(VK_FORMAT_UNDEFINED);
     key.cull_mode = cull_vk;
-    key.depth_stencil_key = eff_zen | (eff_zwe << 1) | ((zfn & 0xFu) << 2) | two_sided_bits;
+    key.depth_stencil_key = eff_zen | (eff_zwe << 1) | ((zfn & 0xFu) << 2) | two_sided_bits |
+                            ((inst_stream_mask & 0xFu) << 24);
     key.blend_key = blend_en | ((src_b & 0xFu) << 1) | ((dst_b & 0xFu) << 5) | ((bop & 0x7u) << 9) |
                     (sep_a << 12) | ((src_a & 0xFu) << 13) | ((dst_a & 0xFu) << 17) |
                     ((bop_a & 0x7u) << 21) | ((cwm & 0xFu) << 24);
@@ -2867,7 +2982,7 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
                     match = find_elem(9u, vs->vs_in_decls[reg].uindex);
                 }
             }
-            if (!match && reg < raw_elems.size()) match = &raw_elems[reg];
+            if (!match && !vs->vs_in_decls[reg].declared && reg < raw_elems.size()) match = &raw_elems[reg];
             if (match) {
                 attrs.push_back({reg, match->stream, match->offset, decl_type_to_vk_format(match->type), stride_for_stream(match->stream)});
             } else {
@@ -3555,6 +3670,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     b.frame_draw_count = 0u;
 
     b.telemetry.frames_presented++;
+    b.monotonic_frame_counter++;
     b.scene_touched_this_frame = 0;
     b.composite_touched_this_frame = 0;
     b.cur_frame = (b.cur_frame + 1u) % DW8_VK_MAX_FRAMES_IN_FLIGHT;
@@ -3603,7 +3719,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
 }
 
 int dw8_vk_present(uint32_t dirty_src_rect, uint32_t dirty_dst_rect) {
-    uint32_t fn = ++dw8::vk::backend().monotonic_frame_counter;
+    uint32_t fn = static_cast<uint32_t>(dw8::vk::backend().telemetry.frames_presented + 1ULL);
     return dw8_vk_present_frame(dirty_src_rect, dirty_dst_rect, fn);
 }
 
@@ -4243,7 +4359,7 @@ int dw8_vk_create_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32_t leve
     if (is_depth) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-    VkImageCreateFlags cflags = (!is_depth && !tex.is_rt && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED)
+    VkImageCreateFlags cflags = (!is_depth && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED)
                                     ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
     VkImageAspectFlags asp = is_depth ? vk_depth_aspect_for_format(vk_fmt) : VK_IMAGE_ASPECT_COLOR_BIT;
     allocate_image_with_tile_fallback(tex, cflags, u, alloc_w, alloc_h, vk_fmt, asp);
@@ -4492,7 +4608,7 @@ int dw8_vk_create_cube_texture(uint32_t tex_id, uint32_t edge, uint32_t levels,
     else if (tex.is_rt) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
     VkImageCreateFlags cflags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    if (!is_depth && !tex.is_rt && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED) {
+    if (!is_depth && srgb_counterpart_format(vk_fmt) != VK_FORMAT_UNDEFINED) {
         cflags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
     VkImageAspectFlags asp = is_depth ? vk_depth_aspect_for_format(vk_fmt) : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -4924,10 +5040,14 @@ int dw8_vk_upload_buffer(uint32_t buf_id, uint32_t offset, uint32_t size_bytes,
     const uint64_t fid = b.monotonic_frame_counter;
     const bool is_nooverwrite = (lock_flags & 0x1000u) != 0u; /* D3DLOCK_NOOVERWRITE */
     const bool is_discard     = (lock_flags & 0x2000u) != 0u; /* D3DLOCK_DISCARD */
+    const bool persistent_in_flight =
+        (bo.last_drawn_frame != UINT64_MAX) &&
+        (fid < bo.last_drawn_frame + DW8_VK_MAX_FRAMES_IN_FLIGHT);
 
-    /* If this buffer was already referenced by a draw earlier in the current frame (or DISCARD on in-flight),
-     * version it into the per-frame transient geometry ring so earlier draws see immutable vertex/index data. */
-    if (bo.last_drawn_frame == fid && (is_discard || !is_nooverwrite)) {
+    /* If this buffer was already referenced by a draw earlier in the current frame or is still
+     * in flight on an earlier frame's GPU command buffer, version into the per-frame transient
+     * geometry ring on DISCARD or non-NOOVERWRITE so in-flight GPU draws see immutable data. */
+    if ((bo.last_drawn_frame == fid || persistent_in_flight) && (is_discard || !is_nooverwrite)) {
         VkBuffer sbuf = VK_NULL_HANDLE;
         uint32_t soff = 0u;
         uint8_t *sptr = nullptr;
@@ -4946,6 +5066,22 @@ int dw8_vk_upload_buffer(uint32_t buf_id, uint32_t offset, uint32_t size_bytes,
         std::memcpy(bo.live_ptr + offset, data, size_bytes);
         bo.persistent_dirty = true;
         return 1;
+    }
+
+    /* If persistent_dirty from a previous frame's transient slice and bo.buf may still be in flight,
+     * promote to a fresh transient slice for this frame rather than clobbering bo.mapped early. */
+    if (bo.persistent_dirty && persistent_in_flight) {
+        VkBuffer sbuf = VK_NULL_HANDLE;
+        uint32_t soff = 0u;
+        uint8_t *sptr = nullptr;
+        if (alloc_frame_geom_slice(b, bo.size, sbuf, soff, sptr)) {
+            std::memcpy(sptr, bo.shadow.data(), bo.size);
+            bo.live_buf = sbuf;
+            bo.live_base_off = soff;
+            bo.live_ptr = sptr;
+            bo.live_frame_id = fid;
+            return 1;
+        }
     }
 
     /* Reset back to persistent VkBuffer when safe (previous frame's fence waited) */
@@ -5021,6 +5157,23 @@ int dw8_vk_set_stream_source(uint32_t stream, uint32_t vb_id, uint32_t offset_by
         b.bound_vb_stride[stream] = stride;
     }
     return 1;
+}
+
+int dw8_vk_set_stream_source_freq(uint32_t stream, uint32_t freq) {
+    using namespace dw8::vk;
+    AdrenoBackend &b = backend();
+    std::lock_guard<std::recursive_mutex> lk(b.mtx);
+    if (stream < 16u) {
+        g_vk_stream_freq[stream] = freq;
+    }
+    return 1;
+}
+
+void dw8_vk_reset_stream_source_freq(void) {
+    using namespace dw8::vk;
+    for (uint32_t i = 0; i < 16u; ++i) {
+        g_vk_stream_freq[i] = 1u;
+    }
 }
 
 int dw8_vk_set_indices(uint32_t ib_id) {
@@ -5186,13 +5339,29 @@ static void sync_and_bind_draw_buffers(dw8::vk::AdrenoBackend &b, dw8::vk::EncDr
             if (it != b.buffers.end() && it->second.buf != VK_NULL_HANDLE) {
                 BufferObj &bo = it->second;
                 if (bo.live_frame_id != fid || bo.live_buf == VK_NULL_HANDLE) {
-                    bo.live_buf = bo.buf;
-                    bo.live_base_off = 0u;
-                    bo.live_ptr = static_cast<uint8_t *>(bo.mapped);
-                    bo.live_frame_id = fid;
-                    if (bo.persistent_dirty && bo.mapped && !bo.shadow.empty()) {
-                        std::memcpy(bo.mapped, bo.shadow.data(), bo.size);
-                        bo.persistent_dirty = false;
+                    const bool in_fl = (bo.last_drawn_frame != UINT64_MAX) &&
+                                       (fid < bo.last_drawn_frame + DW8_VK_MAX_FRAMES_IN_FLIGHT);
+                    if (bo.persistent_dirty && in_fl && !bo.shadow.empty()) {
+                        VkBuffer sbuf = VK_NULL_HANDLE;
+                        uint32_t soff = 0u;
+                        uint8_t *sptr = nullptr;
+                        if (alloc_frame_geom_slice(b, bo.size, sbuf, soff, sptr)) {
+                            std::memcpy(sptr, bo.shadow.data(), bo.size);
+                            bo.live_buf = sbuf;
+                            bo.live_base_off = soff;
+                            bo.live_ptr = sptr;
+                            bo.live_frame_id = fid;
+                        }
+                    }
+                    if (bo.live_frame_id != fid || bo.live_buf == VK_NULL_HANDLE) {
+                        bo.live_buf = bo.buf;
+                        bo.live_base_off = 0u;
+                        bo.live_ptr = static_cast<uint8_t *>(bo.mapped);
+                        bo.live_frame_id = fid;
+                        if (bo.persistent_dirty && bo.mapped && !bo.shadow.empty()) {
+                            std::memcpy(bo.mapped, bo.shadow.data(), bo.size);
+                            bo.persistent_dirty = false;
+                        }
                     }
                 }
                 bo.last_drawn_frame = fid;
@@ -5216,13 +5385,29 @@ static void sync_and_bind_draw_buffers(dw8::vk::AdrenoBackend &b, dw8::vk::EncDr
         if (it != b.buffers.end() && it->second.buf != VK_NULL_HANDLE) {
             BufferObj &bo = it->second;
             if (bo.live_frame_id != fid || bo.live_buf == VK_NULL_HANDLE) {
-                bo.live_buf = bo.buf;
-                bo.live_base_off = 0u;
-                bo.live_ptr = static_cast<uint8_t *>(bo.mapped);
-                bo.live_frame_id = fid;
-                if (bo.persistent_dirty && bo.mapped && !bo.shadow.empty()) {
-                    std::memcpy(bo.mapped, bo.shadow.data(), bo.size);
-                    bo.persistent_dirty = false;
+                const bool in_fl = (bo.last_drawn_frame != UINT64_MAX) &&
+                                   (fid < bo.last_drawn_frame + DW8_VK_MAX_FRAMES_IN_FLIGHT);
+                if (bo.persistent_dirty && in_fl && !bo.shadow.empty()) {
+                    VkBuffer sbuf = VK_NULL_HANDLE;
+                    uint32_t soff = 0u;
+                    uint8_t *sptr = nullptr;
+                    if (alloc_frame_geom_slice(b, bo.size, sbuf, soff, sptr)) {
+                        std::memcpy(sptr, bo.shadow.data(), bo.size);
+                        bo.live_buf = sbuf;
+                        bo.live_base_off = soff;
+                        bo.live_ptr = sptr;
+                        bo.live_frame_id = fid;
+                    }
+                }
+                if (bo.live_frame_id != fid || bo.live_buf == VK_NULL_HANDLE) {
+                    bo.live_buf = bo.buf;
+                    bo.live_base_off = 0u;
+                    bo.live_ptr = static_cast<uint8_t *>(bo.mapped);
+                    bo.live_frame_id = fid;
+                    if (bo.persistent_dirty && bo.mapped && !bo.shadow.empty()) {
+                        std::memcpy(bo.mapped, bo.shadow.data(), bo.size);
+                        bo.persistent_dirty = false;
+                    }
                 }
             }
             bo.last_drawn_frame = fid;
@@ -5289,9 +5474,16 @@ int dw8_vk_draw_indexed_primitive(uint32_t prim_type, int32_t base_vertex_idx,
     VkPipeline pipe = get_or_build_pso_ex(b, prim_type, dw8_ktgl_is_hex_dof_active(), 0, 0, &ffp_vs_flags);
     if (pipe == VK_NULL_HANDLE) return 0;
 
+    uint32_t inst_cnt = 1u;
+    if ((g_vk_stream_freq[0] & 0x40000000u) != 0u) {
+        inst_cnt = g_vk_stream_freq[0] & 0x3FFFFFFFu;
+        if (inst_cnt == 0u) return 1;
+    }
+
     EncDrawPayload pkt{};
     prepare_draw_packet(b, pipe, vs_buf, vs_off, ps_buf, ps_off, ffp_vs_flags, pkt);
     sync_and_bind_draw_buffers(b, pkt, 1);
+    pkt._vb_pad = inst_cnt;
     pkt.vcnt = d3d_prim_vertex_count(prim_type, prim_count);
     pkt.first_i = start_idx;
     pkt.base_v = base_vertex_idx;

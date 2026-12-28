@@ -1538,6 +1538,26 @@ uint32_t dw8_dxvk_res_get_device(uint32_t guest_obj, uint32_t *out_dev_va) {
 int dw8_dxvk_direct3d_create9(uint32_t sdk_ver, uint32_t d3d_guest_va) {
 #if !defined(_WIN32) && !defined(__ANDROID__)
     ensure_x11_wsi_for_dxvk();
+    /* Mesa Dozen (dzn) exposes Vulkan 1.2 (< 1.3 required by DXVK 3.2.0), causing DXVK
+     * to throw dxvk::DxvkError ("Device does not support Vulkan 1.3"). Route DXVK cleanly
+     * to the system's conformant Vulkan 1.4 Lavapipe ICD when a dzn-only ICD is passed. */
+    auto reroute_dzn_icd = [](const char *var_name) {
+        const char *cur = std::getenv(var_name);
+        if (cur && std::strstr(cur, "dzn") != nullptr && std::strstr(cur, "lvp") == nullptr) {
+            const char *lvp = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json";
+            if (access(lvp, R_OK) != 0) lvp = "/usr/share/vulkan/icd.d/lvp_icd.json";
+            if (access(lvp, R_OK) == 0) {
+                std::fprintf(stderr,
+                             "[d3d9/dxvk] Note: %s='%s' exposes Vulkan 1.2 (< 1.3 required by DXVK 3.2); "
+                             "routing DXVK reference oracle to conformant Vulkan 1.4 Lavapipe (%s)\n",
+                             var_name, cur, lvp);
+                setenv(var_name, lvp, 1);
+                setenv("LP_NUM_THREADS", "16", 0);
+            }
+        }
+    };
+    reroute_dzn_icd("VK_ICD_FILENAMES");
+    reroute_dzn_icd("VK_DRIVER_FILES");
 #endif
     /* dxvk-native requires DXVK_WSI_DRIVER to select SDL2 WSI on Linux. */
     setenv("DXVK_WSI_DRIVER", "SDL2", 0);

@@ -57,7 +57,7 @@
   - **边界**：新 `tools/sim/{scan_dw8_full_corpus,extract_dw8_id_tables,test_corpus_scanner}.py`、`tests/fixtures/dw8_canonical_ids.json`。
   - **DoD**：验 `10,144` `LINKDATA` 非空项与 `12,137` `.dpk`（含 `316869E.bin`）`corrupt==0`；FFmpeg 解 `47 H*+47 M*+31 J*` 首/中/尾帧（PTS 单调、无削顶）；验 `110` `B*.bin` 循环点；产 `Stages/Officers(82)/Weapons(82)/DLC(21)/BGM(110)/FMV(47)` ID 表；**双盲**：坏 zlib/PTS 倒退/越界循环点 100% 拦。
 
-- [ ] **`M3.5`：DXVK `1920×1200` 1:1 预言机与 `NEW-C01` 吕布过场伪影首杀（`WP-C4` | `D-06/22`, `NEW-C01`, `RT-C03/11`）**
+- [x] **`M3.5`：DXVK `1920×1200` 1:1 预言机与 `NEW-C01` 吕布过场伪影首杀（`WP-C4` | `D-06/22`, `NEW-C01`, `RT-C03/11`）** *(✅ 吕布 `SSIM=0.9977`/`50.6dB`, 0 坏块, VVL 0)*
   - **边界**：新 `tools/sim/compare_dxvk_oracle.py`、夹具 `tests/fixtures/new_c01_lubu_bad_patches.npz`；改 `build_host.sh:235-259`（补 `-funsigned-char`）、`run_y700_calibrated_sim.sh:94`、[dxvk_backend.cpp](../runtime/d3d9_bridge/dxvk_backend.cpp)、`d3d9_shim.c`（调 `dw8_ktgl_begin_frame`），修 `vk_adreno_ops.cpp`/`sm3_ir.cpp`（`DW8_VK_TWOSIDED_STENCIL`/`DW8_VK_DEPTH_BIAS_SCALE`）。
   - **DoD**：锁 **`1920×1200` 1:1 协议**（`DW8_DXVK_KEEP_GUEST_SIZE=1` vs `DW8_VK_OUT_W=1920 DW8_VK_OUT_H=1200 DW8_VK_ENABLE_DRS=0 DW8_VK_GAMMA_LUT=0`）；首杀吕布眼嘴块伪影与左肩甲黑三角，VVL `VUID==0`、1:1 **`SSIM>=0.985` / `PSNR>=35.0 dB`**，`3040×1904` 常规路径（含 `DRS 0→4→0`）局部坏块 `0`；**双盲**：坏帧夹具过 `16×16` 滑窗 100% 报 `VISUAL_ARTIFACT_FAIL`。
 

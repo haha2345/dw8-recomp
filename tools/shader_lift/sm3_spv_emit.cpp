@@ -118,10 +118,12 @@ enum SpvDecoration : uint32_t {
     DecArrayStride          = 6,
     DecBuiltIn              = 11,
     DecCentroid             = 16,
+    DecInvariant            = 18,
     DecLocation             = 30,
     DecBinding              = 33,
     DecDescriptorSet        = 34,
     DecOffset               = 35,
+    DecNoContraction        = 42,
     DecInputAttachmentIndex = 43
 };
 
@@ -175,7 +177,8 @@ enum Glsl450 : uint32_t {
     GLSL_FMin        = 37,
     GLSL_FMax        = 40,
     GLSL_FClamp      = 43,
-    GLSL_SClamp      = 44,
+    GLSL_UClamp      = 44,
+    GLSL_SClamp      = 45,
     GLSL_FMix        = 46,
     GLSL_Fma         = 50,
     GLSL_Cross       = 68,
@@ -229,6 +232,7 @@ public:
     bool block_terminated_  = false;
     bool emit_relaxed_      = true;
     bool sim_quantize_fp16_ = false;
+    bool vs_no_contraction_ = false;
 
     uint32_t t_void_ = 0, t_bool_ = 0, t_i32_ = 0, t_u32_ = 0, t_f32_ = 0;
     uint32_t t_v2f32_ = 0, t_v3f32_ = 0, t_v4f32_ = 0;
@@ -268,9 +272,10 @@ public:
     uint32_t pc_var_    = 0u;
     uint32_t pc_struct_ = 0u;
 
-    explicit SpvModule(bool emit_relaxed, bool sim_quantize_fp16 = false)
+    explicit SpvModule(bool emit_relaxed, bool sim_quantize_fp16 = false, bool vs_no_contraction = false)
         : emit_relaxed_(emit_relaxed),
-          sim_quantize_fp16_(emit_relaxed && sim_quantize_fp16) {
+          sim_quantize_fp16_(emit_relaxed && sim_quantize_fp16),
+          vs_no_contraction_(vs_no_contraction) {
         emit_inst(sec_caps_, SpvOpCapability, {1u}); /* Shader */
         id_glsl_ = alloc_id();
         std::vector<uint32_t> ext{id_glsl_};
@@ -676,9 +681,16 @@ public:
         return maybe_quantize_f16(res_ty, id, fp16);
     }
 
+    static bool is_fp_arith_op(uint32_t op) {
+        return op == SpvOpFNegate || op == SpvOpFAdd || op == SpvOpFSub ||
+               op == SpvOpFMul || op == SpvOpFDiv || op == SpvOpVectorTimesScalar ||
+               op == SpvOpDot;
+    }
+
     uint32_t binop(uint32_t op, uint32_t ty, uint32_t a, uint32_t b, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, op, {ty, id, a, b});
+        if (vs_no_contraction_ && is_fp_arith_op(op)) decorate(id, DecNoContraction);
         relaxed(id, fp16);
         return maybe_quantize_f16(ty, id, fp16);
     }
@@ -686,8 +698,21 @@ public:
     uint32_t unop(uint32_t op, uint32_t ty, uint32_t a, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, op, {ty, id, a});
+        if (vs_no_contraction_ && is_fp_arith_op(op)) decorate(id, DecNoContraction);
         relaxed(id, fp16);
         return maybe_quantize_f16(ty, id, fp16);
+    }
+
+    uint32_t dot_fp(uint32_t a, uint32_t b, uint32_t lanes, bool fp16 = false) {
+        if (!vs_no_contraction_) {
+            return binop(SpvOpDot, t_f32_, a, b, fp16);
+        }
+        uint32_t sum = binop(SpvOpFMul, t_f32_, extract(t_f32_, a, 0u), extract(t_f32_, b, 0u));
+        for (uint32_t c = 1u; c < lanes; ++c) {
+            uint32_t prod = binop(SpvOpFMul, t_f32_, extract(t_f32_, a, c), extract(t_f32_, b, c));
+            sum = binop(SpvOpFAdd, t_f32_, sum, prod);
+        }
+        return sum;
     }
 
     uint32_t ext(uint32_t glsl_op, uint32_t ty, std::initializer_list<uint32_t> args, bool fp16 = false) {
@@ -827,7 +852,7 @@ public:
     Sm3SpvCompiler(const ParsedShader &ps, const dw8_vk_spv_options_t &opts)
         : ps_(ps),
           opts_(opts),
-          mod_(opts.disable_fp16 == 0, opts.disable_fp16 == 0 && opts.sim_quantize_fp16 != 0) {}
+          mod_(opts.disable_fp16 == 0, opts.disable_fp16 == 0 && opts.sim_quantize_fp16 != 0, !ps.is_ps) {}
 
     bool compile(std::vector<uint32_t> &out_words,
                  uint32_t &out_ubo_vec4s,
@@ -1123,13 +1148,24 @@ private:
             vs_in_local_[i] = mod_.add_func_var(mod_.t_v4f32_);
 
             uint32_t v = mod_.load_var(mod_.t_v4f32_, vin);
+            uint32_t dmask = mod_.load_pc(2u, mod_.t_u32_);
+            /* High 16 bits of vs_dec3n_attr_mask: D3DDECLTYPE_UBYTE4 bound as mandatory
+             * VK_FORMAT_R8G8B8A8_UNORM (avoids optional *_USCALED D3D12/Dozen corruption) */
+            {
+                uint32_t ub_sh   = mod_.binop(SpvOpShiftRightLogical, mod_.t_u32_, dmask, mod_.const_u32(16u + i));
+                uint32_t ub_bit  = mod_.binop(SpvOpBitwiseAnd, mod_.t_u32_, ub_sh, mod_.const_u32(1u));
+                uint32_t ub_cond = mod_.binop(SpvOpINotEqual, mod_.t_bool_, ub_bit, mod_.const_u32(0u));
+                uint32_t ub_c4   = mod_.make_v4_bool(ub_cond, ub_cond, ub_cond, ub_cond);
+                uint32_t ub_sc   = mod_.binop(SpvOpVectorTimesScalar, mod_.t_v4f32_, v, mod_.const_f32(255.0f));
+                uint32_t ub_rnd  = mod_.ext(GLSL_RoundEven, mod_.t_v4f32_, {ub_sc});
+                v = mod_.select_val(mod_.t_v4f32_, ub_c4, ub_rnd, v);
+            }
             if ((opts_.vs_decl_dec3n_mask >> i) & 1u) {
                 v = mod_.make_v4(mod_.extract(mod_.t_f32_, v, 0),
                                  mod_.extract(mod_.t_f32_, v, 1),
                                  mod_.extract(mod_.t_f32_, v, 2),
                                  o_f);
             } else {
-                uint32_t dmask = mod_.load_pc(2u, mod_.t_u32_);
                 uint32_t sh    = mod_.binop(SpvOpShiftRightLogical, mod_.t_u32_, dmask, mod_.const_u32(i));
                 uint32_t bit   = mod_.binop(SpvOpBitwiseAnd, mod_.t_u32_, sh, mod_.const_u32(1u));
                 uint32_t cond  = mod_.binop(SpvOpINotEqual, mod_.t_bool_, bit, mod_.const_u32(0u));
@@ -1145,6 +1181,7 @@ private:
 
         vs_out_pos_ = mod_.add_global_var(SC_Output, mod_.t_v4f32_);
         mod_.decorate(vs_out_pos_, DecBuiltIn, BuiltInPosition);
+        mod_.decorate(vs_out_pos_, DecInvariant);
 
         if (opts_.enable_clip_distance != 0) {
             emit_inst(mod_.sec_caps_, SpvOpCapability, {32u}); /* ClipDistance */
@@ -1335,19 +1372,33 @@ private:
                 idx = mod_.const_i32(0);
             }
             uint32_t full = mod_.binop(SpvOpIAdd, mod_.t_i32_, mod_.const_i32(static_cast<int32_t>(base)), idx);
-            uint32_t clamped = mod_.ext(GLSL_SClamp, mod_.t_i32_, {full, mod_.const_i32(0), mod_.const_i32(static_cast<int32_t>(ubo_vec4s_ - 1u))});
-            if (!ubo_var_) return mod_.const_v4f32_splat(0.0f);
-            uint32_t ptr = mod_.alloc_id();
-            emit_inst(mod_.sec_body_, SpvOpAccessChain, {mod_.ptr_type(SC_Uniform, mod_.t_v4f32_), ptr, ubo_var_, mod_.const_i32(0), clamped});
-            uint32_t res = mod_.load_var(mod_.t_v4f32_, ptr);
+            /* Direct3D 9 spec: out-of-bounds relative constant reads (full < 0 or >= ubo_vec4s_)
+             * return (0, 0, 0, 0). KTGL 16-bone/morph facial VS offsets unused slots by (-0,-3,-6,-9). */
+            uint32_t res = mod_.const_v4f32_splat(0.0f);
+            if (ubo_var_) {
+                uint32_t clamped = mod_.ext(GLSL_SClamp, mod_.t_i32_,
+                                            {full, mod_.const_i32(0), mod_.const_i32(static_cast<int32_t>(ubo_vec4s_ - 1u))});
+                uint32_t ptr = mod_.alloc_id();
+                emit_inst(mod_.sec_body_, SpvOpAccessChain,
+                          {mod_.ptr_type(SC_Uniform, mod_.t_v4f32_), ptr, ubo_var_, mod_.const_i32(0), clamped});
+                uint32_t ubo_val = mod_.load_var(mod_.t_v4f32_, ptr);
+                uint32_t is_neg  = mod_.binop(SpvOpSLessThan, mod_.t_bool_, full, mod_.const_i32(0));
+                uint32_t ge_zero = mod_.unop(SpvOpLogicalNot, mod_.t_bool_, is_neg);
+                uint32_t lt_max  = mod_.binop(SpvOpSLessThan, mod_.t_bool_, full,
+                                              mod_.const_i32(static_cast<int32_t>(ubo_vec4s_)));
+                uint32_t in_b    = mod_.binop(SpvOpLogicalAnd, mod_.t_bool_, ge_zero, lt_max);
+                uint32_t in_b4   = mod_.make_v4_bool(in_b, in_b, in_b, in_b);
+                res = mod_.select_val(mod_.t_v4f32_, in_b4, ubo_val, res);
+            }
             if (!ps_.def_floats.empty()) {
                 uint32_t vvar = mod_.add_func_var(mod_.t_v4f32_);
                 mod_.store_var(vvar, res);
                 for (const auto &kv : ps_.def_floats) {
-                    uint32_t eq = mod_.binop(SpvOpIEqual, mod_.t_bool_, full, mod_.const_i32(static_cast<int32_t>(kv.first)));
-                    uint32_t dc = mod_.const_v4f32_bits(kv.second.bits[0], kv.second.bits[1], kv.second.bits[2], kv.second.bits[3]);
+                    uint32_t eq  = mod_.binop(SpvOpIEqual, mod_.t_bool_, full, mod_.const_i32(static_cast<int32_t>(kv.first)));
+                    uint32_t eq4 = mod_.make_v4_bool(eq, eq, eq, eq);
+                    uint32_t dc  = mod_.const_v4f32_bits(kv.second.bits[0], kv.second.bits[1], kv.second.bits[2], kv.second.bits[3]);
                     uint32_t cur = mod_.load_var(mod_.t_v4f32_, vvar);
-                    mod_.store_var(vvar, mod_.select_val(mod_.t_v4f32_, eq, dc, cur));
+                    mod_.store_var(vvar, mod_.select_val(mod_.t_v4f32_, eq4, dc, cur));
                 }
                 res = mod_.load_var(mod_.t_v4f32_, vvar);
             }
@@ -1358,10 +1409,9 @@ private:
             const auto &df = it->second;
             return mod_.const_v4f32_bits(df.bits[0], df.bits[1], df.bits[2], df.bits[3]);
         }
-        if (!ubo_var_) return mod_.const_v4f32_splat(0.0f);
-        uint32_t cidx = std::min(base, ubo_vec4s_ - 1u);
+        if (!ubo_var_ || base >= ubo_vec4s_) return mod_.const_v4f32_splat(0.0f);
         uint32_t ptr = mod_.alloc_id();
-        emit_inst(mod_.sec_body_, SpvOpAccessChain, {mod_.ptr_type(SC_Uniform, mod_.t_v4f32_), ptr, ubo_var_, mod_.const_i32(0), mod_.const_i32(static_cast<int32_t>(cidx))});
+        emit_inst(mod_.sec_body_, SpvOpAccessChain, {mod_.ptr_type(SC_Uniform, mod_.t_v4f32_), ptr, ubo_var_, mod_.const_i32(0), mod_.const_i32(static_cast<int32_t>(base))});
         return mod_.load_var(mod_.t_v4f32_, ptr);
     }
 
@@ -1887,7 +1937,7 @@ private:
             uint32_t rc = (cols == 4) ? row_reg : (cols == 3)
                 ? mod_.shuffle(c_ty, row_reg, row_reg, {0u, 1u, 2u})
                 : mod_.shuffle(c_ty, row_reg, row_reg, {0u, 1u});
-            e[r] = mod_.binop(SpvOpDot, mod_.t_f32_, v0_c, rc);
+            e[r] = mod_.dot_fp(v0_c, rc, static_cast<uint32_t>(cols));
         }
         write_dst(i, dst, mod_.make_v4(e[0], e[1], e[2], e[3]), false);
     }
@@ -2074,7 +2124,14 @@ private:
                 case OP_ADD: write_dst(i, insn.ops[0], mod_.binop(SpvOpFAdd, mod_.t_v4f32_, src(1, exec16), src(2, exec16), exec16), exec16); break;
                 case OP_SUB: write_dst(i, insn.ops[0], mod_.binop(SpvOpFSub, mod_.t_v4f32_, src(1, exec16), src(2, exec16), exec16), exec16); break;
                 case OP_MUL: write_dst(i, insn.ops[0], mod_.binop(SpvOpFMul, mod_.t_v4f32_, src(1, exec16), src(2, exec16), exec16), exec16); break;
-                case OP_MAD: write_dst(i, insn.ops[0], mod_.ext(GLSL_Fma, mod_.t_v4f32_, {src(1, exec16), src(2, exec16), src(3, exec16)}, exec16), exec16); break;
+                case OP_MAD: {
+                    uint32_t s1 = src(1, exec16), s2 = src(2, exec16), s3 = src(3, exec16);
+                    uint32_t mv = ps_.is_ps
+                        ? mod_.ext(GLSL_Fma, mod_.t_v4f32_, {s1, s2, s3}, exec16)
+                        : mod_.binop(SpvOpFAdd, mod_.t_v4f32_, mod_.binop(SpvOpFMul, mod_.t_v4f32_, s1, s2), s3);
+                    write_dst(i, insn.ops[0], mv, exec16);
+                    break;
+                }
                 case OP_MIN: write_dst(i, insn.ops[0], mod_.ext(GLSL_FMin, mod_.t_v4f32_, {src(1, exec16), src(2, exec16)}, exec16), exec16); break;
                 case OP_MAX: write_dst(i, insn.ops[0], mod_.ext(GLSL_FMax, mod_.t_v4f32_, {src(1, exec16), src(2, exec16)}, exec16), exec16); break;
                 case OP_FRC: write_dst(i, insn.ops[0], mod_.ext(GLSL_Fract, mod_.t_v4f32_, {src(1, exec16)}, exec16), exec16); break;
@@ -2125,20 +2182,20 @@ private:
                     uint32_t a = src(1, exec16), b = src(2, exec16);
                     uint32_t a3 = mod_.shuffle(mod_.t_v3f32_, a, a, {0u, 1u, 2u}, exec16);
                     uint32_t b3 = mod_.shuffle(mod_.t_v3f32_, b, b, {0u, 1u, 2u}, exec16);
-                    uint32_t dv = mod_.binop(SpvOpDot, mod_.t_f32_, a3, b3, exec16);
+                    uint32_t dv = mod_.dot_fp(a3, b3, 3u, exec16);
                     write_dst(i, insn.ops[0], mod_.splat_v4(dv, exec16), exec16);
                     break;
                 }
                 case OP_DP4: {
                     uint32_t a = src(1, exec16), b = src(2, exec16);
-                    write_dst(i, insn.ops[0], mod_.splat_v4(mod_.binop(SpvOpDot, mod_.t_f32_, a, b, exec16), exec16), exec16);
+                    write_dst(i, insn.ops[0], mod_.splat_v4(mod_.dot_fp(a, b, 4u, exec16), exec16), exec16);
                     break;
                 }
                 case OP_DP2ADD: {
                     uint32_t a = src(1, exec16), b = src(2, exec16), c = src(3, exec16);
                     uint32_t a2 = mod_.shuffle(mod_.t_v2f32_, a, a, {0u, 1u}, exec16);
                     uint32_t b2 = mod_.shuffle(mod_.t_v2f32_, b, b, {0u, 1u}, exec16);
-                    uint32_t d  = mod_.binop(SpvOpDot, mod_.t_f32_, a2, b2, exec16);
+                    uint32_t d  = mod_.dot_fp(a2, b2, 2u, exec16);
                     uint32_t s  = mod_.binop(SpvOpFAdd, mod_.t_f32_, d, mod_.extract(mod_.t_f32_, c, 0, exec16), exec16);
                     write_dst(i, insn.ops[0], mod_.splat_v4(s, exec16), exec16);
                     break;
@@ -2167,7 +2224,7 @@ private:
                 case OP_NRM: {
                     uint32_t v   = src(1, false);
                     uint32_t v3  = mod_.shuffle(mod_.t_v3f32_, v, v, {0u, 1u, 2u});
-                    uint32_t l2  = mod_.binop(SpvOpDot, mod_.t_f32_, v3, v3);
+                    uint32_t l2  = mod_.dot_fp(v3, v3, 3u);
                     uint32_t gt  = mod_.binop(SpvOpFOrdGreaterThan, mod_.t_bool_, l2, mod_.const_f32(0.0f));
                     uint32_t sl2 = mod_.select_val(mod_.t_f32_, gt, l2, mod_.const_f32(1.0f));
                     uint32_t inv = mod_.select_val(mod_.t_f32_, gt, mod_.ext(GLSL_InverseSqrt, mod_.t_f32_, {sl2}), mod_.const_f32(0.0f));

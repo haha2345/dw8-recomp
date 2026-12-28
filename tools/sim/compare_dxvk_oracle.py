@@ -179,6 +179,7 @@ def detect_black_triangle_regions(
     labels, n_labels = _connected_components_4(mask)
     luma_small = rgb_to_luma(small)
     regions: List[dict] = []
+    is_full_frame = (w >= 1280 and h >= 720)
 
     for lbl in range(1, n_labels + 1):
         comp = labels == lbl
@@ -187,6 +188,9 @@ def detect_black_triangle_regions(
         if area_s < min_small_area or pure_s < min_small_area:
             continue
         if (pure_s / max(1, area_s)) < 0.20:
+            continue
+        # In no-reference full-frame scan, exclude giant (>20% screen) whole-character/night silhouettes
+        if ref_rgb is None and is_full_frame and (area_s * step * step) > int(0.20 * h * w):
             continue
         ys, xs = np.where(comp)
         sy0, sy1 = int(ys.min()), int(ys.max()) + 1
@@ -201,6 +205,11 @@ def detect_black_triangle_regions(
         dil[:, 1:] |= comp[:, :-1]
         dil[:, :-1] |= comp[:, 1:]
         ring = dil & (~comp)
+        if ref_rgb is None and is_full_frame:
+            sub_y = int(0.80 * small.shape[0])
+            sub_mask = np.zeros_like(ring)
+            sub_mask[sub_y:, :] = luma_small[sub_y:, :] >= 185.0
+            ring = ring & (~sub_mask)
         if int(ring.sum()) < 8:
             continue
 
@@ -217,6 +226,13 @@ def detect_black_triangle_regions(
         luma_full = rgb_to_luma(roi_full)
         gx_f = np.abs(np.diff(luma_full, axis=1)) if luma_full.shape[1] > 1 else np.zeros((1, 1))
         gy_f = np.abs(np.diff(luma_full, axis=0)) if luma_full.shape[0] > 1 else np.zeros((1, 1))
+        if ref_rgb is None and is_full_frame:
+            full_y = np.arange(fy0, fy1)[:, None]
+            sub_px = (full_y >= int(0.80 * h)) & (luma_full >= 185.0)
+            if luma_full.shape[1] > 1:
+                gx_f = np.where(~(sub_px[:, :-1] | sub_px[:, 1:]), gx_f, 0.0)
+            if luma_full.shape[0] > 1:
+                gy_f = np.where(~(sub_px[:-1, :] | sub_px[1:, :]), gy_f, 0.0)
         max_step = float(max(gx_f.max(), gy_f.max()))
         sharp_full_px = int((gx_f >= sharp_delta).sum() + (gy_f >= sharp_delta).sum())
 
@@ -249,35 +265,39 @@ def detect_black_triangle_regions(
 def detect_blocky_seam_patches(
     rgb: np.ndarray,
     patch_size: int = DEFAULT_PATCH_SIZE,
+    black_regions: Optional[List[dict]] = None,
 ) -> Tuple[int, Optional[List[int]]]:
-    """Standalone detector for sharp stepped/blocky seam glitches inside smooth surfaces."""
+    """Standalone detector for razor-sharp pure-black occlusion seam patches (excludes 2D HUD/subtitle glyphs)."""
+    regions = detect_black_triangle_regions(rgb, ref_rgb=None) if black_regions is None else black_regions
+    if not regions:
+        return 0, None
     h, w, _ = rgb.shape
     luma = rgb_to_luma(rgb)
-    gx = np.abs(np.diff(luma, axis=1))
-    gy = np.abs(np.diff(luma, axis=0))
-    # Pad back to [H, W]
-    gx_full = np.pad(gx, ((0, 0), (0, 1)), mode="constant")
-    gy_full = np.pad(gy, ((0, 1), (0, 0)), mode="constant")
-    grad = np.maximum(gx_full, gy_full)
-
-    # Identify sharp edges (single-pixel jump >= 22 luma) whose local variance is low-to-moderate
-    # (excludes natural busy foliage; catches crisp polygonal z-fighting seams on smooth skin/armor).
+    dark = (
+        (rgb[:, :, 0] <= DEFAULT_BLACK_THRESH + 14)
+        & (rgb[:, :, 1] <= DEFAULT_BLACK_THRESH + 14)
+        & (rgb[:, :, 2] <= DEFAULT_BLACK_THRESH + 14)
+    )
     count = 0
     worst_score = 0.0
     worst_bbox: Optional[List[int]] = None
     step = max(8, patch_size // 2)
-    for y in range(0, h - patch_size + 1, step):
-        for x in range(0, w - patch_size + 1, step):
-            pg = grad[y:y + patch_size, x:x + patch_size]
-            med = float(np.median(pg))
-            mx = float(pg.max())
-            sharp_px = int(np.sum(pg >= 24.0))
-            if med <= 3.5 and mx >= 24.0 and sharp_px >= 6:
-                score = mx - med
-                count += 1
-                if score > worst_score:
-                    worst_score = score
-                    worst_bbox = [x, y, x + patch_size, y + patch_size]
+    for r in regions:
+        bx0, by0, bx1, by1 = r["bbox_px"]
+        for y in range(max(0, (by0 // step) * step), min(h - patch_size + 1, by1), step):
+            for x in range(max(0, (bx0 // step) * step), min(w - patch_size + 1, bx1), step):
+                pd = dark[y:y + patch_size, x:x + patch_size]
+                if not pd.any() or pd.all():
+                    continue
+                pl = luma[y:y + patch_size, x:x + patch_size]
+                gx = np.abs(np.diff(pl, axis=1))
+                gy = np.abs(np.diff(pl, axis=0))
+                mx = float(max(gx.max(), gy.max()))
+                if mx >= DEFAULT_SHARP_EDGE_DELTA:
+                    count += 1
+                    if mx > worst_score:
+                        worst_score = mx
+                        worst_bbox = [x, y, x + patch_size, y + patch_size]
     return count, worst_bbox
 
 
@@ -413,7 +433,7 @@ def scan_single_image(
 ) -> Tuple[int, dict]:
     rgb = load_rgb(img_path)
     black_regions = detect_black_triangle_regions(rgb, ref_rgb=None)
-    blocky_count, worst_seam_bbox = detect_blocky_seam_patches(rgb)
+    blocky_count, worst_seam_bbox = detect_blocky_seam_patches(rgb, black_regions=black_regions)
 
     reasons: List[str] = []
     if black_regions:

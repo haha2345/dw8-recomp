@@ -249,8 +249,8 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
     if [[ "${DW8_SKIP_DXVK_FULL:-0}" != "1" ]]; then
         echo "[build_host] Building offline reference dw8_host_full (-j${JOBS})..."
         FULL_DEFS="-DDW8_ENABLE_DXVK_NATIVE -DDW8_ENABLE_FAUDIO -DDW8_ENABLE_SDL2 -DDW8_ENABLE_FFMPEG"
-        FULL_C_FLAGS="${CFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/third_party/FAudio/include -I${FFMPEG_DIR}/include"
-        FULL_CXX_FLAGS="${CXXFLAGS} ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${DXVK_DIR}/include/dxvk -I${FFMPEG_DIR}/include"
+        FULL_C_FLAGS="${CFLAGS} -funsigned-char ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/third_party/FAudio/include -I${FFMPEG_DIR}/include"
+        FULL_CXX_FLAGS="${CXXFLAGS} -funsigned-char ${FULL_DEFS} ${SDL_CFLAGS} -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/win32 -I${DXVK_DIR}/include/dxvk -I${FFMPEG_DIR}/include"
 
         FULL_C_SOURCES=(
             "${C_SOURCES[@]}"
