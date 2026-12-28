@@ -186,6 +186,7 @@ done
 CXX_SOURCES=(
     "runtime/d3d9_bridge/d3dx9_math.cpp"
     "runtime/d3d9_bridge/d3dx9_c_bridge.cpp"
+    "runtime/ktgl_hook/ktgl_hook.cpp"
 )
 
 OBJS=()

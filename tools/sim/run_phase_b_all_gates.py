@@ -4740,6 +4740,515 @@ def _run_m2_4_checks(ctx: dict) -> List[dict]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# M2.11 Checks: Joint Sign-Off (Prewarm v2 + D8V2, Matrix Dual-Wave, Dual APKs & m164b)
+# ---------------------------------------------------------------------------
+
+def _spv_words_has_float16(spv_bytes: bytes) -> bool:
+    """Scan a SPIR-V module binary for OpTypeFloat (opcode 22) with width 16."""
+    if len(spv_bytes) < 20 or (len(spv_bytes) & 3) != 0:
+        return True
+    magic = struct.unpack_from("<I", spv_bytes, 0)[0]
+    if magic != 0x07230203:
+        return True
+    off = 20
+    n = len(spv_bytes)
+    while off + 4 <= n:
+        hdr = struct.unpack_from("<I", spv_bytes, off)[0]
+        wc = hdr >> 16
+        op = hdr & 0xFFFF
+        if wc == 0 or off + wc * 4 > n:
+            return True
+        if op == 22 and wc >= 3:  # OpTypeFloat
+            width = struct.unpack_from("<I", spv_bytes, off + 8)[0]
+            if width == 16:
+                return True
+        off += wc * 4
+    return False
+
+
+def check_m211_prewarm_v2_and_d8v2_manifests(
+    repo_root: Path,
+    prewarm_dir: Optional[Path] = None,
+    lift_log_path: Optional[Path] = None,
+    min_shaders: int = 1037,
+) -> dict:
+    """Verify frozen .dw8spv v2 (>=1037, opt_hash!=0, OpTypeFloat 16==0) & D8V2 manifests (corrupt==0)."""
+    errs: List[str] = []
+    pw_dir = prewarm_dir if prewarm_dir is not None else (repo_root / "build" / "android_arm64" / "prewarm")
+    if not pw_dir.is_dir():
+        return make_check(
+            "M2.11",
+            "prewarm_v2_and_d8v2_manifests",
+            False,
+            detail=f"missing prewarm dir: {pw_dir}",
+            scope_tier="core",
+        )
+
+    mp = _load_merge_prewarm_module(repo_root)
+    if mp is None:
+        return make_check(
+            "M2.11",
+            "prewarm_v2_and_d8v2_manifests",
+            False,
+            detail="missing tools/sim/merge_prewarm_caches.py",
+            scope_tier="core",
+        )
+
+    spv_path = pw_dir / "shaders_v1.dw8spv"
+    spv_cnt = 0
+    f16_hits = 0
+    opt_hashes: Set[int] = set()
+    if not spv_path.is_file():
+        errs.append(f"missing {spv_path}")
+    else:
+        raw = spv_path.read_bytes()
+        if len(raw) < 16:
+            errs.append(f"{spv_path.name} truncated ({len(raw)}B)")
+        else:
+            magic, ver, _drv, ent_cnt = struct.unpack_from("<IIII", raw, 0)
+            if magic != mp.SPV_CACHE_MAGIC:
+                errs.append(f"shaders_v1.dw8spv bad magic=0x{magic:08X} != 0x56505338 ('8SPV')")
+            if ver != mp.SPV_CACHE_VERSION:
+                errs.append(f"shaders_v1.dw8spv bad version={ver} != 2")
+            if ent_cnt < min_shaders:
+                errs.append(f"shaders_v1.dw8spv count={ent_cnt} < {min_shaders}")
+        _drv2, spv_entries, spv_bad = mp.parse_spv_cache(str(spv_path))
+        spv_cnt = len(spv_entries)
+        if spv_bad != 0:
+            errs.append(f"shaders_v1.dw8spv parse corrupt={spv_bad} (incl. options_hash32==0)")
+        if spv_cnt < min_shaders:
+            errs.append(f"shaders_v1.dw8spv valid_entries={spv_cnt} < {min_shaders}")
+        for (_bh, opt_h), (_fields, spv_bytes) in spv_entries.items():
+            if opt_h == 0:
+                errs.append("shaders_v1.dw8spv contains options_hash32 == 0")
+                break
+            opt_hashes.add(int(opt_h))
+            if _spv_words_has_float16(spv_bytes):
+                f16_hits += 1
+        if f16_hits != 0:
+            errs.append(f"shaders_v1.dw8spv has {f16_hits} module(s) with OpTypeFloat 16 or corrupt SPIR-V")
+
+    # Strict directory check covering shaders_v1.dw8spv + pso_manifest_0x*.dw8vk + user_learned.dw8vk
+    vstat = mp.verify_directory(str(pw_dir), strict=True)
+    if vstat.get("total_corrupt", 1) != 0:
+        errs.append(f"merge_prewarm_caches verify_directory(--strict) total_corrupt={vstat.get('total_corrupt')}")
+    manifests = vstat.get("pso_manifests") or {}
+    if not manifests:
+        errs.append(f"no pso_manifest_0x*.dw8vk found in {pw_dir}")
+    elif "pso_manifest_0x8034A01F.dw8vk" not in manifests:
+        errs.append("missing canonical pso_manifest_0x8034A01F.dw8vk")
+    else:
+        canon_pso = int((manifests["pso_manifest_0x8034A01F.dw8vk"]).get("pso_count", 0))
+        if canon_pso <= 0:
+            errs.append(f"pso_manifest_0x8034A01F.dw8vk empty (pso_count={canon_pso})")
+
+    # Verify raw "D8V2" magic on every manifest
+    for mname in sorted(manifests.keys()):
+        mp_file = pw_dir / mname
+        if mp_file.is_file():
+            mraw = mp_file.read_bytes()
+            if len(mraw) < 12 or struct.unpack_from("<I", mraw, 0)[0] != mp.PSO_CACHE_MAGIC:
+                errs.append(f"{mname} magic != D8V2 (0x32563844)")
+
+    # Cross-check shader-lift emit log for cube_ps_relaxed == 0 & op_type_float16 == 0 if present
+    eff_log = (
+        lift_log_path
+        if lift_log_path is not None
+        else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "m211_shader_lift_emit.log")
+    )
+    cube_note = "cube_ps_unchecked"
+    if eff_log.is_file():
+        lt = eff_log.read_text(encoding="utf-8", errors="replace")
+        m_cube = re.search(r"cube_ps=(\d+)\s+cube_ps_relaxed=(\d+)", lt)
+        m_f16 = re.search(r"op_type_float16=(\d+)", lt)
+        m_err = re.search(r"\berrors=(\d+)", lt)
+        if m_err and int(m_err.group(1)) != 0:
+            errs.append(f"m211_shader_lift_emit.log errors={m_err.group(1)}")
+        if m_f16 and int(m_f16.group(1)) != 0:
+            errs.append(f"m211_shader_lift_emit.log op_type_float16={m_f16.group(1)}")
+        if not m_cube:
+            errs.append("m211_shader_lift_emit.log missing cube_ps / cube_ps_relaxed summary")
+        elif int(m_cube.group(1)) < 68 or int(m_cube.group(2)) != 0:
+            errs.append(f"m211_shader_lift_emit.log cube_ps={m_cube.group(1)} cube_ps_relaxed={m_cube.group(2)}")
+        else:
+            cube_note = f"cube_ps={m_cube.group(1)} relaxed=0"
+    elif lift_log_path is not None:
+        errs.append(f"missing shader-lift emit log: {eff_log}")
+
+    ok = len(errs) == 0
+    pso_desc = ",".join(f"{k}:{v.get('pso_count', 0)}" for k, v in sorted(manifests.items()))
+    return make_check(
+        "M2.11",
+        "prewarm_v2_and_d8v2_manifests",
+        ok,
+        detail=(
+            f"spv_v2={spv_cnt} opt_hashes={len(opt_hashes)} f16=0 {cube_note} d8v2=[{pso_desc}] corrupt=0"
+            if ok
+            else "; ".join(errs)
+        ),
+        scope_tier="core",
+    )
+
+
+def check_m211_matrix_dual_wave_and_perf_signoff(
+    repo_root: Path,
+    matrix_summary_path: Optional[Path] = None,
+    perf_baseline_path: Optional[Path] = None,
+    s3_current_path: Optional[Path] = None,
+    vvl_summary_path: Optional[Path] = None,
+) -> dict:
+    """Verify 6-worker dual-wave matrix, W2 pso_misses==0, w2/w1 peak>=0.70, WAV<=-1 dBTP, S3 vs M1.8 & DRS2<7W."""
+    errs: List[str] = []
+    ms_p = (
+        matrix_summary_path
+        if matrix_summary_path is not None
+        else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "matrix_summary.json")
+    )
+    pb_p = (
+        perf_baseline_path
+        if perf_baseline_path is not None
+        else (repo_root / "tests" / "fixtures" / "phase_b_perf_baseline.json")
+    )
+    if not ms_p.is_file():
+        return make_check("M2.11", "matrix_dual_wave_and_perf_signoff", False, detail=f"missing {ms_p}", scope_tier="core")
+    if not pb_p.is_file():
+        return make_check("M2.11", "matrix_dual_wave_and_perf_signoff", False, detail=f"missing {pb_p}", scope_tier="core")
+
+    try:
+        ms = json.loads(ms_p.read_text(encoding="utf-8"))
+        pb = json.loads(pb_p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return make_check("M2.11", "matrix_dual_wave_and_perf_signoff", False, detail=f"invalid JSON: {exc}", scope_tier="core")
+
+    if ms.get("overall_pass") is not True:
+        errs.append(f"matrix overall_pass={ms.get('overall_pass')!r}")
+    verdict = ms.get("verdict") or {}
+    breasons = verdict.get("blocking_reasons") or []
+    if breasons:
+        errs.append(f"matrix blocking_reasons={breasons[:3]}")
+
+    vmap = ms.get("vvl_scenario_mapping")
+    if not isinstance(vmap, dict) or vmap.get("sim_kit_profile_id") != EXPECTED_VVL_SIM_KIT_PROFILE_ID or vmap.get("matrix_scenario_id") != EXPECTED_VVL_MATRIX_SCENARIO_ID:
+        errs.append(f"matrix vvl_scenario_mapping mismatch: {vmap!r}")
+
+    mc = ms.get("merged_cache") or {}
+    if int(mc.get("corrupt_entries", 1)) != 0:
+        errs.append(f"matrix merged_cache.corrupt_entries={mc.get('corrupt_entries')!r}")
+
+    fast_list = ms.get("fast_track") or []
+    for fr in fast_list:
+        if isinstance(fr, dict) and fr.get("status") == "FAIL":
+            errs.append(f"fast_track {fr.get('id')} FAIL: {fr.get('reason')}")
+        if isinstance(fr, dict) and fr.get("id") == EXPECTED_VVL_MATRIX_SCENARIO_ID:
+            fp = fr.get("parsed") or {}
+            if fr.get("status") != "PASS" or int(fp.get("max_vuid", 1)) != 0 or int(fp.get("max_sim_viol", 1)) != 0:
+                errs.append(f"matrix {EXPECTED_VVL_MATRIX_SCENARIO_ID} status={fr.get('status')} vuid={fp.get('max_vuid')} viol={fp.get('max_sim_viol')}")
+
+    wave1 = ms.get("wave1") or []
+    wave2 = ms.get("wave2") or []
+    if not wave1 or not wave2:
+        errs.append(f"missing dual-wave shards (wave1={len(wave1)}, wave2={len(wave2)})")
+
+    limits = pb.get("regression_limits") or {}
+    min_w2_ratio = float(limits.get("wave2_min_peak_ratio", 0.70))
+    w1_peaks: Dict[str, int] = {}
+    for w1 in wave1:
+        sid = w1.get("id", "?")
+        p = w1.get("parsed") or {}
+        if w1.get("status") != "PASS":
+            errs.append(f"wave1:{sid} status={w1.get('status')!r}")
+        if int(p.get("max_vuid", 1)) != 0:
+            errs.append(f"wave1:{sid} vuid={p.get('max_vuid')}")
+        if int(p.get("max_sim_viol", 1)) != 0:
+            errs.append(f"wave1:{sid} sim_viol={p.get('max_sim_viol')}")
+        if p.get("premature_exit") is not False:
+            errs.append(f"wave1:{sid} premature_exit={p.get('premature_exit')!r}")
+        w1_peaks[sid] = int(p.get("peak_draws", 0))
+
+    min_obs_ratio = 1.0
+    for w2 in wave2:
+        sid = w2.get("id", "?")
+        p = w2.get("parsed") or {}
+        if w2.get("status") != "PASS":
+            errs.append(f"wave2:{sid} status={w2.get('status')!r}")
+        if int(p.get("max_vuid", 1)) != 0:
+            errs.append(f"wave2:{sid} vuid={p.get('max_vuid')}")
+        if int(p.get("max_sim_viol", 1)) != 0:
+            errs.append(f"wave2:{sid} sim_viol={p.get('max_sim_viol')}")
+        if p.get("premature_exit") is not False:
+            errs.append(f"wave2:{sid} premature_exit={p.get('premature_exit')!r}")
+        if int(p.get("max_pso_misses", 1)) != 0:
+            errs.append(f"wave2:{sid} pso_misses={p.get('max_pso_misses')} != 0")
+        p1 = w1_peaks.get(sid, 0)
+        p2 = int(p.get("peak_draws", 0))
+        if p1 >= 500:
+            ratio = p2 / float(p1)
+            min_obs_ratio = min(min_obs_ratio, ratio)
+            if ratio < min_w2_ratio:
+                errs.append(f"wave2:{sid} peak ratio {ratio:.3f} < {min_w2_ratio:.2f} (w2={p2}, w1={p1})")
+
+    # Audio WAV audit: <= -1.0 dBTP & clipped == 0
+    wavs = (ms.get("audit") or {}).get("wavs") or []
+    if not wavs:
+        errs.append("matrix audit.wavs empty")
+    for wv in wavs:
+        wname = Path(str(wv.get("file", "wav"))).name
+        if wv.get("pass") is not True:
+            errs.append(f"wav:{wname} pass={wv.get('pass')!r}")
+        if int(wv.get("clipped_samples", 1)) != 0:
+            errs.append(f"wav:{wname} clipped_samples={wv.get('clipped_samples')}")
+        tp = wv.get("true_peak_dbtp")
+        if tp is not None and (not _is_finite_number(tp) or float(tp) > -1.0):
+            errs.append(f"wav:{wname} true_peak_dbtp={tp!r} > -1.0 dBTP")
+
+    # S3 vs M1.8 perf baseline regression check
+    s3_ref = pb.get("s3_reference") or {}
+    base_pe = float(s3_ref.get("prod_plus_enc_cpu_ms", 57.75))
+    base_gpu = float(s3_ref.get("pred_y700_gpu_ms", 12.96))
+    base_w = float(s3_ref.get("pred_y700_watts", 8.60))
+    max_pe_pct = float(limits.get("prod_plus_enc_cpu_max_pct", 3.0))
+    max_gpu_pct = float(limits.get("pred_y700_gpu_ms_max_pct", 2.0))
+    max_w_pct = float(limits.get("pred_y700_watts_max_pct", 2.0))
+    max_drs2_w = float(limits.get("battery_drs2_max_watts", 7.0))
+
+    budget = (ms.get("audit") or {}).get("budget") or {}
+    cur_gpu = budget.get("est_adreno_gpu_ms")
+    cur_w = budget.get("est_power_w")
+    cur_p99 = budget.get("est_y700_p99_ms")
+    if not _is_finite_number(cur_gpu) or not _is_finite_number(cur_w):
+        errs.append(f"matrix budget missing numeric gpu/watts (gpu={cur_gpu!r}, watts={cur_w!r})")
+    else:
+        gpu_f = float(cur_gpu)
+        w_f = float(cur_w)
+        if gpu_f > base_gpu * (1.0 + max_gpu_pct / 100.0):
+            errs.append(f"S3 gpu={gpu_f:.2f}ms > M1.8 {base_gpu:.2f}ms +{max_gpu_pct:.1f}%")
+        if w_f > base_w * (1.0 + max_w_pct / 100.0):
+            errs.append(f"S3 watts={w_f:.2f}W > M1.8 {base_w:.2f}W +{max_w_pct:.1f}%")
+        delta_w_drs2 = float((pb.get("d13_drs2_target") or {}).get("delta_watts_v2", -1.8651))
+        drs2_w = w_f + delta_w_drs2
+        if drs2_w >= max_drs2_w:
+            errs.append(f"battery DRS2 watts={drs2_w:.3f}W >= {max_drs2_w:.2f}W")
+    if _is_finite_number(cur_p99) and float(cur_p99) >= float(limits.get("max_p99_ms", 17.5)):
+        errs.append(f"S3 p99={cur_p99}ms >= max_p99_ms={limits.get('max_p99_ms', 17.5)}")
+
+    # Check uncontended s3_current.json prod+enc <= +3%
+    s3c_p = (
+        s3_current_path
+        if s3_current_path is not None
+        else (repo_root / "build" / "host_pc" / "s3_perf_baseline" / "s3_current.json")
+    )
+    pe_note = "pe=unchecked"
+    if s3c_p.is_file():
+        try:
+            s3c = json.loads(s3c_p.read_text(encoding="utf-8"))
+            pe_val = s3c.get("prod_plus_enc_cpu_ms")
+            if pe_val is None and isinstance(s3c.get("metrics"), dict):
+                pe_val = s3c["metrics"].get("prod_plus_enc_cpu_ms")
+            if not _is_finite_number(pe_val):
+                errs.append(f"s3_current.json missing numeric prod_plus_enc_cpu_ms: {pe_val!r}")
+            else:
+                pe_f = float(pe_val)
+                pe_pct = ((pe_f - base_pe) / max(1e-6, base_pe)) * 100.0
+                if pe_f > base_pe * (1.0 + max_pe_pct / 100.0):
+                    errs.append(f"S3 prod+enc={pe_f:.3f}ms ({pe_pct:+.2f}%) > M1.8 {base_pe:.3f}ms +{max_pe_pct:.1f}%")
+                pe_note = f"pe={pe_f:.3f}ms({pe_pct:+.2f}%)"
+        except (OSError, json.JSONDecodeError) as exc:
+            errs.append(f"invalid s3_current.json: {exc}")
+    elif s3_current_path is not None:
+        errs.append(f"missing s3_current.json: {s3c_p}")
+
+    # Cross-check standalone --mode vvl summary JSON if present or explicitly provided
+    vvl_cands = (
+        [vvl_summary_path]
+        if vvl_summary_path is not None
+        else [
+            repo_root / "build" / "host_pc" / "y700_matrix_out" / "vvl_sim_run_summary.json",
+            Path.home() / "workspace" / "dw8_y700_calibrated_run_vvl" / "sim_run_summary.json",
+        ]
+    )
+    vvl_p = next((p for p in vvl_cands if p is not None and p.is_file()), None)
+    vvl_note = "vvl=matrix_only"
+    if vvl_p is not None:
+        try:
+            vj = json.loads(vvl_p.read_text(encoding="utf-8"))
+            found_v = False
+            for r in vj.get("results") or []:
+                if isinstance(r, dict) and r.get("id") in (EXPECTED_VVL_SIM_KIT_PROFILE_ID, EXPECTED_VVL_MATRIX_SCENARIO_ID):
+                    found_v = True
+                    m = r.get("metrics") or r.get("parsed") or {}
+                    raw_vu = m.get("vuid_errors", m.get("max_vuid", r.get("vuid", r.get("vuid_errors"))))
+                    raw_sv = m.get("sim_violations", m.get("max_sim_viol", r.get("sim_viol", r.get("sim_violations", 0))))
+                    if raw_vu is None:
+                        errs.append(f"standalone VVL {r.get('id')} missing vuid field")
+                        break
+                    vu = int(raw_vu)
+                    sv = int(raw_sv or 0)
+                    if r.get("status") != "PASS" or vu != 0 or sv != 0:
+                        errs.append(f"standalone VVL {r.get('id')} status={r.get('status')} vuid={vu} viol={sv}")
+                    else:
+                        vvl_note = f"vvl={vu}/0"
+                    break
+            if not found_v:
+                errs.append(f"standalone VVL entry missing in {vvl_p}")
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            errs.append(f"invalid VVL summary {vvl_p}: {exc}")
+    elif vvl_summary_path is not None:
+        errs.append(f"missing VVL summary: {vvl_summary_path}")
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.11",
+        "matrix_dual_wave_and_perf_signoff",
+        ok,
+        detail=(
+            f"w1={len(wave1)} w2={len(wave2)} w2_misses=0 min_w2_w1={min_obs_ratio:.3f} "
+            f"{pe_note} gpu={cur_gpu}ms watts={cur_w}W p99={cur_p99}ms {vvl_note}"
+            if ok
+            else "; ".join(errs)
+        ),
+        scope_tier="core",
+    )
+
+
+def check_m211_dual_apks_m164b_and_docs(
+    repo_root: Path,
+    symbols_root: Optional[Path] = None,
+    m164b_dir: Optional[Path] = None,
+    release_apk_path: Optional[Path] = None,
+    debug_apk_path: Optional[Path] = None,
+    release_log_path: Optional[Path] = None,
+    debug_log_path: Optional[Path] = None,
+    expected_cert_path: Optional[Path] = None,
+    check_docs: bool = True,
+) -> dict:
+    """Verify final release+debug-repro APKs, personal cert, ABI/ISA/JNI, BOLT meta, m164b parity & docs links."""
+    errs: List[str] = []
+    sym_root = symbols_root if symbols_root is not None else (repo_root / "build" / "symbols")
+    q_m164 = m164b_dir if m164b_dir is not None else (repo_root / "build" / "android_arm64" / "qemu_test" / "m164b")
+    rel_apk = release_apk_path if release_apk_path is not None else (repo_root / "build" / "android_arm64" / "dw8-recomp-y700.apk")
+    dbg_apk = debug_apk_path if debug_apk_path is not None else (repo_root / "build" / "android_arm64" / "dw8-recomp-y700-debug-repro.apk")
+    cert_p = expected_cert_path if expected_cert_path is not None else (repo_root / "tools" / "android" / "expected_signing_cert_sha256.txt")
+    rel_log = release_log_path if release_log_path is not None else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "m211_build_apk_release.log")
+    dbg_log = debug_log_path if debug_log_path is not None else (repo_root / "build" / "host_pc" / "y700_matrix_out" / "m211_build_apk_debug_repro.log")
+
+    for label, apk_f in (("release", rel_apk), ("debug-repro", dbg_apk)):
+        if not apk_f.is_file() or apk_f.stat().st_size == 0:
+            errs.append(f"missing or empty {label} APK: {apk_f}")
+
+    expected_sha = ""
+    if not cert_p.is_file():
+        errs.append(f"missing expected cert file: {cert_p}")
+    else:
+        expected_sha = re.sub(r"[:\s]", "", cert_p.read_text(encoding="utf-8", errors="replace")).lower()
+        if not re.match(r"^[0-9a-f]{64}$", expected_sha):
+            errs.append(f"invalid cert SHA-256 anchor: {expected_sha!r}")
+
+    bid_file = sym_root / "LATEST_RELEASE_BOLT_BUILD_ID"
+    final_bid = ""
+    if not bid_file.is_file():
+        errs.append(f"missing {bid_file}")
+    else:
+        final_bid = bid_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not re.match(r"^[0-9a-fA-F]{40}$", final_bid):
+            errs.append(f"invalid LATEST_RELEASE_BOLT_BUILD_ID={final_bid!r}")
+
+    if final_bid and not errs:
+        meta_p = sym_root / final_bid / "meta.json"
+        if not meta_p.is_file():
+            errs.append(f"missing {meta_p}")
+        else:
+            try:
+                meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                if meta.get("build_id") != final_bid:
+                    errs.append(f"meta.build_id={meta.get('build_id')!r} != {final_bid!r}")
+                if meta.get("variant") != "release":
+                    errs.append(f"meta.variant={meta.get('variant')!r} != 'release'")
+                if meta.get("bolt_enabled") is not True:
+                    errs.append(f"meta.bolt_enabled={meta.get('bolt_enabled')!r} != True")
+                if meta.get("bolt_mode") != "functions":
+                    errs.append(f"meta.bolt_mode={meta.get('bolt_mode')!r} != 'functions'")
+            except (OSError, json.JSONDecodeError) as exc:
+                errs.append(f"invalid meta.json: {exc}")
+
+    # m164b refresh parity with final build-id
+    bolt_sym = q_m164 / "bolt_sym.txt"
+    if not bolt_sym.is_file():
+        errs.append(f"missing {bolt_sym}")
+    elif final_bid:
+        bt = bolt_sym.read_text(encoding="utf-8", errors="replace")
+        bm = re.search(r"(?m)^build_id=([0-9a-fA-F]+)\s*$", bt)
+        if not bm or bm.group(1).lower() != final_bid.lower():
+            errs.append(f"m164b build_id={bm.group(1) if bm else None!r} != LATEST_RELEASE_BOLT_BUILD_ID={final_bid!r}")
+    for sub, marker in (("segv_diag", "x28_is_guest_base=1"), ("poison_diag", "x28_is_guest_base=0")):
+        d = q_m164 / sub
+        dumps = sorted(d.glob("crash_*.txt")) if d.is_dir() else []
+        if not dumps:
+            errs.append(f"missing m164b {sub}/crash_*.txt")
+        elif marker not in dumps[0].read_text(encoding="utf-8", errors="replace"):
+            errs.append(f"m164b {sub}/{dumps[0].name} missing {marker}")
+
+    # Check release & debug-repro build logs for gates 2/3/4/6/7/8/9
+    for label, lp in (("release", rel_log), ("debug-repro", dbg_log)):
+        if not lp.is_file():
+            errs.append(f"missing {label} build log: {lp}")
+            continue
+        lt = lp.read_text(encoding="utf-8", errors="replace")
+        for req_tok in (
+            "[gate 2/9] check_arm64_isa.sh (SVE=0 MOPS=0 CSSC=0): PASS",
+            "[gate 3/9] check_x28_abi.py (Gate A L_* + Gate B + Gate C): PASS",
+            "[gate 8/9] Signer #1 SHA-256 matches anchor:",
+        ):
+            if req_tok not in lt:
+                errs.append(f"{label} build log missing {req_tok!r}")
+        if expected_sha and f"matches anchor: {expected_sha}" not in lt.lower():
+            errs.append(f"{label} build log cert SHA-256 does not match anchor {expected_sha}")
+        if "[check_jni_exports] PASS: exact 1:1 bidirectional match (36 symbol(s))" not in lt:
+            errs.append(f"{label} build log missing check_jni_exports PASS (36 symbol(s))")
+        if label == "release":
+            if final_bid and f"NT_GNU_BUILD_ID match (bolt == staged): {final_bid}" not in lt:
+                errs.append(f"release build log gate 6/9 build-id mismatch (expected {final_bid})")
+            if lt.count("[gate 7/9] llvm-symbolizer") < 2:
+                errs.append("release build log missing Gate 7/9 2 hot symbols")
+        else:
+            if "[gate 9/9] debug-repro packaging integrity" not in lt or ": PASS" not in lt:
+                errs.append("debug-repro build log missing Gate 9/9 PASS")
+
+    docs_note = "docs=skipped"
+    if check_docs:
+        docs_py = repo_root / "tools" / "docs" / "check_docs_links.py"
+        if not docs_py.is_file():
+            errs.append(f"missing {docs_py}")
+        else:
+            dr = subprocess.run([sys.executable, str(docs_py)], capture_output=True, text=True, timeout=60, check=False)
+            if dr.returncode != 0 or "broken_links=0" not in dr.stdout:
+                errs.append(f"check_docs_links.py failed (rc={dr.returncode}): {(dr.stdout + dr.stderr).strip()[-200:]}")
+            else:
+                docs_note = "docs=0_broken"
+
+    ok = len(errs) == 0
+    return make_check(
+        "M2.11",
+        "dual_apks_m164b_and_docs",
+        ok,
+        detail=(
+            f"bid={final_bid[:8]} m164b=ALIGNED release+debug_repro=SIGNED_ABI_ISA_JNI36 {docs_note}"
+            if ok
+            else "; ".join(errs)
+        ),
+        scope_tier="core",
+    )
+
+
+def _run_m2_11_checks(ctx: dict) -> List[dict]:
+    repo_root: Path = ctx["repo_root"]
+    return [
+        check_m211_prewarm_v2_and_d8v2_manifests(repo_root),
+        check_m211_matrix_dual_wave_and_perf_signoff(repo_root, vvl_summary_path=ctx.get("vvl_summary")),
+        check_m211_dual_apks_m164b_and_docs(repo_root),
+    ]
+
+
 MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.0": _run_m2_0_checks,
     "M2.1": _run_m2_1_checks,
@@ -4753,6 +5262,7 @@ MILESTONE_HOOKS: Dict[str, Callable[[dict], List[dict]]] = {
     "M2.8": _run_m2_8_checks,
     "M2.9": _run_m2_9_checks,
     "M2.10": _run_m2_10_checks,
+    "M2.11": _run_m2_11_checks,
 }
 
 

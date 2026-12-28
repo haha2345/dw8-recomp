@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线指纹与铁律（v1.0 Final — 已合入红队 `RT-01..12`）**
-> - **状态**：执行中（`M2.0`–`M2.10` ✅，`12/13`，进入 `M2.11` 终态总签核）；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；勘误/细节/红队台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
+> - **状态**：✅ **全量签核通过（`M2.0`–`M2.11` `13/13` ✅，Phase A `32/32` + Phase B `48/48` 双 PASS，放行 Phase C）**；原稿归档 [v0.1](archive/Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑_v0.1_归档.md)；台账见 **[附录 07](specs/07_phase_b_technical_appendix.md)**。
 > - **基线**：`y700-phase-a` **`HEAD = 45ddf60`**；Phase A 签核 **`d5328b9`**（[phase_a_gate_verdict.json](../build/host_pc/y700_matrix_out/phase_a_gate_verdict.json) `32/32 PASS`，`S3`：`prod+enc=57.750ms`、`gpu=12.96ms`、`watts=8.60W`、`peak=2340`、`p99=14.96ms`）。
 > - **切分支**：`M2.0` 必从含 `45ddf60` 与本定稿的最新 `HEAD` 切 `y700-phase-b`（打 `y700-phase-b-base`），**禁退回 `d5328b9`**。
 > - **仿真与双盲（`D-08`）**：100% WSL2（`Xvfb :99` `3040x1904x24`）闭环；新改门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
@@ -88,9 +88,9 @@
   - **改动**：新 `{TouchLayoutMath,RumbleRouter}.kt`、`tests/host_input_rumble_test.c`、`TouchAndRumbleJvmTests.kt`；改 `sdl_input_backend.{h,c}`、`dinput8_shim.c`、`dispatch.c`、`ui_glyphs.h`、`y700_glyphs.c`、`d3d9_shim.c`、`dw8_sched.{h,c}`、`jni_bridge.cpp`、`MainActivity.kt`、`TouchOverlayView.kt`、`smoke_test.c`、`host_surface_lease_test.cpp`、`build_apk.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`；同步 `SRC_FILES=9`。
   - **实测 PASS**：触控 `pre_shaped` 单死区 `>0.04` 线性 `<=±1%`+四角 `RoundedCorner` 内缩；5 图元表+`256` 缓存；`dw8_sched` 透传 `pad_idx`/`preset_id`+`CombinedVibration.startParallel`；`trig_z` `last-wins`；同句柄 `nativeSurfaceResized` 原地改尺寸；ASan+TSan `0` 竞态、JVM 5/5、JNI `36/36`、`SVE=0 MOPS=0 CSSC=0`、`m164b` 齐 `489fb1d8`、`M2.0..2.10` `39/39`、`test_phase_b` `50/50` PASS。
 
-- [ ] **`M2.11`：权威 Prewarm 重采、`m164b` 终态刷新与双 APK 总签核（总收口）**
-  - **改动**：更新 `build/android_arm64/prewarm/*`、`phase_b_gate_verdict.json`、`build/symbols/<build-id>/*`、`build/android_arm64/qemu_test/m164b/*`。
-  - **DoD**：基于 `"D8V2"` `64B` `PsoKey` + `.dw8spv v2`（`"8SPV"` 非零 `options_hash32`）跑唯一一次权威 6 并发双波重采（`VUID==0`、`Y700_SIM VIOLATION==0`、`premature_exit==false`、W2 `pso_misses==0`、`w2_peak>=0.70*w1_peak`）；**`DW8_REGEN_PGO=1`** 出 `release`+`debug-repro` 双 APK 并**重跑 [run_arm64_qemu_test.sh](../tools/android/run_arm64_qemu_test.sh) 刷 `m164b` 对齐终态 chunks 与 `build-id`**；`--phase-a`/`--phase-b` 双 **`overall_pass: true`**（`S3` vs `M1.8` `prod+enc<=+3%`、`gpu/watts<=+2%`，电池 `DRS 2` `<7.0 W`）；过 `x28`/JNI/`SVE=0 MOPS=0 CSSC=0`/证书指纹与 [check_docs_links.py](../tools/docs/check_docs_links.py) `0` 断链，放行 Phase C。
+- [x] **`M2.11`：权威 Prewarm 重采、`m164b` 终态刷新与双 APK 总签核（总收口）**
+  - **改动**：更新 `build/android_arm64/prewarm/*`、`phase_{a,b}_gate_verdict.json`、`build/symbols/f1819a62.../*`、`build/android_arm64/qemu_test/m164b/*`；改 `run_arm64_qemu_test.sh`、`run_phase_b_all_gates.py`、`test_phase_b_gates.py`。
+  - **实测 PASS**：`.dw8spv v2`（`1,044` 条 `0x35B791AB`、`OpTypeFloat 16=0`、`cube_ps=68 relaxed=0`）+`"D8V2"` `225` PSO（`corrupt=0`）；6 并发双波矩阵全绿（Fast `6/6`+W1 `7/7`+W2 `7/7`，`VUID=0`/`sim_viol=0`/`premature_exit=false`/W2 `pso_misses=0`/`min_w2_w1=1.000`/WAV `-12.34..-4.31 dBTP`）；`S3` vs `M1.8` `prod+enc=46.75ms(-19.05%)`、`gpu=12.95ms(-0.08%)`、`watts=8.59W(-0.12%)`、电池 `DRS 2=6.725W<7.0W`；`DW8_REGEN_PGO=1` 出 `release`（`38M`, `f1819a62`, BOLT `74.39M<=74.63M`）+`debug-repro`（`105M`）双 APK 与 `m164b` 齐；`x28`/JNI `36/36`/`SVE=0 MOPS=0 CSSC=0`/证书指纹/`check_docs_links` `0` 断链全绿；`--phase-a` **`32/32`** + `--phase-b` **`48/48` (`13/13`)** 双 `overall_pass: true`，放行 Phase C。
 
 ## 5. 退出 DoD 汇总与跨阶段交接
 

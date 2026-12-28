@@ -2381,6 +2381,226 @@ class TestM24PsoPrewarmGates(unittest.TestCase):
             )
 
 
+class TestM211JointSignoffGates(unittest.TestCase):
+    def _build_minimal_spv(self, include_f16: bool = False) -> bytes:
+        # Valid minimal SPIR-V header (5 words) + optional OpTypeFloat 16 (opcode=22, wc=3, id=1, width=16)
+        words = [0x07230203, 0x00010600, 0, 2, 0]
+        if include_f16:
+            words.extend([(3 << 16) | 22, 1, 16])
+        return struct.pack(f"<{len(words)}I", *words)
+
+    def _write_prewarm_fixture(
+        self,
+        root: Path,
+        count: int = 1037,
+        opt_hash: int = 0x35B791AB,
+        include_f16: bool = False,
+        pso_magic: int = 0x32563844,
+        cube_relaxed: int = 0,
+    ) -> Tuple[Path, Path]:
+        _copy_if_exists(REPO_ROOT / "tools/sim/merge_prewarm_caches.py", root / "tools/sim/merge_prewarm_caches.py")
+        pw = root / "build/android_arm64/prewarm"
+        pw.mkdir(parents=True, exist_ok=True)
+        spv_bytes = self._build_minimal_spv(include_f16=include_f16)
+        hdr = struct.pack("<IIII", 0x56505338, 2, 0x8034A01F, count)
+        tbl_end = 16 + count * 64
+        tbl = []
+        blobs = []
+        off = tbl_end
+        for i in range(count):
+            tbl.append(struct.pack("<Q13I4x", i + 1, opt_hash, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, off, len(spv_bytes) // 4))
+            blobs.append(spv_bytes)
+            off += len(spv_bytes)
+        (pw / "shaders_v1.dw8spv").write_bytes(b"".join([hdr, *tbl, *blobs]))
+        pk = struct.pack("<QQ12I", 0x101, 0x202, 0xAA, 3, 44, 0, 0, 0, 1, 129, 0, 0, 7, 0)
+        pso = struct.pack("<III", pso_magic, 0x8034A01F, 1) + pk + struct.pack("<II", 0x52544156, 0)
+        (pw / "pso_manifest_0x8034A01F.dw8vk").write_bytes(pso)
+        log_p = root / "m211_shader_lift_emit.log"
+        log_p.write_text(
+            f"[verify-dir] dir: total={count} ok={count} errors=0 | opt_hash=0x35B791AB op_type_float16={1 if include_f16 else 0} cube_ps=68 cube_ps_relaxed={cube_relaxed}\n",
+            encoding="utf-8",
+        )
+        return pw, log_p
+
+    def _valid_matrix_summary(self) -> dict:
+        def shard(sid: str, pk: int, miss: int, vuid: int = 0, viol: int = 0, prem: bool = False) -> dict:
+            return {
+                "id": sid,
+                "status": "PASS",
+                "reason": "",
+                "parsed": {
+                    "peak_draws": pk,
+                    "max_pso_misses": miss,
+                    "max_vuid": vuid,
+                    "max_sim_viol": viol,
+                    "premature_exit": prem,
+                },
+            }
+
+        return {
+            "overall_pass": True,
+            "verdict": {"overall_pass": True, "blocking_reasons": []},
+            "vvl_scenario_mapping": {
+                "sim_kit_profile_id": "S7_LavapipeVVL_StrictAudit",
+                "matrix_scenario_id": "S9_LavapipeVVL_StrictAudit",
+            },
+            "merged_cache": {"corrupt_entries": 0},
+            "fast_track": [shard("S9_LavapipeVVL_StrictAudit", 61, 0)],
+            "wave1": [shard("S3_XLCombat_VCOMP4", 2340, 120)],
+            "wave2": [shard("S3_XLCombat_VCOMP4", 2250, 0)],
+            "audit": {
+                "wavs": [{"file": "S3.wav", "pass": True, "clipped_samples": 0, "true_peak_dbtp": -1.5}],
+                "budget": {"est_adreno_gpu_ms": 12.96, "est_power_w": 8.60, "est_y700_p99_ms": 14.96},
+            },
+        }
+
+    def test_m211_milestone_hooks_contains_all_13(self) -> None:
+        expected = ["M2.0", "M2.1", "M2.2", "M2.3", "M2.4", "M2.5", "M2.6a", "M2.6b", "M2.7", "M2.8", "M2.9", "M2.10", "M2.11"]
+        self.assertEqual(len(pb.MILESTONE_HOOKS), 13)
+        for m in expected:
+            self.assertIn(m, pb.MILESTONE_HOOKS)
+
+    def test_m211_prewarm_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pw, lp = self._write_prewarm_fixture(root)
+            res = pb.check_m211_prewarm_v2_and_d8v2_manifests(root, prewarm_dir=pw, lift_log_path=lp)
+            self.assertEqual(res["status"], "PASS", res["detail"])
+
+            # Fault 1: shader count < 1037 -> FAIL
+            pw1, lp1 = self._write_prewarm_fixture(root / "f1", count=950)
+            self.assertEqual(pb.check_m211_prewarm_v2_and_d8v2_manifests(root / "f1", prewarm_dir=pw1, lift_log_path=lp1)["status"], "FAIL")
+
+            # Fault 2: options_hash32 == 0 -> FAIL
+            pw2, lp2 = self._write_prewarm_fixture(root / "f2", opt_hash=0)
+            self.assertEqual(pb.check_m211_prewarm_v2_and_d8v2_manifests(root / "f2", prewarm_dir=pw2, lift_log_path=lp2)["status"], "FAIL")
+
+            # Fault 3: OpTypeFloat 16 present -> FAIL
+            pw3, lp3 = self._write_prewarm_fixture(root / "f3", include_f16=True)
+            self.assertEqual(pb.check_m211_prewarm_v2_and_d8v2_manifests(root / "f3", prewarm_dir=pw3, lift_log_path=lp3)["status"], "FAIL")
+
+            # Fault 4: legacy PSO magic instead of D8V2 -> FAIL
+            pw4, lp4 = self._write_prewarm_fixture(root / "f4", pso_magic=0x31563844)
+            self.assertEqual(pb.check_m211_prewarm_v2_and_d8v2_manifests(root / "f4", prewarm_dir=pw4, lift_log_path=lp4)["status"], "FAIL")
+
+            # Fault 5: cube_ps_relaxed > 0 -> FAIL
+            pw5, lp5 = self._write_prewarm_fixture(root / "f5", cube_relaxed=2)
+            self.assertEqual(pb.check_m211_prewarm_v2_and_d8v2_manifests(root / "f5", prewarm_dir=pw5, lift_log_path=lp5)["status"], "FAIL")
+
+    def test_m211_matrix_and_perf_double_blind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ms_p = root / "matrix_summary.json"
+            pb_p = root / "phase_b_perf_baseline.json"
+            s3_p = root / "s3_current.json"
+            vvl_p = root / "vvl.json"
+            pb_p.write_text(json.dumps(_valid_perf_baseline()), encoding="utf-8")
+            s3_p.write_text(json.dumps({"prod_plus_enc_cpu_ms": 58.1}), encoding="utf-8")
+            vvl_p.write_text(
+                json.dumps({"results": [{"id": "S7_LavapipeVVL_StrictAudit", "status": "PASS", "metrics": {"vuid_errors": 0, "sim_violations": 0}}]}),
+                encoding="utf-8",
+            )
+            ms_p.write_text(json.dumps(self._valid_matrix_summary()), encoding="utf-8")
+            ok_res = pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Fault 1: wave2 pso_misses != 0 -> FAIL
+            bad = self._valid_matrix_summary()
+            bad["wave2"][0]["parsed"]["max_pso_misses"] = 1
+            ms_p.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+            # Fault 2: wave2 peak ratio < 0.70 -> FAIL
+            bad = self._valid_matrix_summary()
+            bad["wave2"][0]["parsed"]["peak_draws"] = 1500
+            ms_p.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+            # Fault 3: S3 gpu > +2% -> FAIL
+            bad = self._valid_matrix_summary()
+            bad["audit"]["budget"]["est_adreno_gpu_ms"] = 13.50
+            ms_p.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+            # Fault 4: WAV true peak > -1.0 dBTP -> FAIL
+            bad = self._valid_matrix_summary()
+            bad["audit"]["wavs"][0]["true_peak_dbtp"] = -0.5
+            ms_p.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+            # Fault 5: S3 prod+enc > +3% -> FAIL
+            ms_p.write_text(json.dumps(self._valid_matrix_summary()), encoding="utf-8")
+            s3_p.write_text(json.dumps({"prod_plus_enc_cpu_ms": 60.0}), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+            # Fault 6: battery DRS2 >= 7.0 W (S3 watts 8.9 -> 8.9 - 1.8651 = 7.035 W) -> FAIL
+            s3_p.write_text(json.dumps({"prod_plus_enc_cpu_ms": 57.75}), encoding="utf-8")
+            bad = self._valid_matrix_summary()
+            bad["audit"]["budget"]["est_power_w"] = 8.90
+            ms_p.write_text(json.dumps(bad), encoding="utf-8")
+            self.assertEqual(pb.check_m211_matrix_dual_wave_and_perf_signoff(root, ms_p, pb_p, s3_p, vvl_p)["status"], "FAIL")
+
+    def test_m211_dual_apks_m164b_double_blind(self) -> None:
+        bid = "a" * 40
+        cert = "b" * 64
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sym = root / "symbols"
+            (sym / bid).mkdir(parents=True)
+            (sym / "LATEST_RELEASE_BOLT_BUILD_ID").write_text(bid + "\n", encoding="utf-8")
+            (sym / bid / "meta.json").write_text(
+                json.dumps({"build_id": bid, "variant": "release", "bolt_enabled": True, "bolt_mode": "functions"}),
+                encoding="utf-8",
+            )
+            qdir = root / "m164b"
+            (qdir / "segv_diag").mkdir(parents=True)
+            (qdir / "poison_diag").mkdir(parents=True)
+            (qdir / "bolt_sym.txt").write_text(f"build_id={bid}\n", encoding="utf-8")
+            (qdir / "segv_diag" / "crash_1.txt").write_text("x28_is_guest_base=1\n", encoding="utf-8")
+            (qdir / "poison_diag" / "crash_2.txt").write_text("x28_is_guest_base=0\n", encoding="utf-8")
+            rel_apk = root / "rel.apk"
+            dbg_apk = root / "dbg.apk"
+            rel_apk.write_bytes(b"APK_REL")
+            dbg_apk.write_bytes(b"APK_DBG")
+            cert_p = root / "cert.txt"
+            cert_p.write_text(cert + "\n", encoding="utf-8")
+            common_log = (
+                "[gate 2/9] check_arm64_isa.sh (SVE=0 MOPS=0 CSSC=0): PASS\n"
+                "[gate 3/9] check_x28_abi.py (Gate A L_* + Gate B + Gate C): PASS\n"
+                "[check_jni_exports] PASS: exact 1:1 bidirectional match (36 symbol(s))\n"
+                f"[gate 8/9] Signer #1 SHA-256 matches anchor: {cert}\n"
+            )
+            rel_log = root / "rel.log"
+            dbg_log = root / "dbg.log"
+            rel_log.write_text(
+                common_log
+                + f"[gate 6/9] NT_GNU_BUILD_ID match (bolt == staged): {bid}\n"
+                + "[gate 7/9] llvm-symbolizer (functions:hot1)\n[gate 7/9] llvm-symbolizer (functions:hot2)\n",
+                encoding="utf-8",
+            )
+            dbg_log.write_text(common_log + "[gate 9/9] debug-repro packaging integrity (HWASan + debuggable + wrap.sh 0755): PASS\n", encoding="utf-8")
+
+            ok = pb.check_m211_dual_apks_m164b_and_docs(
+                root, sym, qdir, rel_apk, dbg_apk, rel_log, dbg_log, cert_p, check_docs=False
+            )
+            self.assertEqual(ok["status"], "PASS", ok["detail"])
+
+            # Fault 1: m164b build_id drift -> FAIL
+            (qdir / "bolt_sym.txt").write_text("build_id=" + ("c" * 40) + "\n", encoding="utf-8")
+            self.assertEqual(
+                pb.check_m211_dual_apks_m164b_and_docs(root, sym, qdir, rel_apk, dbg_apk, rel_log, dbg_log, cert_p, check_docs=False)["status"],
+                "FAIL",
+            )
+            (qdir / "bolt_sym.txt").write_text(f"build_id={bid}\n", encoding="utf-8")
+
+            # Fault 2: bad cert SHA-256 in debug-repro log -> FAIL
+            dbg_log.write_text(dbg_log.read_text(encoding="utf-8").replace(cert, "d" * 64), encoding="utf-8")
+            self.assertEqual(
+                pb.check_m211_dual_apks_m164b_and_docs(root, sym, qdir, rel_apk, dbg_apk, rel_log, dbg_log, cert_p, check_docs=False)["status"],
+                "FAIL",
+            )
+
+
 class TestVerdictSchemaAndHooks(unittest.TestCase):
     def test_unimplemented_milestone_fails_not_faked(self) -> None:
         with tempfile.TemporaryDirectory() as td:
