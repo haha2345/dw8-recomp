@@ -57,11 +57,19 @@ else
     echo "[build_host] y700-sim-kit not found; using bundled runtime/sim/y700_sim.c"
 fi
 
+# Single global test automation macro (RT-C08): Host defaults to 1, overridable via DW8_TEST_AUTOMATION=0.
+DW8_TEST_AUTOMATION="${DW8_TEST_AUTOMATION:-1}"
+if [[ "${DW8_TEST_AUTOMATION}" != "0" && "${DW8_TEST_AUTOMATION}" != "1" ]]; then
+    echo "[build_host] ERROR: DW8_TEST_AUTOMATION must be 0 or 1 (got '${DW8_TEST_AUTOMATION}')" >&2
+    exit 1
+fi
+echo "[build_host] DW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION}"
+
 HOST_OPT="${DW8_HOST_OPT:--O3}"
 COMMON_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
-CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
-CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
-CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
+CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
+CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
+CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 LDFLAGS_GC="-Wl,--gc-sections"
 
 C_SOURCES=(

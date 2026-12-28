@@ -37,7 +37,7 @@
 
 ## 4. Phase C 里程碑清单（13 项父里程碑）
 
-- [ ] **`M3.0`：分支冻结、门禁基座与 `DW8_TEST_AUTOMATION` 零污染守卫（`WP-C0` | `D-23`, `RT-C01/08`）**
+- [x] **`M3.0`：分支冻结、门禁基座与 `DW8_TEST_AUTOMATION` 零污染守卫（`WP-C0` | `D-23`, `RT-C01/08`）** *(2026-12-28 PASS：`y700-phase-c`/`y700-phase-c-base@b5cb139b`，Phase A `32/32`+B `48/48`，三方表 `38` 同步 `0` 泄漏，sim-kit `-R` PASS，5 `.so` 零测试符号，双盲 `13/13 OK`)*
   - **边界**：新 `tools/sim/{run_phase_c_all_gates,test_phase_c_gates}.py`；改 `run_y700_calibrated_sim.sh`、`build_apk.sh`、`build_host.sh`、`CMakeLists.txt`（唯一宏 `DW8_TEST_AUTOMATION` 仅 Host 默认 `1`，Android 全变体物理隔离 `host_pc/dw8_*.c`；零改 sim-kit）。
   - **DoD**：切 `y700-phase-c`（`y700-phase-c-base`）；验 Phase A `32/32`+B `48/48`、三方表对称差 `0`、`y700_sim_kit_phase_a.patch` `-R --dry-run` `PASS`；**双盲**：注入 5 类测试符号或 `release` 传 `DW8_TEST_AUTOMATION=1` 100% 拦，干净 `.so` 0 误杀。
 

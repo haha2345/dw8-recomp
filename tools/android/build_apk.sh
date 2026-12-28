@@ -36,6 +36,7 @@ EXPECTED_COMPILE_SDK="36"
 EXPECTED_NDK_VERSION="28.2.13676358"
 
 BUILD_TYPE="${DW8_BUILD_TYPE:-release}"
+CHECK_AUTOMATION_GUARD_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --variant)
@@ -50,8 +51,12 @@ while [[ $# -gt 0 ]]; do
             BUILD_TYPE="${1#--variant=}"
             shift
             ;;
+        --check-automation-guard)
+            CHECK_AUTOMATION_GUARD_ONLY=1
+            shift
+            ;;
         -h|--help)
-            echo "Usage: $0 [--variant release|debug-repro]"
+            echo "Usage: $0 [--variant release|debug-repro] [--check-automation-guard]"
             exit 0
             ;;
         *)
@@ -63,6 +68,44 @@ done
 if [[ "$BUILD_TYPE" != "release" && "$BUILD_TYPE" != "debug-repro" ]]; then
     echo "[ERR] Invalid variant '$BUILD_TYPE' (expected release or debug-repro)" >&2
     exit 1
+fi
+
+# RT-C08: Enforce single global test macro DW8_TEST_AUTOMATION=0 and physical
+# exclusion of host_pc/dw8_*.c automation sources across ALL Android variants
+# (both release and debug-repro). Fail fast before any build step.
+DW8_TEST_AUTOMATION="${DW8_TEST_AUTOMATION:-0}"
+if [[ "$DW8_TEST_AUTOMATION" != "0" ]]; then
+    echo "[ERR] RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for all Android builds (variant=$BUILD_TYPE, got '$DW8_TEST_AUTOMATION')" >&2
+    exit 1
+fi
+export DW8_TEST_AUTOMATION=0
+
+python3 - "${BASH_SOURCE[0]}" "$REPO_ROOT/android/app/src/main/cpp/CMakeLists.txt" <<'PY'
+import re, sys
+from pathlib import Path
+build_sh, android_cmake = Path(sys.argv[1]), Path(sys.argv[2])
+allowed = {"host_pc/dw8_pgo_harness.c"}
+errs = []
+sh_txt = build_sh.read_text(encoding="utf-8", errors="replace")
+for m in re.finditer(r"(?m)^\s*(PGO_(?:NO_X28_)?C(?:XX)?_SRCS)\s*=\s*\((.*?)\)", sh_txt, flags=re.DOTALL):
+    arr_name, body = m.group(1), m.group(2)
+    for hit in re.findall(r"host_pc/dw8_[A-Za-z0-9_]+\.(?:c|cc|cpp|cxx)", body):
+        if hit not in allowed:
+            errs.append(f"forbidden test module in {arr_name}: {hit}")
+if android_cmake.is_file():
+    ac_txt = android_cmake.read_text(encoding="utf-8", errors="replace")
+    for hit in re.findall(r"host_pc/dw8_[A-Za-z0-9_]+\.(?:c|cc|cpp|cxx)", ac_txt):
+        errs.append(f"forbidden host_pc test module in android CMakeLists.txt: {hit}")
+    if re.search(r"DW8_TEST_AUTOMATION\s*=\s*(?!0\b)\S+", ac_txt):
+        errs.append("android CMakeLists.txt enables non-zero DW8_TEST_AUTOMATION")
+if errs:
+    sys.stderr.write("[ERR] RT-C08 physical isolation violation: " + "; ".join(errs) + "\n")
+    sys.exit(1)
+PY
+
+if [[ "$CHECK_AUTOMATION_GUARD_ONLY" == "1" ]]; then
+    echo "[RT-C08] DW8_TEST_AUTOMATION=0 & physical isolation guard: PASS (variant=$BUILD_TYPE)"
+    exit 0
 fi
 
 # Resolve mandatory permanent personal keystore (ZERO debug.keystore fallback!)
@@ -314,6 +357,7 @@ else
     mkdir -p "$PGO_RT_OBJ_DIR"
 
     PGO_COMMON_DEFS=(
+        -DDW8_TEST_AUTOMATION=0
         -DDW8_M2_MEMORY_GOV=1
         -DDW8_M2_STREAM_POOL_MIB=640
         -DDW8_M2_ORYON_PERF_MASK=0x1E
@@ -477,6 +521,7 @@ cmake -G Ninja \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-29 \
     -DANDROID_STL=c++_shared \
+    -DDW8_TEST_AUTOMATION=0 \
     -DDW8_LINK_RUNTIME=ON \
     -DDW8_LINK_LIFTED_ARCHIVE=ON \
     -DDW8_ENABLE_SDL2=ON \
@@ -671,6 +716,44 @@ python3 "$SCRIPT_DIR/check_jni_exports.py" \
     --java-dir "$REPO_ROOT/android/app/src/main/java" \
     --so "$CMAKE_DIR/libdw8recomp.so" \
     --llvm-nm "$NM_BIN"
+
+# RT-C08 Gate: Zero forbidden Host test automation symbols in Android .so
+python3 - "$NM_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" "$CMAKE_DIR/libdw8recomp.so" <<'PY'
+import re, subprocess, sys
+from pathlib import Path
+nm_bin = sys.argv[1]
+prefixes = ("dw8_det_", "dw8_mem_scan_", "dw8_nav_", "dw8_cheat_", "dw8_combat_")
+pat = re.compile(r"^(?:_?_)?(" + "|".join(re.escape(p) for p in prefixes) + r")")
+scanned = set()
+for raw_path in sys.argv[2:]:
+    p = Path(raw_path).resolve()
+    if not p.is_file() or p in scanned:
+        continue
+    scanned.add(p)
+    r = subprocess.run([nm_bin, str(p)], text=True, capture_output=True, check=False)
+    if r.returncode != 0:
+        sys.stderr.write(f"[ERR] RT-C08 symbol audit llvm-nm failed on {p}: {r.stderr.strip()}\n")
+        sys.exit(1)
+    total = 0
+    hits = []
+    for ln in r.stdout.splitlines():
+        parts = ln.split()
+        if not parts:
+            continue
+        sym = parts[-1]
+        if sym == ":":
+            continue
+        total += 1
+        if pat.match(sym):
+            hits.append(sym)
+    if total == 0:
+        sys.stderr.write(f"[ERR] RT-C08 symbol audit saw 0 symbols in {p} (refusing silent pass)\n")
+        sys.exit(1)
+    if hits:
+        sys.stderr.write(f"[ERR] RT-C08 violation: forbidden test symbol(s) in {p.name}: {sorted(set(hits))[:20]}\n")
+        sys.exit(1)
+    print(f"[RT-C08] zero forbidden test symbols in {p.name}: PASS (scanned={total}, hits=0)")
+PY
 
 # Pre-strip symbol archival: build/symbols/<build-id>/
 SYM_DIR="$REPO_ROOT/build/symbols/$BUILD_ID_BOLT"

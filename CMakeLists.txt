@@ -6,10 +6,36 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Single global test automation macro (RT-C08):
+# - Host (non-Android): defaults to 1, overridable via -DDW8_TEST_AUTOMATION=0 or env DW8_TEST_AUTOMATION=0.
+# - Android: strictly locked to 0; any non-0 value is a hard configure error.
+if(NOT DEFINED DW8_TEST_AUTOMATION)
+    if(DEFINED ENV{DW8_TEST_AUTOMATION})
+        set(DW8_TEST_AUTOMATION "$ENV{DW8_TEST_AUTOMATION}" CACHE STRING "Global DW8 test automation macro (0 or 1)")
+    elseif(ANDROID)
+        set(DW8_TEST_AUTOMATION "0" CACHE STRING "Global DW8 test automation macro (0 or 1)")
+    else()
+        set(DW8_TEST_AUTOMATION "1" CACHE STRING "Global DW8 test automation macro (0 or 1)")
+    endif()
+endif()
+string(TOUPPER "${DW8_TEST_AUTOMATION}" _DW8_TA_UPPER)
+if(_DW8_TA_UPPER STREQUAL "ON" OR _DW8_TA_UPPER STREQUAL "TRUE" OR _DW8_TA_UPPER STREQUAL "1")
+    set(_DW8_TEST_AUTOMATION_INT 1)
+elseif(_DW8_TA_UPPER STREQUAL "OFF" OR _DW8_TA_UPPER STREQUAL "FALSE" OR _DW8_TA_UPPER STREQUAL "0")
+    set(_DW8_TEST_AUTOMATION_INT 0)
+else()
+    message(FATAL_ERROR "Invalid DW8_TEST_AUTOMATION='${DW8_TEST_AUTOMATION}' (expected 0 or 1)")
+endif()
+
 if(ANDROID)
+    if(NOT _DW8_TEST_AUTOMATION_INT EQUAL 0)
+        message(FATAL_ERROR "RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for all Android builds (got '${DW8_TEST_AUTOMATION}')")
+    endif()
     add_subdirectory(android/app/src/main/cpp)
     return()
 endif()
+
+message(STATUS "Host DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}")
 
 set(DW8_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -109,6 +135,7 @@ target_include_directories(dw8_runtime PUBLIC
 )
 
 target_compile_definitions(dw8_runtime PUBLIC
+    DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
     ${DW8_SIM_KIT_DEFS}
     ${DW8_MOD_COMPILE_DEFS}
 )
@@ -222,6 +249,7 @@ if(DW8_BUILD_HOST_PC)
                 runtime/d3d9_bridge/dxvk_backend.cpp
             )
             target_compile_definitions(dw8_host_full PRIVATE
+                DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
                 DW8_ENABLE_DXVK_NATIVE=1
                 DW8_ENABLE_FAUDIO=1
                 DW8_ENABLE_SDL2=1
@@ -273,6 +301,7 @@ if(DW8_BUILD_HOST_PC)
                 runtime/input/sdl_input_backend.c
             )
             target_compile_definitions(dw8_host_y700 PRIVATE
+                DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
                 DW8_ENABLE_FAUDIO=1
                 DW8_ENABLE_SDL2=1
                 ${DW8_SIM_KIT_DEFS}

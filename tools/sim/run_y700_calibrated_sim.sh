@@ -5,7 +5,7 @@
 # Lenovo Legion Y700 Gen 5 (TB323FU / SM8850P / Adreno 840) simulation environment.
 #
 # Usage:
-#   ./tools/sim/run_y700_calibrated_sim.sh [--mode gates|phase-b-gates|quick|full|vvl]
+#   ./tools/sim/run_y700_calibrated_sim.sh [--mode gates|phase-b-gates|phase-c-gates|quick|full|vvl]
 #                                          [--workers 6]
 #                                          [--sync-from-win]
 #                                          [--sync-to-win]
@@ -116,6 +116,15 @@ case "${MODE}" in
         python3 "${REPO_ROOT}/tools/sim/run_phase_b_all_gates.py" --phase-b
         echo "=== [done] Phase B gates-only mode PASSED ==="
         ;;
+    phase-c-gates)
+        PHASE_C_GIT_ARGS=()
+        if [[ -d "${WIN_REPO}/.git" && "${REPO_ROOT}" != "${WIN_REPO}" ]]; then
+            PHASE_C_GIT_ARGS=(--git-repo "${WIN_REPO}")
+        fi
+        python3 "${REPO_ROOT}/tools/sim/test_phase_c_gates.py"
+        python3 "${REPO_ROOT}/tools/sim/run_phase_c_all_gates.py" --stage "${DW8_PHASE_C_STAGE:-m3.0}" "${PHASE_C_GIT_ARGS[@]}"
+        echo "=== [done] Phase C gates-only mode PASSED ==="
+        ;;
     quick)
         echo "=== [quick] Running S3_XLCombat_VCOMP4 via y700_parallel_runner.py ==="
         python3 "${SIM_KIT_ROOT}/tools/y700_parallel_runner.py" \
@@ -149,7 +158,7 @@ case "${MODE}" in
             --display ":99"
         ;;
     *)
-        echo "[ERR] Unknown --mode '${MODE}' (expected gates|phase-b-gates|quick|full|vvl)" >&2
+        echo "[ERR] Unknown --mode '${MODE}' (expected gates|phase-b-gates|phase-c-gates|quick|full|vvl)" >&2
         exit 1
         ;;
 esac
