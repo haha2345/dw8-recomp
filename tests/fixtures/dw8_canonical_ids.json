@@ -1,0 +1,7646 @@
+{
+  "schema_version": "dw8-canonical-ids/v1",
+  "generated_utc": "2026-12-28T04:04:55Z",
+  "sources": {
+    "assets_dir": "/home/xx/workspace/DW8_Canonical",
+    "launch_exe_sha256": "236FF7B708A6CAB55ABA4A3EC4617E44BBD8B85AF7C81F7215A5ACA3F56AA182",
+    "linkdata_idx_sha256": "5B08F8AD2694040912342C7246EE54EB585A0D959A931F68D41E76C2BB4CDBF1",
+    "officers": "LINKDATA0.BIN[1] -> lang[0=cp950,1=gbk] -> sub[5] XL13 indices [200..281] (EX1=[11263..11344], EX2=[11363..11444])",
+    "weapons": "LINKDATA0.BIN[1] -> lang[0,1] -> sub[5] XL13 indices [6400..6476] (77 base) + [6500..6504] (5 XL)",
+    "stages": "LINKDATA0.BIN[1] -> lang[0,1] -> sub[5] XL13 indices [7813..8042] (230 base) + [8173..8259] (87 XL) + [8260..8264] (5 challenge)",
+    "dlc": "DW8_DLC_00.dpk res/3*.bin manifests + Launch.exe VA 0x00A03A40 (raw 0x602240) + runtime/win32/steam_dlc_table.c",
+    "overlay_316869e": "DW8_DLC_00.dpk:res/316869e.bin",
+    "bgm": "RES/B*.bin (_L1G0000/KOVS/ATSL) + XL13 sub[5] titles [12053..12133, 12138..12156]",
+    "fmv": "RES/{H,M,J}*.bin + XL13 sub[5] indices [12601..12648] (slot 35 GAME PREVIEWS absent on disk)"
+  },
+  "counts": {
+    "officers": 82,
+    "weapons": 82,
+    "stages_total": 322,
+    "stages_base": 230,
+    "stages_xl": 87,
+    "stages_challenge": 5,
+    "dlc": 21,
+    "bgm_files": 110,
+    "bgm_kovs_streams": 128,
+    "bgm_titles_xl13": 100,
+    "fmv_hd": 47,
+    "fmv_sd": 47,
+    "fmv_jp_voice": 31
+  },
+  "officers": [
+    {
+      "officer_id": 0,
+      "xl13_idx": 200,
+      "name_sc": "夏侯惇",
+      "name_tc": "夏侯惇",
+      "ex1_desc_sc": "放出炎之冲击波。",
+      "ex2_desc_sc": "灌注全身力道连续挥斩。"
+    },
+    {
+      "officer_id": 1,
+      "xl13_idx": 201,
+      "name_sc": "典韦",
+      "name_tc": "典韋",
+      "ex1_desc_sc": "一定时间内赋予攻击爆炸效果。",
+      "ex2_desc_sc": "殴打前方后再横扫敌人。"
+    },
+    {
+      "officer_id": 2,
+      "xl13_idx": 202,
+      "name_sc": "司马懿",
+      "name_tc": "司馬懿",
+      "ex1_desc_sc": "放出大范围的冲击波。",
+      "ex2_desc_sc": "产生重力场，使自己和敌人浮在空中。"
+    },
+    {
+      "officer_id": 3,
+      "xl13_idx": 203,
+      "name_sc": "张辽",
+      "name_tc": "張遼",
+      "ex1_desc_sc": "一定时间内提升速度。",
+      "ex2_desc_sc": "举起武器突击，然后砍劈。"
+    },
+    {
+      "officer_id": 4,
+      "xl13_idx": 204,
+      "name_sc": "曹操",
+      "name_tc": "曹操",
+      "ex1_desc_sc": "命令冰弓队齐射箭矢。",
+      "ex2_desc_sc": "将剑插到地面上，让分身进行连续攻击。"
+    },
+    {
+      "officer_id": 5,
+      "xl13_idx": 205,
+      "name_sc": "周瑜",
+      "name_tc": "周瑜",
+      "ex1_desc_sc": "从天降下炎之气块。",
+      "ex2_desc_sc": "抓住敌人后，伴随着火雨摔向地面。"
+    },
+    {
+      "officer_id": 6,
+      "xl13_idx": 206,
+      "name_sc": "陆逊",
+      "name_tc": "陸遜",
+      "ex1_desc_sc": "以火焰刀进行高速连续攻击。",
+      "ex2_desc_sc": "与分身一同跃上空中劈斩敌人。"
+    },
+    {
+      "officer_id": 7,
+      "xl13_idx": 207,
+      "name_sc": "孙尚香",
+      "name_tc": "孫尚香",
+      "ex1_desc_sc": "全身缠绕火焰进行突击。",
+      "ex2_desc_sc": "投掷出缠绕着火焰的武器。"
+    },
+    {
+      "officer_id": 8,
+      "xl13_idx": 208,
+      "name_sc": "甘宁",
+      "name_tc": "甘寧",
+      "ex1_desc_sc": "抓住敌人并由高空将之摔至地面。",
+      "ex2_desc_sc": "用分铜敲击地面并产生火柱。"
+    },
+    {
+      "officer_id": 9,
+      "xl13_idx": 209,
+      "name_sc": "孙坚",
+      "name_tc": "孫堅",
+      "ex1_desc_sc": "以火焰刀劲扫荡周围敌人。",
+      "ex2_desc_sc": "挥斩前方，并产生声音的冲击波。"
+    },
+    {
+      "officer_id": 10,
+      "xl13_idx": 210,
+      "name_sc": "赵云",
+      "name_tc": "趙雲",
+      "ex1_desc_sc": "高速旋转突刺将敌人打上半空。",
+      "ex2_desc_sc": "朝前方跳跃并以武器敲击地面。"
+    },
+    {
+      "officer_id": 11,
+      "xl13_idx": 211,
+      "name_sc": "关羽",
+      "name_tc": "關羽",
+      "ex1_desc_sc": "一定时间内赋予攻击力上升与攻击耐性。",
+      "ex2_desc_sc": "以浑身之力斜砍并放出冲击波。"
+    },
+    {
+      "officer_id": 12,
+      "xl13_idx": 212,
+      "name_sc": "张飞",
+      "name_tc": "張飛",
+      "ex1_desc_sc": "粗鲁地横扫敌人。",
+      "ex2_desc_sc": "喝酒使攻击力上升一定时间。"
+    },
+    {
+      "officer_id": 13,
+      "xl13_idx": 213,
+      "name_sc": "诸葛亮",
+      "name_tc": "諸葛亮",
+      "ex1_desc_sc": "放出大范围的雷电。",
+      "ex2_desc_sc": "以划出不规则轨道的雷球攻击周围敌人。"
+    },
+    {
+      "officer_id": 14,
+      "xl13_idx": 214,
+      "name_sc": "刘备",
+      "name_tc": "劉備",
+      "ex1_desc_sc": "打出带有雷劲的强烈一击。",
+      "ex2_desc_sc": "后跃并落雷于剑上。"
+    },
+    {
+      "officer_id": 15,
+      "xl13_idx": 215,
+      "name_sc": "貂蝉",
+      "name_tc": "貂蟬",
+      "ex1_desc_sc": "一定时间内攻击力与速度上升。",
+      "ex2_desc_sc": "快速挥鞭连续攻击。"
+    },
+    {
+      "officer_id": 16,
+      "xl13_idx": 216,
+      "name_sc": "吕布",
+      "name_tc": "呂布",
+      "ex1_desc_sc": "抓住敌人并将之重重摔至地面。",
+      "ex2_desc_sc": "横砍前方并发出吼声。"
+    },
+    {
+      "officer_id": 17,
+      "xl13_idx": 217,
+      "name_sc": "许褚",
+      "name_tc": "許褚",
+      "ex1_desc_sc": "抓住敌人并以强力推手将敌人撞飞。",
+      "ex2_desc_sc": "跳起并用武器连续打击敌人。"
+    },
+    {
+      "officer_id": 18,
+      "xl13_idx": 218,
+      "name_sc": "夏侯渊",
+      "name_tc": "夏侯淵",
+      "ex1_desc_sc": "让天降下火矢之雨。",
+      "ex2_desc_sc": "射出瞬间刺穿敌人的飞箭。"
+    },
+    {
+      "officer_id": 19,
+      "xl13_idx": 219,
+      "name_sc": "徐晃",
+      "name_tc": "徐晃",
+      "ex1_desc_sc": "集中精神后横扫敌人。",
+      "ex2_desc_sc": "积蓄力量后用力挥下武器。"
+    },
+    {
+      "officer_id": 20,
+      "xl13_idx": 220,
+      "name_sc": "张郃",
+      "name_tc": "張郃",
+      "ex1_desc_sc": "以优雅的大回转往天空突进。",
+      "ex2_desc_sc": "华丽地旋转，如蝴蝶般飞上天。"
+    },
+    {
+      "officer_id": 21,
+      "xl13_idx": 221,
+      "name_sc": "曹仁",
+      "name_tc": "曹仁",
+      "ex1_desc_sc": "一定时间内赋予防御力上升与攻击耐性。",
+      "ex2_desc_sc": "朝上空突击后又立刻冲向地面。"
+    },
+    {
+      "officer_id": 22,
+      "xl13_idx": 222,
+      "name_sc": "曹丕",
+      "name_tc": "曹丕",
+      "ex1_desc_sc": "放出凝聚的寒冰气。",
+      "ex2_desc_sc": "将力量灌注于武器上，绽放出冰之花。"
+    },
+    {
+      "officer_id": 23,
+      "xl13_idx": 223,
+      "name_sc": "太史慈",
+      "name_tc": "太史慈",
+      "ex1_desc_sc": "将敌人打上半空，并以震动追击。",
+      "ex2_desc_sc": "使出强烈的刺击后再用冲击波追击。"
+    },
+    {
+      "officer_id": 24,
+      "xl13_idx": 224,
+      "name_sc": "吕蒙",
+      "name_tc": "呂蒙",
+      "ex1_desc_sc": "抓住所有敌人并将之搥至地面。",
+      "ex2_desc_sc": "设置触摸后会爆炸的球体。"
+    },
+    {
+      "officer_id": 25,
+      "xl13_idx": 225,
+      "name_sc": "黄盖",
+      "name_tc": "黃蓋",
+      "ex1_desc_sc": "让身体撞向地面发出冲击波。",
+      "ex2_desc_sc": "在空中抓住敌人，摔向地面。"
+    },
+    {
+      "officer_id": 26,
+      "xl13_idx": 226,
+      "name_sc": "周泰",
+      "name_tc": "周泰",
+      "ex1_desc_sc": "以高速连续斩将敌人切碎。",
+      "ex2_desc_sc": "朝前方挥一刀，并使敌人停止行动。"
+    },
+    {
+      "officer_id": 27,
+      "xl13_idx": 227,
+      "name_sc": "凌统",
+      "name_tc": "凌統",
+      "ex1_desc_sc": "以撼动大地的火焰气劲追击。",
+      "ex2_desc_sc": "赏敌人一记脚跟踢，接着连续攻击。"
+    },
+    {
+      "officer_id": 28,
+      "xl13_idx": 228,
+      "name_sc": "孙策",
+      "name_tc": "孫策",
+      "ex1_desc_sc": "以缠有火焰的飞踢攻击敌人。",
+      "ex2_desc_sc": "以肉眼看不见的超高速度连续攻击敌人。"
+    },
+    {
+      "officer_id": 29,
+      "xl13_idx": 229,
+      "name_sc": "孙权",
+      "name_tc": "孫權",
+      "ex1_desc_sc": "以火焰刀刃进行旋转攻击。",
+      "ex2_desc_sc": "抓住敌人后对其灌注灼热的气劲。"
+    },
+    {
+      "officer_id": 30,
+      "xl13_idx": 230,
+      "name_sc": "马超",
+      "name_tc": "馬超",
+      "ex1_desc_sc": "以高速旋转的踢击将敌人贯穿。",
+      "ex2_desc_sc": "在头上旋转武器将敌人卷入。"
+    },
+    {
+      "officer_id": 31,
+      "xl13_idx": 231,
+      "name_sc": "黄忠",
+      "name_tc": "黃忠",
+      "ex1_desc_sc": "射出强力的光之矢。",
+      "ex2_desc_sc": "以高速连射来射穿敌人。"
+    },
+    {
+      "officer_id": 32,
+      "xl13_idx": 232,
+      "name_sc": "魏延",
+      "name_tc": "魏延",
+      "ex1_desc_sc": "使出带有雷劲的回旋斩。",
+      "ex2_desc_sc": "于空中缠绕雷电使出旋转斩。"
+    },
+    {
+      "officer_id": 33,
+      "xl13_idx": 233,
+      "name_sc": "关平",
+      "name_tc": "關平",
+      "ex1_desc_sc": "刮起旋风将周围的敌人打上半空。",
+      "ex2_desc_sc": "刺击前方并放出斗气。"
+    },
+    {
+      "officer_id": 34,
+      "xl13_idx": 234,
+      "name_sc": "庞统",
+      "name_tc": "龐統",
+      "ex1_desc_sc": "喷出火焰烧尽敌人。",
+      "ex2_desc_sc": "一定时间内为攻击附加炎属性。"
+    },
+    {
+      "officer_id": 35,
+      "xl13_idx": 235,
+      "name_sc": "董卓",
+      "name_tc": "董卓",
+      "ex1_desc_sc": "将黑暗气劲砸向敌人并引起爆炸。",
+      "ex2_desc_sc": "投掷炸弹，引发大爆炸。"
+    },
+    {
+      "officer_id": 36,
+      "xl13_idx": 236,
+      "name_sc": "袁绍",
+      "name_tc": "袁紹",
+      "ex1_desc_sc": "命令王者的炎弓队齐射箭矢。",
+      "ex2_desc_sc": "以王者的架式灌注力道全力刺击敌人。"
+    },
+    {
+      "officer_id": 37,
+      "xl13_idx": 237,
+      "name_sc": "张角",
+      "name_tc": "張角",
+      "ex1_desc_sc": "一定时间内赋予攻击炎属性。",
+      "ex2_desc_sc": "以奇迹的力量使敌人停止行动。"
+    },
+    {
+      "officer_id": 38,
+      "xl13_idx": 238,
+      "name_sc": "甄姬",
+      "name_tc": "甄宓",
+      "ex1_desc_sc": "一定时间内提升速度。",
+      "ex2_desc_sc": "抓住敌人后施展强烈的踢击。"
+    },
+    {
+      "officer_id": 39,
+      "xl13_idx": 239,
+      "name_sc": "小乔",
+      "name_tc": "小喬",
+      "ex1_desc_sc": "全神贯注放出冲击波。",
+      "ex2_desc_sc": "抓住敌人并身体撞击后，用扇子将其打飞。"
+    },
+    {
+      "officer_id": 40,
+      "xl13_idx": 240,
+      "name_sc": "月英",
+      "name_tc": "月英",
+      "ex1_desc_sc": "呼唤流星从天而降。",
+      "ex2_desc_sc": "如同在地面上滑行般连续挥砍敌人。"
+    },
+    {
+      "officer_id": 41,
+      "xl13_idx": 241,
+      "name_sc": "孟获",
+      "name_tc": "孟獲",
+      "ex1_desc_sc": "放任野性觉醒猛烈突进。",
+      "ex2_desc_sc": "抓住敌人并抛至上空后落雷于其身。"
+    },
+    {
+      "officer_id": 42,
+      "xl13_idx": 242,
+      "name_sc": "蔡文姬",
+      "name_tc": "蔡文姬",
+      "ex1_desc_sc": "从天降下光之气团。",
+      "ex2_desc_sc": "放出会对音波反应而发出冲击波的球体。"
+    },
+    {
+      "officer_id": 43,
+      "xl13_idx": 243,
+      "name_sc": "大乔",
+      "name_tc": "大喬",
+      "ex1_desc_sc": "让气劲集中于双手进行冲刺。",
+      "ex2_desc_sc": "藉由气劲之力操控周围敌人，将其远远地打飞。"
+    },
+    {
+      "officer_id": 44,
+      "xl13_idx": 244,
+      "name_sc": "姜维",
+      "name_tc": "姜維",
+      "ex1_desc_sc": "横扫周围敌人将之一网打尽。",
+      "ex2_desc_sc": "将敌人打落到地上，再以落雷追击。"
+    },
+    {
+      "officer_id": 45,
+      "xl13_idx": 245,
+      "name_sc": "贾诩",
+      "name_tc": "賈詡",
+      "ex1_desc_sc": "以缠有火焰的连续攻击将敌人击溃。",
+      "ex2_desc_sc": "冲向敌人并进行连续斩击。"
+    },
+    {
+      "officer_id": 46,
+      "xl13_idx": 246,
+      "name_sc": "司马师",
+      "name_tc": "司馬師",
+      "ex1_desc_sc": "以漆黑之气将敌人撕裂。",
+      "ex2_desc_sc": "以漆黑刀刃刺穿敌人。"
+    },
+    {
+      "officer_id": 47,
+      "xl13_idx": 247,
+      "name_sc": "司马昭",
+      "name_tc": "司馬昭",
+      "ex1_desc_sc": "踩在敌人身上滑行。",
+      "ex2_desc_sc": "一定时间内强化冲击波的威力。"
+    },
+    {
+      "officer_id": 48,
+      "xl13_idx": 248,
+      "name_sc": "邓艾",
+      "name_tc": "鄧艾",
+      "ex1_desc_sc": "以全身之力突刺。",
+      "ex2_desc_sc": "冲向上空并贯穿敌人。"
+    },
+    {
+      "officer_id": 49,
+      "xl13_idx": 249,
+      "name_sc": "王元姬",
+      "name_tc": "王元姬",
+      "ex1_desc_sc": "打出无数缠绕气劲的飞镖。",
+      "ex2_desc_sc": "投掷具备麻痹效果的武器。"
+    },
+    {
+      "officer_id": 50,
+      "xl13_idx": 250,
+      "name_sc": "钟会",
+      "name_tc": "鍾會",
+      "ex1_desc_sc": "操纵飞翔剑将周围敌人弹飞。",
+      "ex2_desc_sc": "将敌人打上半空中后用武器由四方刺穿。"
+    },
+    {
+      "officer_id": 51,
+      "xl13_idx": 251,
+      "name_sc": "诸葛诞",
+      "name_tc": "諸葛誕",
+      "ex1_desc_sc": "放出大范围的雷电。",
+      "ex2_desc_sc": "将敌人压倒在地上后施展招式。"
+    },
+    {
+      "officer_id": 52,
+      "xl13_idx": 252,
+      "name_sc": "夏侯霸",
+      "name_tc": "夏侯霸",
+      "ex1_desc_sc": "加速后使出多段攻击。",
+      "ex2_desc_sc": "缠绕着雷电旋转，并对武器产生落雷。"
+    },
+    {
+      "officer_id": 53,
+      "xl13_idx": 253,
+      "name_sc": "郭淮",
+      "name_tc": "郭淮",
+      "ex1_desc_sc": "疯狂扫射到身体承受不住为止。",
+      "ex2_desc_sc": "射出会依时间差爆炸的火箭。"
+    },
+    {
+      "officer_id": 54,
+      "xl13_idx": 254,
+      "name_sc": "丁奉",
+      "name_tc": "丁奉",
+      "ex1_desc_sc": "向四方丢出会爆炸的砾石。",
+      "ex2_desc_sc": "抓住敌人后抛掷出去。"
+    },
+    {
+      "officer_id": 55,
+      "xl13_idx": 255,
+      "name_sc": "刘禅",
+      "name_tc": "劉禪",
+      "ex1_desc_sc": "以雷刃扫荡周围敌人。",
+      "ex2_desc_sc": "深呼吸并休息，使体力稍微回复。"
+    },
+    {
+      "officer_id": 56,
+      "xl13_idx": 256,
+      "name_sc": "星彩",
+      "name_tc": "星彩",
+      "ex1_desc_sc": "一定时间内提升攻击力。",
+      "ex2_desc_sc": "使用盾牌像在地面上滑行般猛冲。"
+    },
+    {
+      "officer_id": 57,
+      "xl13_idx": 257,
+      "name_sc": "练师",
+      "name_tc": "練師",
+      "ex1_desc_sc": "使汇聚水之气的箭矢爆裂。",
+      "ex2_desc_sc": "朝周围胡乱射箭。"
+    },
+    {
+      "officer_id": 58,
+      "xl13_idx": 258,
+      "name_sc": "马岱",
+      "name_tc": "馬岱",
+      "ex1_desc_sc": "以妖笔激起旋风撕裂敌人。",
+      "ex2_desc_sc": "让墨球连续破裂并波及敌人。"
+    },
+    {
+      "officer_id": 59,
+      "xl13_idx": 259,
+      "name_sc": "祝融",
+      "name_tc": "祝融",
+      "ex1_desc_sc": "使出缠绕着火焰的脚踢。",
+      "ex2_desc_sc": "一定时间内为攻击附加炎属性。"
+    },
+    {
+      "officer_id": 60,
+      "xl13_idx": 260,
+      "name_sc": "关索",
+      "name_tc": "關索",
+      "ex1_desc_sc": "连续放出两道旋风将敌人吹飞。",
+      "ex2_desc_sc": "抓住敌人后施加体术与武器的连续攻击。"
+    },
+    {
+      "officer_id": 61,
+      "xl13_idx": 261,
+      "name_sc": "鲍三娘",
+      "name_tc": "鮑三娘",
+      "ex1_desc_sc": "学猫连续挥舞双爪。",
+      "ex2_desc_sc": "连续施展踢击，再用武器做出致命一击。"
+    },
+    {
+      "officer_id": 62,
+      "xl13_idx": 262,
+      "name_sc": "庞德",
+      "name_tc": "龐德",
+      "ex1_desc_sc": "放出撕裂地表的冲击波。",
+      "ex2_desc_sc": "用武器敲击地面多次。"
+    },
+    {
+      "officer_id": 63,
+      "xl13_idx": 263,
+      "name_sc": "王异",
+      "name_tc": "王異",
+      "ex1_desc_sc": "安静迅速地削斩敌人。",
+      "ex2_desc_sc": "抓住敌人并挥一刀。"
+    },
+    {
+      "officer_id": 64,
+      "xl13_idx": 264,
+      "name_sc": "郭嘉",
+      "name_tc": "郭嘉",
+      "ex1_desc_sc": "抛掷铁球，并让其如流星落下。",
+      "ex2_desc_sc": "集中周围的铁球，使其进一步胡乱反弹。"
+    },
+    {
+      "officer_id": 65,
+      "xl13_idx": 265,
+      "name_sc": "徐庶",
+      "name_tc": "徐庶",
+      "ex1_desc_sc": "以高速的连续斩击切碎敌人。",
+      "ex2_desc_sc": "将敌人打上半空中后投掷武器进行追击。"
+    },
+    {
+      "officer_id": 66,
+      "xl13_idx": 266,
+      "name_sc": "左慈",
+      "name_tc": "左慈",
+      "ex1_desc_sc": "一定时间内提升攻击力与速度。",
+      "ex2_desc_sc": "将气劲灌注到符咒中，朝前方发射光线。"
+    },
+    {
+      "officer_id": 67,
+      "xl13_idx": 267,
+      "name_sc": "乐进",
+      "name_tc": "樂進",
+      "ex1_desc_sc": "全速冲刺后砍倒前方敌人。",
+      "ex2_desc_sc": "跳起后迅速地连续砍劈敌人。"
+    },
+    {
+      "officer_id": 68,
+      "xl13_idx": 268,
+      "name_sc": "李典",
+      "name_tc": "李典",
+      "ex1_desc_sc": "朝前方射出含有寒气的车轮。",
+      "ex2_desc_sc": "将敌人打落到地上后，自己也下降进行追击。"
+    },
+    {
+      "officer_id": 69,
+      "xl13_idx": 269,
+      "name_sc": "鲁肃",
+      "name_tc": "魯肅",
+      "ex1_desc_sc": "使出善用地形的连续攻击。",
+      "ex2_desc_sc": "猛冲后以浑身之力挥动武器攻击。"
+    },
+    {
+      "officer_id": 70,
+      "xl13_idx": 270,
+      "name_sc": "韩当",
+      "name_tc": "韓當",
+      "ex1_desc_sc": "施展多次足以划破空气的突刺。",
+      "ex2_desc_sc": "一定时间内使攻击力上升并弹走敌人。"
+    },
+    {
+      "officer_id": 71,
+      "xl13_idx": 271,
+      "name_sc": "关兴",
+      "name_tc": "關興",
+      "ex1_desc_sc": "在空中使出暴风般的连续斩击。",
+      "ex2_desc_sc": "如同朝前方跳跃般猛冲。"
+    },
+    {
+      "officer_id": 72,
+      "xl13_idx": 272,
+      "name_sc": "张苞",
+      "name_tc": "張苞",
+      "ex1_desc_sc": "扑向前方将敌人打倒在地。",
+      "ex2_desc_sc": "伸长武器将敌人打上半空中。"
+    },
+    {
+      "officer_id": 73,
+      "xl13_idx": 273,
+      "name_sc": "关银屏",
+      "name_tc": "關銀屏",
+      "ex1_desc_sc": "一定时间内强化双头锤攻击。",
+      "ex2_desc_sc": "从地面拔起碎片来投掷。"
+    },
+    {
+      "officer_id": 74,
+      "xl13_idx": 274,
+      "name_sc": "贾充",
+      "name_tc": "賈充",
+      "ex1_desc_sc": "投掷出高速旋转的舞投刃切碎敌人。",
+      "ex2_desc_sc": "投出灌注了气劲的武器，让它在周围来回飞行。"
+    },
+    {
+      "officer_id": 75,
+      "xl13_idx": 275,
+      "name_sc": "文鸯",
+      "name_tc": "文鴦",
+      "ex1_desc_sc": "如升龙般腾空而起进行投掷。",
+      "ex2_desc_sc": "朝地面猛冲并将敌人打飞。"
+    },
+    {
+      "officer_id": 76,
+      "xl13_idx": 276,
+      "name_sc": "张春华",
+      "name_tc": "張春華",
+      "ex1_desc_sc": "张开螳螂铁丝贯穿敌人。",
+      "ex2_desc_sc": "拘束住大范围的敌人。"
+    },
+    {
+      "officer_id": 77,
+      "xl13_idx": 277,
+      "name_sc": "于禁",
+      "name_tc": "于禁",
+      "ex1_desc_sc": "跳跃之后用力将武器刺向地面。",
+      "ex2_desc_sc": "施展连续斩之后用力突刺。"
+    },
+    {
+      "officer_id": 78,
+      "xl13_idx": 278,
+      "name_sc": "朱然",
+      "name_tc": "朱然",
+      "ex1_desc_sc": "射出瞬间贯穿敌人的飞箭。",
+      "ex2_desc_sc": "射出会追踪的箭，攻击做了记号的敌人。"
+    },
+    {
+      "officer_id": 79,
+      "xl13_idx": 279,
+      "name_sc": "法正",
+      "name_tc": "法正",
+      "ex1_desc_sc": "抓住敌人并连续摔往前后方。",
+      "ex2_desc_sc": "如同紧握拳头般灌注气力打出信号。"
+    },
+    {
+      "officer_id": 80,
+      "xl13_idx": 280,
+      "name_sc": "陈宫",
+      "name_tc": "陳宮",
+      "ex1_desc_sc": "叫弓兵进行掩护射击。",
+      "ex2_desc_sc": "将敌人打上半空中，并叫枪兵进行追击。"
+    },
+    {
+      "officer_id": 81,
+      "xl13_idx": 281,
+      "name_sc": "吕玲绮",
+      "name_tc": "呂玲綺",
+      "ex1_desc_sc": "由武器放出冲击波。",
+      "ex2_desc_sc": "鼓舞我军以强化自己及周围的我军。"
+    }
+  ],
+  "weapons": [
+    {
+      "weapon_id": 0,
+      "xl13_idx": 6400,
+      "is_xl": false,
+      "name_sc": "朴刀",
+      "name_tc": "朴刀"
+    },
+    {
+      "weapon_id": 1,
+      "xl13_idx": 6401,
+      "is_xl": false,
+      "name_sc": "手斧",
+      "name_tc": "手斧"
+    },
+    {
+      "weapon_id": 2,
+      "xl13_idx": 6402,
+      "is_xl": false,
+      "name_sc": "拂尘",
+      "name_tc": "拂塵"
+    },
+    {
+      "weapon_id": 3,
+      "xl13_idx": 6403,
+      "is_xl": false,
+      "name_sc": "双钺",
+      "name_tc": "雙鉞"
+    },
+    {
+      "weapon_id": 4,
+      "xl13_idx": 6404,
+      "is_xl": false,
+      "name_sc": "将剑",
+      "name_tc": "將劍"
+    },
+    {
+      "weapon_id": 5,
+      "xl13_idx": 6405,
+      "is_xl": false,
+      "name_sc": "棍",
+      "name_tc": "棍"
+    },
+    {
+      "weapon_id": 6,
+      "xl13_idx": 6406,
+      "is_xl": false,
+      "name_sc": "飞燕剑",
+      "name_tc": "飛燕劍"
+    },
+    {
+      "weapon_id": 7,
+      "xl13_idx": 6407,
+      "is_xl": false,
+      "name_sc": "圈",
+      "name_tc": "圈"
+    },
+    {
+      "weapon_id": 8,
+      "xl13_idx": 6408,
+      "is_xl": false,
+      "name_sc": "锁分铜",
+      "name_tc": "鎖分銅"
+    },
+    {
+      "weapon_id": 9,
+      "xl13_idx": 6409,
+      "is_xl": false,
+      "name_sc": "九环刀",
+      "name_tc": "九環刀"
+    },
+    {
+      "weapon_id": 10,
+      "xl13_idx": 6410,
+      "is_xl": false,
+      "name_sc": "龙枪",
+      "name_tc": "龍槍"
+    },
+    {
+      "weapon_id": 11,
+      "xl13_idx": 6411,
+      "is_xl": false,
+      "name_sc": "偃月刀",
+      "name_tc": "偃月刀"
+    },
+    {
+      "weapon_id": 12,
+      "xl13_idx": 6412,
+      "is_xl": false,
+      "name_sc": "双矛",
+      "name_tc": "雙矛"
+    },
+    {
+      "weapon_id": 13,
+      "xl13_idx": 6413,
+      "is_xl": false,
+      "name_sc": "羽扇",
+      "name_tc": "羽扇"
+    },
+    {
+      "weapon_id": 14,
+      "xl13_idx": 6414,
+      "is_xl": false,
+      "name_sc": "双剑",
+      "name_tc": "雙劍"
+    },
+    {
+      "weapon_id": 15,
+      "xl13_idx": 6415,
+      "is_xl": false,
+      "name_sc": "多节鞭",
+      "name_tc": "多節鞭"
+    },
+    {
+      "weapon_id": 16,
+      "xl13_idx": 6416,
+      "is_xl": false,
+      "name_sc": "方天戟",
+      "name_tc": "方天戟"
+    },
+    {
+      "weapon_id": 17,
+      "xl13_idx": 6417,
+      "is_xl": false,
+      "name_sc": "碎棒",
+      "name_tc": "碎棒"
+    },
+    {
+      "weapon_id": 18,
+      "xl13_idx": 6418,
+      "is_xl": false,
+      "name_sc": "鞭箭弓",
+      "name_tc": "鞭箭弓"
+    },
+    {
+      "weapon_id": 19,
+      "xl13_idx": 6419,
+      "is_xl": false,
+      "name_sc": "大斧",
+      "name_tc": "大斧"
+    },
+    {
+      "weapon_id": 20,
+      "xl13_idx": 6420,
+      "is_xl": false,
+      "name_sc": "钩爪",
+      "name_tc": "鉤爪"
+    },
+    {
+      "weapon_id": 21,
+      "xl13_idx": 6421,
+      "is_xl": false,
+      "name_sc": "牙壁",
+      "name_tc": "牙壁"
+    },
+    {
+      "weapon_id": 22,
+      "xl13_idx": 6422,
+      "is_xl": false,
+      "name_sc": "双刃剑",
+      "name_tc": "雙刃劍"
+    },
+    {
+      "weapon_id": 23,
+      "xl13_idx": 6423,
+      "is_xl": false,
+      "name_sc": "双鞭",
+      "name_tc": "雙鞭"
+    },
+    {
+      "weapon_id": 24,
+      "xl13_idx": 6424,
+      "is_xl": false,
+      "name_sc": "戟",
+      "name_tc": "戟"
+    },
+    {
+      "weapon_id": 25,
+      "xl13_idx": 6425,
+      "is_xl": false,
+      "name_sc": "铁舟",
+      "name_tc": "鐵舟"
+    },
+    {
+      "weapon_id": 26,
+      "xl13_idx": 6426,
+      "is_xl": false,
+      "name_sc": "弧刀",
+      "name_tc": "弧刀"
+    },
+    {
+      "weapon_id": 27,
+      "xl13_idx": 6427,
+      "is_xl": false,
+      "name_sc": "三节棍",
+      "name_tc": "三節棍"
+    },
+    {
+      "weapon_id": 28,
+      "xl13_idx": 6428,
+      "is_xl": false,
+      "name_sc": "旋棍",
+      "name_tc": "旋棍"
+    },
+    {
+      "weapon_id": 29,
+      "xl13_idx": 6429,
+      "is_xl": false,
+      "name_sc": "刀",
+      "name_tc": "刀"
+    },
+    {
+      "weapon_id": 30,
+      "xl13_idx": 6430,
+      "is_xl": false,
+      "name_sc": "枪",
+      "name_tc": "槍"
+    },
+    {
+      "weapon_id": 31,
+      "xl13_idx": 6431,
+      "is_xl": false,
+      "name_sc": "弓",
+      "name_tc": "弓"
+    },
+    {
+      "weapon_id": 32,
+      "xl13_idx": 6432,
+      "is_xl": false,
+      "name_sc": "长柄双刀",
+      "name_tc": "長柄雙刀"
+    },
+    {
+      "weapon_id": 33,
+      "xl13_idx": 6433,
+      "is_xl": false,
+      "name_sc": "大剑",
+      "name_tc": "大劍"
+    },
+    {
+      "weapon_id": 34,
+      "xl13_idx": 6434,
+      "is_xl": false,
+      "name_sc": "翳扇",
+      "name_tc": "翳扇"
+    },
+    {
+      "weapon_id": 35,
+      "xl13_idx": 6435,
+      "is_xl": false,
+      "name_sc": "炸弹",
+      "name_tc": "炸彈"
+    },
+    {
+      "weapon_id": 36,
+      "xl13_idx": 6436,
+      "is_xl": false,
+      "name_sc": "伸细剑",
+      "name_tc": "伸細劍"
+    },
+    {
+      "weapon_id": 37,
+      "xl13_idx": 6437,
+      "is_xl": false,
+      "name_sc": "锡杖",
+      "name_tc": "錫杖"
+    },
+    {
+      "weapon_id": 38,
+      "xl13_idx": 6438,
+      "is_xl": false,
+      "name_sc": "笛",
+      "name_tc": "笛"
+    },
+    {
+      "weapon_id": 39,
+      "xl13_idx": 6439,
+      "is_xl": false,
+      "name_sc": "铁扇",
+      "name_tc": "鐵扇"
+    },
+    {
+      "weapon_id": 40,
+      "xl13_idx": 6440,
+      "is_xl": false,
+      "name_sc": "战戈",
+      "name_tc": "戰戈"
+    },
+    {
+      "weapon_id": 41,
+      "xl13_idx": 6441,
+      "is_xl": false,
+      "name_sc": "鬼神手甲",
+      "name_tc": "鬼神手甲"
+    },
+    {
+      "weapon_id": 42,
+      "xl13_idx": 6442,
+      "is_xl": false,
+      "name_sc": "箜篌",
+      "name_tc": "箜篌"
+    },
+    {
+      "weapon_id": 43,
+      "xl13_idx": 6443,
+      "is_xl": false,
+      "name_sc": "双杖",
+      "name_tc": "雙杖"
+    },
+    {
+      "weapon_id": 44,
+      "xl13_idx": 6444,
+      "is_xl": false,
+      "name_sc": "两刃枪",
+      "name_tc": "兩刃槍"
+    },
+    {
+      "weapon_id": 45,
+      "xl13_idx": 6445,
+      "is_xl": false,
+      "name_sc": "锁镰",
+      "name_tc": "鎖鐮"
+    },
+    {
+      "weapon_id": 46,
+      "xl13_idx": 6446,
+      "is_xl": false,
+      "name_sc": "迅雷剑",
+      "name_tc": "迅雷劍"
+    },
+    {
+      "weapon_id": 47,
+      "xl13_idx": 6447,
+      "is_xl": false,
+      "name_sc": "烈击刀",
+      "name_tc": "烈擊刀"
+    },
+    {
+      "weapon_id": 48,
+      "xl13_idx": 6448,
+      "is_xl": false,
+      "name_sc": "螺旋枪",
+      "name_tc": "螺旋槍"
+    },
+    {
+      "weapon_id": 49,
+      "xl13_idx": 6449,
+      "is_xl": false,
+      "name_sc": "镖",
+      "name_tc": "鏢"
+    },
+    {
+      "weapon_id": 50,
+      "xl13_idx": 6450,
+      "is_xl": false,
+      "name_sc": "飞翔剑",
+      "name_tc": "飛翔劍"
+    },
+    {
+      "weapon_id": 51,
+      "xl13_idx": 6451,
+      "is_xl": false,
+      "name_sc": "短铁鞭",
+      "name_tc": "短鐵鞭"
+    },
+    {
+      "weapon_id": 52,
+      "xl13_idx": 6452,
+      "is_xl": false,
+      "name_sc": "破城枪",
+      "name_tc": "破城槍"
+    },
+    {
+      "weapon_id": 53,
+      "xl13_idx": 6453,
+      "is_xl": false,
+      "name_sc": "连弩炮",
+      "name_tc": "連弩砲"
+    },
+    {
+      "weapon_id": 54,
+      "xl13_idx": 6454,
+      "is_xl": false,
+      "name_sc": "断月刃",
+      "name_tc": "斷月刃"
+    },
+    {
+      "weapon_id": 55,
+      "xl13_idx": 6455,
+      "is_xl": false,
+      "name_sc": "细剑",
+      "name_tc": "細劍"
+    },
+    {
+      "weapon_id": 56,
+      "xl13_idx": 6456,
+      "is_xl": false,
+      "name_sc": "盾牌剑",
+      "name_tc": "盾牌劍"
+    },
+    {
+      "weapon_id": 57,
+      "xl13_idx": 6457,
+      "is_xl": false,
+      "name_sc": "弩",
+      "name_tc": "弩"
+    },
+    {
+      "weapon_id": 58,
+      "xl13_idx": 6458,
+      "is_xl": false,
+      "name_sc": "妖笔",
+      "name_tc": "妖筆"
+    },
+    {
+      "weapon_id": 59,
+      "xl13_idx": 6459,
+      "is_xl": false,
+      "name_sc": "飞刀",
+      "name_tc": "飛刀"
+    },
+    {
+      "weapon_id": 60,
+      "xl13_idx": 6460,
+      "is_xl": false,
+      "name_sc": "双节棍",
+      "name_tc": "雙節棍"
+    },
+    {
+      "weapon_id": 61,
+      "xl13_idx": 6461,
+      "is_xl": false,
+      "name_sc": "旋刃盘",
+      "name_tc": "旋刃盤"
+    },
+    {
+      "weapon_id": 62,
+      "xl13_idx": 6462,
+      "is_xl": false,
+      "name_sc": "狼牙棒",
+      "name_tc": "狼牙棒"
+    },
+    {
+      "weapon_id": 63,
+      "xl13_idx": 6463,
+      "is_xl": false,
+      "name_sc": "笔架叉",
+      "name_tc": "筆架叉"
+    },
+    {
+      "weapon_id": 64,
+      "xl13_idx": 6464,
+      "is_xl": false,
+      "name_sc": "打球棍",
+      "name_tc": "打球棍"
+    },
+    {
+      "weapon_id": 65,
+      "xl13_idx": 6465,
+      "is_xl": false,
+      "name_sc": "击剑",
+      "name_tc": "擊劍"
+    },
+    {
+      "weapon_id": 66,
+      "xl13_idx": 6466,
+      "is_xl": false,
+      "name_sc": "咒符",
+      "name_tc": "咒符"
+    },
+    {
+      "weapon_id": 67,
+      "xl13_idx": 6467,
+      "is_xl": false,
+      "name_sc": "双钩",
+      "name_tc": "雙鉤"
+    },
+    {
+      "weapon_id": 68,
+      "xl13_idx": 6468,
+      "is_xl": false,
+      "name_sc": "车旋戟",
+      "name_tc": "車旋戟"
+    },
+    {
+      "weapon_id": 69,
+      "xl13_idx": 6469,
+      "is_xl": false,
+      "name_sc": "九齿钯",
+      "name_tc": "九齒鈀"
+    },
+    {
+      "weapon_id": 70,
+      "xl13_idx": 6470,
+      "is_xl": false,
+      "name_sc": "短戟",
+      "name_tc": "短戟"
+    },
+    {
+      "weapon_id": 71,
+      "xl13_idx": 6471,
+      "is_xl": false,
+      "name_sc": "双翼刀",
+      "name_tc": "雙翼刀"
+    },
+    {
+      "weapon_id": 72,
+      "xl13_idx": 6472,
+      "is_xl": false,
+      "name_sc": "连刃刺",
+      "name_tc": "連刃刺"
+    },
+    {
+      "weapon_id": 73,
+      "xl13_idx": 6473,
+      "is_xl": false,
+      "name_sc": "双头锤",
+      "name_tc": "雙頭錘"
+    },
+    {
+      "weapon_id": 74,
+      "xl13_idx": 6474,
+      "is_xl": false,
+      "name_sc": "舞投刃",
+      "name_tc": "舞投刃"
+    },
+    {
+      "weapon_id": 75,
+      "xl13_idx": 6475,
+      "is_xl": false,
+      "name_sc": "掷枪",
+      "name_tc": "擲槍"
+    },
+    {
+      "weapon_id": 76,
+      "xl13_idx": 6476,
+      "is_xl": false,
+      "name_sc": "螳螂铁丝",
+      "name_tc": "螳螂鐵絲"
+    },
+    {
+      "weapon_id": 77,
+      "xl13_idx": 6500,
+      "is_xl": true,
+      "name_sc": "三尖刀",
+      "name_tc": "三尖刀"
+    },
+    {
+      "weapon_id": 78,
+      "xl13_idx": 6501,
+      "is_xl": true,
+      "name_sc": "火焰弓",
+      "name_tc": "火焰弓"
+    },
+    {
+      "weapon_id": 79,
+      "xl13_idx": 6502,
+      "is_xl": true,
+      "name_sc": "连结布",
+      "name_tc": "連結布"
+    },
+    {
+      "weapon_id": 80,
+      "xl13_idx": 6503,
+      "is_xl": true,
+      "name_sc": "兵法简",
+      "name_tc": "兵法簡"
+    },
+    {
+      "weapon_id": 81,
+      "xl13_idx": 6504,
+      "is_xl": true,
+      "name_sc": "十字戟",
+      "name_tc": "十字戟"
+    }
+  ],
+  "stages": [
+    {
+      "stage_id": 0,
+      "group": "base",
+      "xl13_idx": 7813,
+      "name_sc": "洛阳脱逃战",
+      "name_tc": "洛陽脫逃戰"
+    },
+    {
+      "stage_id": 1,
+      "group": "base",
+      "xl13_idx": 7814,
+      "name_sc": "虎牢关之战",
+      "name_tc": "虎牢關之戰"
+    },
+    {
+      "stage_id": 2,
+      "group": "base",
+      "xl13_idx": 7815,
+      "name_sc": "兖州之战",
+      "name_tc": "兗州之戰"
+    },
+    {
+      "stage_id": 3,
+      "group": "base",
+      "xl13_idx": 7816,
+      "name_sc": "徐州之战",
+      "name_tc": "徐州之戰"
+    },
+    {
+      "stage_id": 4,
+      "group": "base",
+      "xl13_idx": 7817,
+      "name_sc": "献帝护卫战",
+      "name_tc": "獻帝護衛戰"
+    },
+    {
+      "stage_id": 5,
+      "group": "base",
+      "xl13_idx": 7818,
+      "name_sc": "宛城之战",
+      "name_tc": "宛城之戰"
+    },
+    {
+      "stage_id": 6,
+      "group": "base",
+      "xl13_idx": 7819,
+      "name_sc": "官渡之战",
+      "name_tc": "官渡之戰"
+    },
+    {
+      "stage_id": 7,
+      "group": "base",
+      "xl13_idx": 7820,
+      "name_sc": "白狼山之战",
+      "name_tc": "白狼山之戰"
+    },
+    {
+      "stage_id": 8,
+      "group": "base",
+      "xl13_idx": 7821,
+      "name_sc": "新野之战",
+      "name_tc": "新野之戰"
+    },
+    {
+      "stage_id": 9,
+      "group": "base",
+      "xl13_idx": 7822,
+      "name_sc": "赤壁之战",
+      "name_tc": "赤壁之戰"
+    },
+    {
+      "stage_id": 10,
+      "group": "base",
+      "xl13_idx": 7823,
+      "name_sc": "濮阳之战",
+      "name_tc": "濮陽之戰"
+    },
+    {
+      "stage_id": 11,
+      "group": "base",
+      "xl13_idx": 7824,
+      "name_sc": "下邳之战",
+      "name_tc": "下邳之戰"
+    },
+    {
+      "stage_id": 12,
+      "group": "base",
+      "xl13_idx": 7825,
+      "name_sc": "潼关之战",
+      "name_tc": "潼關之戰"
+    },
+    {
+      "stage_id": 13,
+      "group": "base",
+      "xl13_idx": 7826,
+      "name_sc": "合淝之战",
+      "name_tc": "合淝之戰"
+    },
+    {
+      "stage_id": 14,
+      "group": "base",
+      "xl13_idx": 7827,
+      "name_sc": "定军山之战",
+      "name_tc": "定軍山之戰"
+    },
+    {
+      "stage_id": 15,
+      "group": "base",
+      "xl13_idx": 7828,
+      "name_sc": "樊城之战",
+      "name_tc": "樊城之戰"
+    },
+    {
+      "stage_id": 16,
+      "group": "base",
+      "xl13_idx": 7829,
+      "name_sc": "建业压制战",
+      "name_tc": "建業壓制戰"
+    },
+    {
+      "stage_id": 17,
+      "group": "base",
+      "xl13_idx": 7830,
+      "name_sc": "许昌政变战",
+      "name_tc": "許昌政變戰"
+    },
+    {
+      "stage_id": 18,
+      "group": "base",
+      "xl13_idx": 7831,
+      "name_sc": "南郡追击战",
+      "name_tc": "南郡追擊戰"
+    },
+    {
+      "stage_id": 19,
+      "group": "base",
+      "xl13_idx": 7832,
+      "name_sc": "白帝城之战",
+      "name_tc": "白帝城之戰"
+    },
+    {
+      "stage_id": 20,
+      "group": "base",
+      "xl13_idx": 7833,
+      "name_sc": "襄阳之战",
+      "name_tc": "襄陽之戰"
+    },
+    {
+      "stage_id": 21,
+      "group": "base",
+      "xl13_idx": 7834,
+      "name_sc": "吴郡平定战",
+      "name_tc": "吳郡平定戰"
+    },
+    {
+      "stage_id": 22,
+      "group": "base",
+      "xl13_idx": 7835,
+      "name_sc": "小霸王惨祸",
+      "name_tc": "小霸王慘禍"
+    },
+    {
+      "stage_id": 23,
+      "group": "base",
+      "xl13_idx": 7836,
+      "name_sc": "赤壁之战",
+      "name_tc": "赤壁之戰"
+    },
+    {
+      "stage_id": 24,
+      "group": "base",
+      "xl13_idx": 7837,
+      "name_sc": "南郡之战",
+      "name_tc": "南郡之戰"
+    },
+    {
+      "stage_id": 25,
+      "group": "base",
+      "xl13_idx": 7838,
+      "name_sc": "荆州之战",
+      "name_tc": "荊州之戰"
+    },
+    {
+      "stage_id": 26,
+      "group": "base",
+      "xl13_idx": 7839,
+      "name_sc": "合淝之战",
+      "name_tc": "合淝之戰"
+    },
+    {
+      "stage_id": 27,
+      "group": "base",
+      "xl13_idx": 7840,
+      "name_sc": "凉州之战",
+      "name_tc": "涼州之戰"
+    },
+    {
+      "stage_id": 28,
+      "group": "base",
+      "xl13_idx": 7841,
+      "name_sc": "于吉讨伐战",
+      "name_tc": "于吉討伐戰"
+    },
+    {
+      "stage_id": 29,
+      "group": "base",
+      "xl13_idx": 7842,
+      "name_sc": "濡须口之战",
+      "name_tc": "濡須口之戰"
+    },
+    {
+      "stage_id": 30,
+      "group": "base",
+      "xl13_idx": 7843,
+      "name_sc": "樊城之战",
+      "name_tc": "樊城之戰"
+    },
+    {
+      "stage_id": 31,
+      "group": "base",
+      "xl13_idx": 7844,
+      "name_sc": "夷陵之战",
+      "name_tc": "夷陵之戰"
+    },
+    {
+      "stage_id": 32,
+      "group": "base",
+      "xl13_idx": 7845,
+      "name_sc": "石亭之战",
+      "name_tc": "石亭之戰"
+    },
+    {
+      "stage_id": 33,
+      "group": "base",
+      "xl13_idx": 7846,
+      "name_sc": "合淝新城之战",
+      "name_tc": "合淝新城之戰"
+    },
+    {
+      "stage_id": 34,
+      "group": "base",
+      "xl13_idx": 7847,
+      "name_sc": "广陵之战",
+      "name_tc": "廣陵之戰"
+    },
+    {
+      "stage_id": 35,
+      "group": "base",
+      "xl13_idx": 7848,
+      "name_sc": "寿春追击战",
+      "name_tc": "壽春追擊戰"
+    },
+    {
+      "stage_id": 36,
+      "group": "base",
+      "xl13_idx": 7849,
+      "name_sc": "江夏防卫战",
+      "name_tc": "江夏防衛戰"
+    },
+    {
+      "stage_id": 37,
+      "group": "base",
+      "xl13_idx": 7850,
+      "name_sc": "汝南之战",
+      "name_tc": "汝南之戰"
+    },
+    {
+      "stage_id": 38,
+      "group": "base",
+      "xl13_idx": 7851,
+      "name_sc": "许昌攻略战",
+      "name_tc": "許昌攻略戰"
+    },
+    {
+      "stage_id": 39,
+      "group": "base",
+      "xl13_idx": 7852,
+      "name_sc": "新野突破战",
+      "name_tc": "新野突破戰"
+    },
+    {
+      "stage_id": 40,
+      "group": "base",
+      "xl13_idx": 7853,
+      "name_sc": "黄巾起义",
+      "name_tc": "黃巾之亂"
+    },
+    {
+      "stage_id": 41,
+      "group": "base",
+      "xl13_idx": 7854,
+      "name_sc": "虎牢关之战",
+      "name_tc": "虎牢關之戰"
+    },
+    {
+      "stage_id": 42,
+      "group": "base",
+      "xl13_idx": 7855,
+      "name_sc": "徐州防卫战",
+      "name_tc": "徐州防衛戰"
+    },
+    {
+      "stage_id": 43,
+      "group": "base",
+      "xl13_idx": 7856,
+      "name_sc": "新野之战",
+      "name_tc": "新野之戰"
+    },
+    {
+      "stage_id": 44,
+      "group": "base",
+      "xl13_idx": 7857,
+      "name_sc": "长坂之战",
+      "name_tc": "長�D之戰"
+    },
+    {
+      "stage_id": 45,
+      "group": "base",
+      "xl13_idx": 7858,
+      "name_sc": "赤壁之战",
+      "name_tc": "赤壁之戰"
+    },
+    {
+      "stage_id": 46,
+      "group": "base",
+      "xl13_idx": 7859,
+      "name_sc": "成都之战",
+      "name_tc": "成都之戰"
+    },
+    {
+      "stage_id": 47,
+      "group": "base",
+      "xl13_idx": 7860,
+      "name_sc": "定军山之战",
+      "name_tc": "定軍山之戰"
+    },
+    {
+      "stage_id": 48,
+      "group": "base",
+      "xl13_idx": 7861,
+      "name_sc": "樊城之战",
+      "name_tc": "樊城之戰"
+    },
+    {
+      "stage_id": 49,
+      "group": "base",
+      "xl13_idx": 7862,
+      "name_sc": "官渡扰乱战",
+      "name_tc": "官渡擾亂戰"
+    },
+    {
+      "stage_id": 50,
+      "group": "base",
+      "xl13_idx": 7863,
+      "name_sc": "夷陵之战",
+      "name_tc": "夷陵之戰"
+    },
+    {
+      "stage_id": 51,
+      "group": "base",
+      "xl13_idx": 7864,
+      "name_sc": "天水之战",
+      "name_tc": "天水之戰"
+    },
+    {
+      "stage_id": 52,
+      "group": "base",
+      "xl13_idx": 7865,
+      "name_sc": "街亭之战",
+      "name_tc": "街亭之戰"
+    },
+    {
+      "stage_id": 53,
+      "group": "base",
+      "xl13_idx": 7866,
+      "name_sc": "五丈原之战",
+      "name_tc": "五丈原之戰"
+    },
+    {
+      "stage_id": 54,
+      "group": "base",
+      "xl13_idx": 7867,
+      "name_sc": "陈仓之战",
+      "name_tc": "陳倉之戰"
+    },
+    {
+      "stage_id": 55,
+      "group": "base",
+      "xl13_idx": 7868,
+      "name_sc": "陆口之战",
+      "name_tc": "陸口之戰"
+    },
+    {
+      "stage_id": 56,
+      "group": "base",
+      "xl13_idx": 7869,
+      "name_sc": "长安奇袭战",
+      "name_tc": "長安奇襲戰"
+    },
+    {
+      "stage_id": 57,
+      "group": "base",
+      "xl13_idx": 7870,
+      "name_sc": "洛阳侵攻战",
+      "name_tc": "洛陽侵攻戰"
+    },
+    {
+      "stage_id": 58,
+      "group": "base",
+      "xl13_idx": 7871,
+      "name_sc": "魏攻略战",
+      "name_tc": "魏攻略戰"
+    },
+    {
+      "stage_id": 59,
+      "group": "base",
+      "xl13_idx": 7872,
+      "name_sc": "南中平定战",
+      "name_tc": "南中平定戰"
+    },
+    {
+      "stage_id": 60,
+      "group": "base",
+      "xl13_idx": 7873,
+      "name_sc": "五丈原追击战",
+      "name_tc": "五丈原追擊戰"
+    },
+    {
+      "stage_id": 61,
+      "group": "base",
+      "xl13_idx": 7874,
+      "name_sc": "襄平之战",
+      "name_tc": "襄平之戰"
+    },
+    {
+      "stage_id": 62,
+      "group": "base",
+      "xl13_idx": 7875,
+      "name_sc": "兴势山之战",
+      "name_tc": "興勢山之戰"
+    },
+    {
+      "stage_id": 63,
+      "group": "base",
+      "xl13_idx": 7876,
+      "name_sc": "正始之变",
+      "name_tc": "正始之變"
+    },
+    {
+      "stage_id": 64,
+      "group": "base",
+      "xl13_idx": 7877,
+      "name_sc": "东关之役",
+      "name_tc": "東關之役"
+    },
+    {
+      "stage_id": 65,
+      "group": "base",
+      "xl13_idx": 7878,
+      "name_sc": "铁笼山之战",
+      "name_tc": "鐵籠山之戰"
+    },
+    {
+      "stage_id": 66,
+      "group": "base",
+      "xl13_idx": 7879,
+      "name_sc": "毌丘俭、文钦之乱",
+      "name_tc": "毌丘儉、文欽之亂"
+    },
+    {
+      "stage_id": 67,
+      "group": "base",
+      "xl13_idx": 7880,
+      "name_sc": "许昌之战",
+      "name_tc": "許昌之戰"
+    },
+    {
+      "stage_id": 68,
+      "group": "base",
+      "xl13_idx": 7881,
+      "name_sc": "夏侯霸千里行",
+      "name_tc": "夏侯霸千里行"
+    },
+    {
+      "stage_id": 69,
+      "group": "base",
+      "xl13_idx": 7882,
+      "name_sc": "合淝新城之战",
+      "name_tc": "合淝新城之戰"
+    },
+    {
+      "stage_id": 70,
+      "group": "base",
+      "xl13_idx": 7883,
+      "name_sc": "诸葛诞之乱",
+      "name_tc": "諸葛誕之亂"
+    },
+    {
+      "stage_id": 71,
+      "group": "base",
+      "xl13_idx": 7884,
+      "name_sc": "皇帝发难",
+      "name_tc": "皇帝發難"
+    },
+    {
+      "stage_id": 72,
+      "group": "base",
+      "xl13_idx": 7885,
+      "name_sc": "洮阳之战",
+      "name_tc": "洮陽之戰"
+    },
+    {
+      "stage_id": 73,
+      "group": "base",
+      "xl13_idx": 7886,
+      "name_sc": "剑阁之战",
+      "name_tc": "劍閣之戰"
+    },
+    {
+      "stage_id": 74,
+      "group": "base",
+      "xl13_idx": 7887,
+      "name_sc": "成都之战",
+      "name_tc": "成都之戰"
+    },
+    {
+      "stage_id": 75,
+      "group": "base",
+      "xl13_idx": 7888,
+      "name_sc": "成都攻略战",
+      "name_tc": "成都攻略戰"
+    },
+    {
+      "stage_id": 76,
+      "group": "base",
+      "xl13_idx": 7889,
+      "name_sc": "建业之战",
+      "name_tc": "建業之戰"
+    },
+    {
+      "stage_id": 77,
+      "group": "base",
+      "xl13_idx": 7890,
+      "name_sc": "成都防卫战",
+      "name_tc": "成都防衛戰"
+    },
+    {
+      "stage_id": 78,
+      "group": "base",
+      "xl13_idx": 7891,
+      "name_sc": "赤壁决战",
+      "name_tc": "赤壁決戰"
+    },
+    {
+      "stage_id": 79,
+      "group": "base",
+      "xl13_idx": 7892,
+      "name_sc": "逆贼讨伐战",
+      "name_tc": "逆賊討伐戰"
+    },
+    {
+      "stage_id": 80,
+      "group": "base",
+      "xl13_idx": 7893,
+      "name_sc": "黄巾集结战",
+      "name_tc": "黃巾集結戰"
+    },
+    {
+      "stage_id": 81,
+      "group": "base",
+      "xl13_idx": 7894,
+      "name_sc": "董卓诛灭战",
+      "name_tc": "董卓誅滅戰"
+    },
+    {
+      "stage_id": 82,
+      "group": "base",
+      "xl13_idx": 7895,
+      "name_sc": "虎牢关紧追战",
+      "name_tc": "虎牢關緊追戰"
+    },
+    {
+      "stage_id": 83,
+      "group": "base",
+      "xl13_idx": 7896,
+      "name_sc": "下邳防卫战",
+      "name_tc": "下邳防衛戰"
+    },
+    {
+      "stage_id": 84,
+      "group": "base",
+      "xl13_idx": 7897,
+      "name_sc": "官渡奔走战",
+      "name_tc": "官渡奔走戰"
+    },
+    {
+      "stage_id": 85,
+      "group": "base",
+      "xl13_idx": 7898,
+      "name_sc": "南中救援战",
+      "name_tc": "南中救援戰"
+    },
+    {
+      "stage_id": 86,
+      "group": "base",
+      "xl13_idx": 7899,
+      "name_sc": "许昌幻影战",
+      "name_tc": "許昌幻影戰"
+    },
+    {
+      "stage_id": 87,
+      "group": "base",
+      "xl13_idx": 7900,
+      "name_sc": "白帝城救援战",
+      "name_tc": "白帝城救援戰"
+    },
+    {
+      "stage_id": 88,
+      "group": "base",
+      "xl13_idx": 7901,
+      "name_sc": "作战教学",
+      "name_tc": "作戰教學"
+    },
+    {
+      "stage_id": 89,
+      "group": "base",
+      "xl13_idx": 7902,
+      "name_sc": "兖州之战・许褚军",
+      "name_tc": "兗州之戰‧許褚軍"
+    },
+    {
+      "stage_id": 90,
+      "group": "base",
+      "xl13_idx": 7903,
+      "name_sc": "白狼山之战・联合军",
+      "name_tc": "白狼山之戰‧聯合軍"
+    },
+    {
+      "stage_id": 91,
+      "group": "base",
+      "xl13_idx": 7904,
+      "name_sc": "濮阳之战・吕布军",
+      "name_tc": "濮陽之戰‧呂布軍"
+    },
+    {
+      "stage_id": 92,
+      "group": "base",
+      "xl13_idx": 7905,
+      "name_sc": "潼关之战・联合军",
+      "name_tc": "潼關之戰‧聯合軍"
+    },
+    {
+      "stage_id": 93,
+      "group": "base",
+      "xl13_idx": 7906,
+      "name_sc": "建业压制战・吴军",
+      "name_tc": "建業壓制戰‧吳軍"
+    },
+    {
+      "stage_id": 94,
+      "group": "base",
+      "xl13_idx": 7907,
+      "name_sc": "襄阳之战・刘表军",
+      "name_tc": "襄陽之戰‧劉表軍"
+    },
+    {
+      "stage_id": 95,
+      "group": "base",
+      "xl13_idx": 7908,
+      "name_sc": "吴郡平定战・刘繇军",
+      "name_tc": "吳郡平定戰‧劉繇軍"
+    },
+    {
+      "stage_id": 96,
+      "group": "base",
+      "xl13_idx": 7909,
+      "name_sc": "小霸王惨祸・曹操军",
+      "name_tc": "小霸王慘禍‧曹操軍"
+    },
+    {
+      "stage_id": 97,
+      "group": "base",
+      "xl13_idx": 7910,
+      "name_sc": "南郡之战・曹操军",
+      "name_tc": "南郡之戰‧曹操軍"
+    },
+    {
+      "stage_id": 98,
+      "group": "base",
+      "xl13_idx": 7911,
+      "name_sc": "荆州之战・刘备军",
+      "name_tc": "荊州之戰‧劉備軍"
+    },
+    {
+      "stage_id": 99,
+      "group": "base",
+      "xl13_idx": 7912,
+      "name_sc": "凉州之战・反叛军",
+      "name_tc": "涼州之戰‧反叛軍"
+    },
+    {
+      "stage_id": 100,
+      "group": "base",
+      "xl13_idx": 7913,
+      "name_sc": "濡须口之战・魏军",
+      "name_tc": "濡須口之戰‧魏軍"
+    },
+    {
+      "stage_id": 101,
+      "group": "base",
+      "xl13_idx": 7914,
+      "name_sc": "石亭之战・魏军",
+      "name_tc": "石亭之戰‧魏軍"
+    },
+    {
+      "stage_id": 102,
+      "group": "base",
+      "xl13_idx": 7915,
+      "name_sc": "合淝新城之战・魏军",
+      "name_tc": "合淝新城之戰‧魏軍"
+    },
+    {
+      "stage_id": 103,
+      "group": "base",
+      "xl13_idx": 7916,
+      "name_sc": "广陵之战・魏军",
+      "name_tc": "廣陵之戰‧魏軍"
+    },
+    {
+      "stage_id": 104,
+      "group": "base",
+      "xl13_idx": 7917,
+      "name_sc": "江夏防卫战・魏军",
+      "name_tc": "江夏防衛戰‧魏軍"
+    },
+    {
+      "stage_id": 105,
+      "group": "base",
+      "xl13_idx": 7918,
+      "name_sc": "汝南之战・魏军",
+      "name_tc": "汝南之戰‧魏軍"
+    },
+    {
+      "stage_id": 106,
+      "group": "base",
+      "xl13_idx": 7919,
+      "name_sc": "许昌攻略战・魏军",
+      "name_tc": "許昌攻略戰‧魏軍"
+    },
+    {
+      "stage_id": 107,
+      "group": "base",
+      "xl13_idx": 7920,
+      "name_sc": "成都之战・刘璋军",
+      "name_tc": "成都之戰‧劉璋軍"
+    },
+    {
+      "stage_id": 108,
+      "group": "base",
+      "xl13_idx": 7921,
+      "name_sc": "天水之战・魏军",
+      "name_tc": "天水之戰‧魏軍"
+    },
+    {
+      "stage_id": 109,
+      "group": "base",
+      "xl13_idx": 7922,
+      "name_sc": "街亭之战・魏军",
+      "name_tc": "街亭之戰‧魏軍"
+    },
+    {
+      "stage_id": 110,
+      "group": "base",
+      "xl13_idx": 7923,
+      "name_sc": "陈仓之战・魏军",
+      "name_tc": "陳倉之戰‧魏軍"
+    },
+    {
+      "stage_id": 111,
+      "group": "base",
+      "xl13_idx": 7924,
+      "name_sc": "陆口之战・吴军",
+      "name_tc": "陸口之戰‧吳軍"
+    },
+    {
+      "stage_id": 112,
+      "group": "base",
+      "xl13_idx": 7925,
+      "name_sc": "长安奇袭战・魏军",
+      "name_tc": "長安奇襲戰‧魏軍"
+    },
+    {
+      "stage_id": 113,
+      "group": "base",
+      "xl13_idx": 7926,
+      "name_sc": "洛阳侵攻战・魏军",
+      "name_tc": "洛陽侵攻戰‧魏軍"
+    },
+    {
+      "stage_id": 114,
+      "group": "base",
+      "xl13_idx": 7927,
+      "name_sc": "魏攻略战・魏军",
+      "name_tc": "魏攻略戰‧魏軍"
+    },
+    {
+      "stage_id": 115,
+      "group": "base",
+      "xl13_idx": 7928,
+      "name_sc": "襄平之战・公孙渊军",
+      "name_tc": "襄平之戰‧公孫淵軍"
+    },
+    {
+      "stage_id": 116,
+      "group": "base",
+      "xl13_idx": 7929,
+      "name_sc": "东关之役・吴军",
+      "name_tc": "東關之役‧吳軍"
+    },
+    {
+      "stage_id": 117,
+      "group": "base",
+      "xl13_idx": 7930,
+      "name_sc": "铁笼山之战・蜀军",
+      "name_tc": "鐵籠山之戰‧蜀軍"
+    },
+    {
+      "stage_id": 118,
+      "group": "base",
+      "xl13_idx": 7931,
+      "name_sc": "毌丘俭、文钦之乱・反叛军",
+      "name_tc": "毌丘儉、文欽之亂‧反叛軍"
+    },
+    {
+      "stage_id": 119,
+      "group": "base",
+      "xl13_idx": 7932,
+      "name_sc": "许昌之战・反叛军",
+      "name_tc": "許昌之戰‧反叛軍"
+    },
+    {
+      "stage_id": 120,
+      "group": "base",
+      "xl13_idx": 7933,
+      "name_sc": "合淝新城之战・诸葛恪军",
+      "name_tc": "合淝新城之戰‧諸葛恪軍"
+    },
+    {
+      "stage_id": 121,
+      "group": "base",
+      "xl13_idx": 7934,
+      "name_sc": "诸葛诞之乱・诸葛诞军",
+      "name_tc": "諸葛誕之亂‧諸葛誕軍"
+    },
+    {
+      "stage_id": 122,
+      "group": "base",
+      "xl13_idx": 7935,
+      "name_sc": "洮阳之战・蜀军",
+      "name_tc": "洮陽之戰‧蜀軍"
+    },
+    {
+      "stage_id": 123,
+      "group": "base",
+      "xl13_idx": 7936,
+      "name_sc": "剑阁之战・蜀军",
+      "name_tc": "劍閣之戰‧蜀軍"
+    },
+    {
+      "stage_id": 124,
+      "group": "base",
+      "xl13_idx": 7937,
+      "name_sc": "成都之战・蜀军",
+      "name_tc": "成都之戰‧蜀軍"
+    },
+    {
+      "stage_id": 125,
+      "group": "base",
+      "xl13_idx": 7938,
+      "name_sc": "成都攻略战・蜀军",
+      "name_tc": "成都攻略戰‧蜀軍"
+    },
+    {
+      "stage_id": 126,
+      "group": "base",
+      "xl13_idx": 7939,
+      "name_sc": "建业之战・吴军",
+      "name_tc": "建業之戰‧吳軍"
+    },
+    {
+      "stage_id": 127,
+      "group": "base",
+      "xl13_idx": 7940,
+      "name_sc": "成都防卫战・蜀军",
+      "name_tc": "成都防衛戰‧蜀軍"
+    },
+    {
+      "stage_id": 128,
+      "group": "base",
+      "xl13_idx": 7941,
+      "name_sc": "赤壁决战・联合军",
+      "name_tc": "赤壁決戰‧聯合軍"
+    },
+    {
+      "stage_id": 129,
+      "group": "base",
+      "xl13_idx": 7942,
+      "name_sc": "逆贼讨伐战・钟会军",
+      "name_tc": "逆賊討伐戰‧鍾會軍"
+    },
+    {
+      "stage_id": 130,
+      "group": "base",
+      "xl13_idx": 7943,
+      "name_sc": "洛阳・大会战",
+      "name_tc": "洛陽‧大會戰"
+    },
+    {
+      "stage_id": 131,
+      "group": "base",
+      "xl13_idx": 7944,
+      "name_sc": "洛阳・游击战",
+      "name_tc": "洛陽‧游擊戰"
+    },
+    {
+      "stage_id": 132,
+      "group": "base",
+      "xl13_idx": 7945,
+      "name_sc": "洛阳・前哨战",
+      "name_tc": "洛陽‧前哨戰"
+    },
+    {
+      "stage_id": 133,
+      "group": "base",
+      "xl13_idx": 7946,
+      "name_sc": "洛阳・猛将战",
+      "name_tc": "洛陽‧猛將戰"
+    },
+    {
+      "stage_id": 134,
+      "group": "base",
+      "xl13_idx": 7947,
+      "name_sc": "洛阳・模拟战",
+      "name_tc": "洛陽‧模擬戰"
+    },
+    {
+      "stage_id": 135,
+      "group": "base",
+      "xl13_idx": 7948,
+      "name_sc": "官渡・大会战",
+      "name_tc": "官渡‧大會戰"
+    },
+    {
+      "stage_id": 136,
+      "group": "base",
+      "xl13_idx": 7949,
+      "name_sc": "官渡・游击战",
+      "name_tc": "官渡‧游擊戰"
+    },
+    {
+      "stage_id": 137,
+      "group": "base",
+      "xl13_idx": 7950,
+      "name_sc": "官渡・前哨战",
+      "name_tc": "官渡‧前哨戰"
+    },
+    {
+      "stage_id": 138,
+      "group": "base",
+      "xl13_idx": 7951,
+      "name_sc": "官渡・猛将战",
+      "name_tc": "官渡‧猛將戰"
+    },
+    {
+      "stage_id": 139,
+      "group": "base",
+      "xl13_idx": 7952,
+      "name_sc": "官渡・模拟战",
+      "name_tc": "官渡‧模擬戰"
+    },
+    {
+      "stage_id": 140,
+      "group": "base",
+      "xl13_idx": 7953,
+      "name_sc": "赤壁・大会战",
+      "name_tc": "赤壁‧大會戰"
+    },
+    {
+      "stage_id": 141,
+      "group": "base",
+      "xl13_idx": 7954,
+      "name_sc": "赤壁・游击战",
+      "name_tc": "赤壁‧游擊戰"
+    },
+    {
+      "stage_id": 142,
+      "group": "base",
+      "xl13_idx": 7955,
+      "name_sc": "赤壁・前哨战",
+      "name_tc": "赤壁‧前哨戰"
+    },
+    {
+      "stage_id": 143,
+      "group": "base",
+      "xl13_idx": 7956,
+      "name_sc": "赤壁・猛将战",
+      "name_tc": "赤壁‧猛將戰"
+    },
+    {
+      "stage_id": 144,
+      "group": "base",
+      "xl13_idx": 7957,
+      "name_sc": "赤壁・模拟战",
+      "name_tc": "赤壁‧模擬戰"
+    },
+    {
+      "stage_id": 145,
+      "group": "base",
+      "xl13_idx": 7958,
+      "name_sc": "下邳・大会战",
+      "name_tc": "下邳‧大會戰"
+    },
+    {
+      "stage_id": 146,
+      "group": "base",
+      "xl13_idx": 7959,
+      "name_sc": "下邳・游击战",
+      "name_tc": "下邳‧游擊戰"
+    },
+    {
+      "stage_id": 147,
+      "group": "base",
+      "xl13_idx": 7960,
+      "name_sc": "下邳・前哨战",
+      "name_tc": "下邳‧前哨戰"
+    },
+    {
+      "stage_id": 148,
+      "group": "base",
+      "xl13_idx": 7961,
+      "name_sc": "下邳・猛将战",
+      "name_tc": "下邳‧猛將戰"
+    },
+    {
+      "stage_id": 149,
+      "group": "base",
+      "xl13_idx": 7962,
+      "name_sc": "下邳・模拟战",
+      "name_tc": "下邳‧模擬戰"
+    },
+    {
+      "stage_id": 150,
+      "group": "base",
+      "xl13_idx": 7963,
+      "name_sc": "潼关・大会战",
+      "name_tc": "潼關‧大會戰"
+    },
+    {
+      "stage_id": 151,
+      "group": "base",
+      "xl13_idx": 7964,
+      "name_sc": "潼关・游击战",
+      "name_tc": "潼關‧游擊戰"
+    },
+    {
+      "stage_id": 152,
+      "group": "base",
+      "xl13_idx": 7965,
+      "name_sc": "潼关・前哨战",
+      "name_tc": "潼關‧前哨戰"
+    },
+    {
+      "stage_id": 153,
+      "group": "base",
+      "xl13_idx": 7966,
+      "name_sc": "潼关・猛将战",
+      "name_tc": "潼關‧猛將戰"
+    },
+    {
+      "stage_id": 154,
+      "group": "base",
+      "xl13_idx": 7967,
+      "name_sc": "潼关・模拟战",
+      "name_tc": "潼關‧模擬戰"
+    },
+    {
+      "stage_id": 155,
+      "group": "base",
+      "xl13_idx": 7968,
+      "name_sc": "合淝・大会战",
+      "name_tc": "合淝‧大會戰"
+    },
+    {
+      "stage_id": 156,
+      "group": "base",
+      "xl13_idx": 7969,
+      "name_sc": "合淝・游击战",
+      "name_tc": "合淝‧游擊戰"
+    },
+    {
+      "stage_id": 157,
+      "group": "base",
+      "xl13_idx": 7970,
+      "name_sc": "合淝・前哨战",
+      "name_tc": "合淝‧前哨戰"
+    },
+    {
+      "stage_id": 158,
+      "group": "base",
+      "xl13_idx": 7971,
+      "name_sc": "合淝・猛将战",
+      "name_tc": "合淝‧猛將戰"
+    },
+    {
+      "stage_id": 159,
+      "group": "base",
+      "xl13_idx": 7972,
+      "name_sc": "合淝・模拟战",
+      "name_tc": "合淝‧模擬戰"
+    },
+    {
+      "stage_id": 160,
+      "group": "base",
+      "xl13_idx": 7973,
+      "name_sc": "樊城・大会战",
+      "name_tc": "樊城‧大會戰"
+    },
+    {
+      "stage_id": 161,
+      "group": "base",
+      "xl13_idx": 7974,
+      "name_sc": "樊城・游击战",
+      "name_tc": "樊城‧游擊戰"
+    },
+    {
+      "stage_id": 162,
+      "group": "base",
+      "xl13_idx": 7975,
+      "name_sc": "樊城・前哨战",
+      "name_tc": "樊城‧前哨戰"
+    },
+    {
+      "stage_id": 163,
+      "group": "base",
+      "xl13_idx": 7976,
+      "name_sc": "樊城・猛将战",
+      "name_tc": "樊城‧猛將戰"
+    },
+    {
+      "stage_id": 164,
+      "group": "base",
+      "xl13_idx": 7977,
+      "name_sc": "樊城・模拟战",
+      "name_tc": "樊城‧模擬戰"
+    },
+    {
+      "stage_id": 165,
+      "group": "base",
+      "xl13_idx": 7978,
+      "name_sc": "建业・大会战",
+      "name_tc": "建業‧大會戰"
+    },
+    {
+      "stage_id": 166,
+      "group": "base",
+      "xl13_idx": 7979,
+      "name_sc": "建业・游击战",
+      "name_tc": "建業‧游擊戰"
+    },
+    {
+      "stage_id": 167,
+      "group": "base",
+      "xl13_idx": 7980,
+      "name_sc": "建业・前哨战",
+      "name_tc": "建業‧前哨戰"
+    },
+    {
+      "stage_id": 168,
+      "group": "base",
+      "xl13_idx": 7981,
+      "name_sc": "建业・猛将战",
+      "name_tc": "建業‧猛將戰"
+    },
+    {
+      "stage_id": 169,
+      "group": "base",
+      "xl13_idx": 7982,
+      "name_sc": "建业・模拟战",
+      "name_tc": "建業‧模擬戰"
+    },
+    {
+      "stage_id": 170,
+      "group": "base",
+      "xl13_idx": 7983,
+      "name_sc": "许昌・大会战",
+      "name_tc": "許昌‧大會戰"
+    },
+    {
+      "stage_id": 171,
+      "group": "base",
+      "xl13_idx": 7984,
+      "name_sc": "许昌・游击战",
+      "name_tc": "許昌‧游擊戰"
+    },
+    {
+      "stage_id": 172,
+      "group": "base",
+      "xl13_idx": 7985,
+      "name_sc": "许昌・前哨战",
+      "name_tc": "許昌‧前哨戰"
+    },
+    {
+      "stage_id": 173,
+      "group": "base",
+      "xl13_idx": 7986,
+      "name_sc": "许昌・猛将战",
+      "name_tc": "許昌‧猛將戰"
+    },
+    {
+      "stage_id": 174,
+      "group": "base",
+      "xl13_idx": 7987,
+      "name_sc": "许昌・模拟战",
+      "name_tc": "許昌‧模擬戰"
+    },
+    {
+      "stage_id": 175,
+      "group": "base",
+      "xl13_idx": 7988,
+      "name_sc": "白帝城・大会战",
+      "name_tc": "白帝城‧大會戰"
+    },
+    {
+      "stage_id": 176,
+      "group": "base",
+      "xl13_idx": 7989,
+      "name_sc": "白帝城・游击战",
+      "name_tc": "白帝城‧游擊戰"
+    },
+    {
+      "stage_id": 177,
+      "group": "base",
+      "xl13_idx": 7990,
+      "name_sc": "白帝城・前哨战",
+      "name_tc": "白帝城‧前哨戰"
+    },
+    {
+      "stage_id": 178,
+      "group": "base",
+      "xl13_idx": 7991,
+      "name_sc": "白帝城・猛将战",
+      "name_tc": "白帝城‧猛將戰"
+    },
+    {
+      "stage_id": 179,
+      "group": "base",
+      "xl13_idx": 7992,
+      "name_sc": "白帝城・模拟战",
+      "name_tc": "白帝城‧模擬戰"
+    },
+    {
+      "stage_id": 180,
+      "group": "base",
+      "xl13_idx": 7993,
+      "name_sc": "襄阳・大会战",
+      "name_tc": "襄陽‧大會戰"
+    },
+    {
+      "stage_id": 181,
+      "group": "base",
+      "xl13_idx": 7994,
+      "name_sc": "襄阳・游击战",
+      "name_tc": "襄陽‧游擊戰"
+    },
+    {
+      "stage_id": 182,
+      "group": "base",
+      "xl13_idx": 7995,
+      "name_sc": "襄阳・前哨战",
+      "name_tc": "襄陽‧前哨戰"
+    },
+    {
+      "stage_id": 183,
+      "group": "base",
+      "xl13_idx": 7996,
+      "name_sc": "襄阳・猛将战",
+      "name_tc": "襄陽‧猛將戰"
+    },
+    {
+      "stage_id": 184,
+      "group": "base",
+      "xl13_idx": 7997,
+      "name_sc": "襄阳・模拟战",
+      "name_tc": "襄陽‧模擬戰"
+    },
+    {
+      "stage_id": 185,
+      "group": "base",
+      "xl13_idx": 7998,
+      "name_sc": "吴郡・大会战",
+      "name_tc": "吳郡‧大會戰"
+    },
+    {
+      "stage_id": 186,
+      "group": "base",
+      "xl13_idx": 7999,
+      "name_sc": "吴郡・游击战",
+      "name_tc": "吳郡‧游擊戰"
+    },
+    {
+      "stage_id": 187,
+      "group": "base",
+      "xl13_idx": 8000,
+      "name_sc": "吴郡・前哨战",
+      "name_tc": "吳郡‧前哨戰"
+    },
+    {
+      "stage_id": 188,
+      "group": "base",
+      "xl13_idx": 8001,
+      "name_sc": "吴郡・猛将战",
+      "name_tc": "吳郡‧猛將戰"
+    },
+    {
+      "stage_id": 189,
+      "group": "base",
+      "xl13_idx": 8002,
+      "name_sc": "吴郡・模拟战",
+      "name_tc": "吳郡‧模擬戰"
+    },
+    {
+      "stage_id": 190,
+      "group": "base",
+      "xl13_idx": 8003,
+      "name_sc": "夷陵・大会战",
+      "name_tc": "夷陵‧大會戰"
+    },
+    {
+      "stage_id": 191,
+      "group": "base",
+      "xl13_idx": 8004,
+      "name_sc": "夷陵・游击战",
+      "name_tc": "夷陵‧游擊戰"
+    },
+    {
+      "stage_id": 192,
+      "group": "base",
+      "xl13_idx": 8005,
+      "name_sc": "夷陵・前哨战",
+      "name_tc": "夷陵‧前哨戰"
+    },
+    {
+      "stage_id": 193,
+      "group": "base",
+      "xl13_idx": 8006,
+      "name_sc": "夷陵・猛将战",
+      "name_tc": "夷陵‧猛將戰"
+    },
+    {
+      "stage_id": 194,
+      "group": "base",
+      "xl13_idx": 8007,
+      "name_sc": "夷陵・模拟战",
+      "name_tc": "夷陵‧模擬戰"
+    },
+    {
+      "stage_id": 195,
+      "group": "base",
+      "xl13_idx": 8008,
+      "name_sc": "广陵・大会战",
+      "name_tc": "廣陵‧大會戰"
+    },
+    {
+      "stage_id": 196,
+      "group": "base",
+      "xl13_idx": 8009,
+      "name_sc": "广陵・游击战",
+      "name_tc": "廣陵‧游擊戰"
+    },
+    {
+      "stage_id": 197,
+      "group": "base",
+      "xl13_idx": 8010,
+      "name_sc": "广陵・前哨战",
+      "name_tc": "廣陵‧前哨戰"
+    },
+    {
+      "stage_id": 198,
+      "group": "base",
+      "xl13_idx": 8011,
+      "name_sc": "广陵・猛将战",
+      "name_tc": "廣陵‧猛將戰"
+    },
+    {
+      "stage_id": 199,
+      "group": "base",
+      "xl13_idx": 8012,
+      "name_sc": "广陵・模拟战",
+      "name_tc": "廣陵‧模擬戰"
+    },
+    {
+      "stage_id": 200,
+      "group": "base",
+      "xl13_idx": 8013,
+      "name_sc": "江夏・大会战",
+      "name_tc": "江夏‧大會戰"
+    },
+    {
+      "stage_id": 201,
+      "group": "base",
+      "xl13_idx": 8014,
+      "name_sc": "江夏・游击战",
+      "name_tc": "江夏‧游擊戰"
+    },
+    {
+      "stage_id": 202,
+      "group": "base",
+      "xl13_idx": 8015,
+      "name_sc": "江夏・前哨战",
+      "name_tc": "江夏‧前哨戰"
+    },
+    {
+      "stage_id": 203,
+      "group": "base",
+      "xl13_idx": 8016,
+      "name_sc": "江夏・猛将战",
+      "name_tc": "江夏‧猛將戰"
+    },
+    {
+      "stage_id": 204,
+      "group": "base",
+      "xl13_idx": 8017,
+      "name_sc": "江夏・模拟战",
+      "name_tc": "江夏‧模擬戰"
+    },
+    {
+      "stage_id": 205,
+      "group": "base",
+      "xl13_idx": 8018,
+      "name_sc": "黄巾起义・大会战",
+      "name_tc": "黃巾之亂‧大會戰"
+    },
+    {
+      "stage_id": 206,
+      "group": "base",
+      "xl13_idx": 8019,
+      "name_sc": "黄巾起义・游击战",
+      "name_tc": "黃巾之亂‧游擊戰"
+    },
+    {
+      "stage_id": 207,
+      "group": "base",
+      "xl13_idx": 8020,
+      "name_sc": "黄巾起义・前哨战",
+      "name_tc": "黃巾之亂‧前哨戰"
+    },
+    {
+      "stage_id": 208,
+      "group": "base",
+      "xl13_idx": 8021,
+      "name_sc": "黄巾起义・猛将战",
+      "name_tc": "黃巾之亂‧猛將戰"
+    },
+    {
+      "stage_id": 209,
+      "group": "base",
+      "xl13_idx": 8022,
+      "name_sc": "黄巾起义・模拟战",
+      "name_tc": "黃巾之亂‧模擬戰"
+    },
+    {
+      "stage_id": 210,
+      "group": "base",
+      "xl13_idx": 8023,
+      "name_sc": "长坂・大会战",
+      "name_tc": "長�D‧大會戰"
+    },
+    {
+      "stage_id": 211,
+      "group": "base",
+      "xl13_idx": 8024,
+      "name_sc": "长坂・游击战",
+      "name_tc": "長�D‧游擊戰"
+    },
+    {
+      "stage_id": 212,
+      "group": "base",
+      "xl13_idx": 8025,
+      "name_sc": "长坂・前哨战",
+      "name_tc": "長�D‧前哨戰"
+    },
+    {
+      "stage_id": 213,
+      "group": "base",
+      "xl13_idx": 8026,
+      "name_sc": "长坂・猛将战",
+      "name_tc": "長�D‧猛將戰"
+    },
+    {
+      "stage_id": 214,
+      "group": "base",
+      "xl13_idx": 8027,
+      "name_sc": "长坂・模拟战",
+      "name_tc": "長�D‧模擬戰"
+    },
+    {
+      "stage_id": 215,
+      "group": "base",
+      "xl13_idx": 8028,
+      "name_sc": "天水・大会战",
+      "name_tc": "天水‧大會戰"
+    },
+    {
+      "stage_id": 216,
+      "group": "base",
+      "xl13_idx": 8029,
+      "name_sc": "天水・游击战",
+      "name_tc": "天水‧游擊戰"
+    },
+    {
+      "stage_id": 217,
+      "group": "base",
+      "xl13_idx": 8030,
+      "name_sc": "天水・前哨战",
+      "name_tc": "天水‧前哨戰"
+    },
+    {
+      "stage_id": 218,
+      "group": "base",
+      "xl13_idx": 8031,
+      "name_sc": "天水・猛将战",
+      "name_tc": "天水‧猛將戰"
+    },
+    {
+      "stage_id": 219,
+      "group": "base",
+      "xl13_idx": 8032,
+      "name_sc": "天水・模拟战",
+      "name_tc": "天水‧模擬戰"
+    },
+    {
+      "stage_id": 220,
+      "group": "base",
+      "xl13_idx": 8033,
+      "name_sc": "五丈原・大会战",
+      "name_tc": "五丈原‧大會戰"
+    },
+    {
+      "stage_id": 221,
+      "group": "base",
+      "xl13_idx": 8034,
+      "name_sc": "五丈原・游击战",
+      "name_tc": "五丈原‧游擊戰"
+    },
+    {
+      "stage_id": 222,
+      "group": "base",
+      "xl13_idx": 8035,
+      "name_sc": "五丈原・前哨战",
+      "name_tc": "五丈原‧前哨戰"
+    },
+    {
+      "stage_id": 223,
+      "group": "base",
+      "xl13_idx": 8036,
+      "name_sc": "五丈原・猛将战",
+      "name_tc": "五丈原‧猛將戰"
+    },
+    {
+      "stage_id": 224,
+      "group": "base",
+      "xl13_idx": 8037,
+      "name_sc": "五丈原・模拟战",
+      "name_tc": "五丈原‧模擬戰"
+    },
+    {
+      "stage_id": 225,
+      "group": "base",
+      "xl13_idx": 8038,
+      "name_sc": "长安・大会战",
+      "name_tc": "長安‧大會戰"
+    },
+    {
+      "stage_id": 226,
+      "group": "base",
+      "xl13_idx": 8039,
+      "name_sc": "长安・游击战",
+      "name_tc": "長安‧游擊戰"
+    },
+    {
+      "stage_id": 227,
+      "group": "base",
+      "xl13_idx": 8040,
+      "name_sc": "长安・前哨战",
+      "name_tc": "長安‧前哨戰"
+    },
+    {
+      "stage_id": 228,
+      "group": "base",
+      "xl13_idx": 8041,
+      "name_sc": "长安・猛将战",
+      "name_tc": "長安‧猛將戰"
+    },
+    {
+      "stage_id": 229,
+      "group": "base",
+      "xl13_idx": 8042,
+      "name_sc": "长安・模拟战",
+      "name_tc": "長安‧模擬戰"
+    },
+    {
+      "stage_id": 230,
+      "group": "xl",
+      "xl13_idx": 8173,
+      "name_sc": "十常侍之乱",
+      "name_tc": "十常侍之亂"
+    },
+    {
+      "stage_id": 231,
+      "group": "xl",
+      "xl13_idx": 8174,
+      "name_sc": "虎牢关逃亡战",
+      "name_tc": "虎牢關逃亡戰"
+    },
+    {
+      "stage_id": 232,
+      "group": "xl",
+      "xl13_idx": 8175,
+      "name_sc": "长安政变",
+      "name_tc": "長安政變"
+    },
+    {
+      "stage_id": 233,
+      "group": "xl",
+      "xl13_idx": 8176,
+      "name_sc": "濮阳夺取战",
+      "name_tc": "濮陽奪取戰"
+    },
+    {
+      "stage_id": 234,
+      "group": "xl",
+      "xl13_idx": 8177,
+      "name_sc": "定陶之战",
+      "name_tc": "定陶之戰"
+    },
+    {
+      "stage_id": 235,
+      "group": "xl",
+      "xl13_idx": 8178,
+      "name_sc": "常山之战",
+      "name_tc": "常山之戰"
+    },
+    {
+      "stage_id": 236,
+      "group": "xl",
+      "xl13_idx": 8179,
+      "name_sc": "下邳掠夺战",
+      "name_tc": "下邳掠奪戰"
+    },
+    {
+      "stage_id": 237,
+      "group": "xl",
+      "xl13_idx": 8180,
+      "name_sc": "寿春之战",
+      "name_tc": "壽春之戰"
+    },
+    {
+      "stage_id": 238,
+      "group": "xl",
+      "xl13_idx": 8181,
+      "name_sc": "小沛之战",
+      "name_tc": "小沛之戰"
+    },
+    {
+      "stage_id": 239,
+      "group": "xl",
+      "xl13_idx": 8182,
+      "name_sc": "下邳落日战",
+      "name_tc": "下邳落日戰"
+    },
+    {
+      "stage_id": 240,
+      "group": "xl",
+      "xl13_idx": 8183,
+      "name_sc": "徐州侵攻战",
+      "name_tc": "徐州侵攻戰"
+    },
+    {
+      "stage_id": 241,
+      "group": "xl",
+      "xl13_idx": 8184,
+      "name_sc": "吴郡攻略战",
+      "name_tc": "吳郡攻略戰"
+    },
+    {
+      "stage_id": 242,
+      "group": "xl",
+      "xl13_idx": 8185,
+      "name_sc": "官渡迎击战",
+      "name_tc": "官渡迎擊戰"
+    },
+    {
+      "stage_id": 243,
+      "group": "xl",
+      "xl13_idx": 8186,
+      "name_sc": "长安夺还战",
+      "name_tc": "長安奪還戰"
+    },
+    {
+      "stage_id": 244,
+      "group": "xl",
+      "xl13_idx": 8187,
+      "name_sc": "官渡决战",
+      "name_tc": "官渡決戰"
+    },
+    {
+      "stage_id": 245,
+      "group": "xl",
+      "xl13_idx": 8188,
+      "name_sc": "长安防卫战",
+      "name_tc": "長安防衛戰"
+    },
+    {
+      "stage_id": 246,
+      "group": "xl",
+      "xl13_idx": 8189,
+      "name_sc": "定军山救援战",
+      "name_tc": "定軍山救援戰"
+    },
+    {
+      "stage_id": 247,
+      "group": "xl",
+      "xl13_idx": 8190,
+      "name_sc": "樊城防卫战",
+      "name_tc": "樊城防衛戰"
+    },
+    {
+      "stage_id": 248,
+      "group": "xl",
+      "xl13_idx": 8191,
+      "name_sc": "荆州平定战",
+      "name_tc": "荊州平定戰"
+    },
+    {
+      "stage_id": 249,
+      "group": "xl",
+      "xl13_idx": 8192,
+      "name_sc": "新野防卫战",
+      "name_tc": "新野防衛戰"
+    },
+    {
+      "stage_id": 250,
+      "group": "xl",
+      "xl13_idx": 8193,
+      "name_sc": "梓潼之战",
+      "name_tc": "梓潼之戰"
+    },
+    {
+      "stage_id": 251,
+      "group": "xl",
+      "xl13_idx": 8194,
+      "name_sc": "丽人搜索战",
+      "name_tc": "麗人搜索戰"
+    },
+    {
+      "stage_id": 252,
+      "group": "xl",
+      "xl13_idx": 8195,
+      "name_sc": "寿春攻略战",
+      "name_tc": "壽春攻略戰"
+    },
+    {
+      "stage_id": 253,
+      "group": "xl",
+      "xl13_idx": 8196,
+      "name_sc": "汝南侵攻战",
+      "name_tc": "汝南侵攻戰"
+    },
+    {
+      "stage_id": 254,
+      "group": "xl",
+      "xl13_idx": 8197,
+      "name_sc": "徐州攻略战",
+      "name_tc": "徐州攻略戰"
+    },
+    {
+      "stage_id": 255,
+      "group": "xl",
+      "xl13_idx": 8198,
+      "name_sc": "夷陵追击战",
+      "name_tc": "夷陵追擊戰"
+    },
+    {
+      "stage_id": 256,
+      "group": "xl",
+      "xl13_idx": 8199,
+      "name_sc": "江陵防卫战",
+      "name_tc": "江陵防衛戰"
+    },
+    {
+      "stage_id": 257,
+      "group": "xl",
+      "xl13_idx": 8200,
+      "name_sc": "襄阳攻略战",
+      "name_tc": "襄陽攻略戰"
+    },
+    {
+      "stage_id": 258,
+      "group": "xl",
+      "xl13_idx": 8201,
+      "name_sc": "庐江之战",
+      "name_tc": "廬江之戰"
+    },
+    {
+      "stage_id": 259,
+      "group": "xl",
+      "xl13_idx": 8202,
+      "name_sc": "都督对抗战",
+      "name_tc": "都督對抗戰"
+    },
+    {
+      "stage_id": 260,
+      "group": "xl",
+      "xl13_idx": 8203,
+      "name_sc": "吕布讨伐战",
+      "name_tc": "呂布討伐戰"
+    },
+    {
+      "stage_id": 261,
+      "group": "xl",
+      "xl13_idx": 8204,
+      "name_sc": "长坂迎击战",
+      "name_tc": "長�D迎擊戰"
+    },
+    {
+      "stage_id": 262,
+      "group": "xl",
+      "xl13_idx": 8205,
+      "name_sc": "江东脱逃战",
+      "name_tc": "江東脫逃戰"
+    },
+    {
+      "stage_id": 263,
+      "group": "xl",
+      "xl13_idx": 8206,
+      "name_sc": "定军山防卫战",
+      "name_tc": "定軍山防衛戰"
+    },
+    {
+      "stage_id": 264,
+      "group": "xl",
+      "xl13_idx": 8207,
+      "name_sc": "夷陵复仇战",
+      "name_tc": "夷陵復仇戰"
+    },
+    {
+      "stage_id": 265,
+      "group": "xl",
+      "xl13_idx": 8208,
+      "name_sc": "永安防卫战",
+      "name_tc": "永安防衛戰"
+    },
+    {
+      "stage_id": 266,
+      "group": "xl",
+      "xl13_idx": 8209,
+      "name_sc": "五丈原决战",
+      "name_tc": "五丈原決戰"
+    },
+    {
+      "stage_id": 267,
+      "group": "xl",
+      "xl13_idx": 8210,
+      "name_sc": "爱马搜索战",
+      "name_tc": "愛馬搜索戰"
+    },
+    {
+      "stage_id": 268,
+      "group": "xl",
+      "xl13_idx": 8211,
+      "name_sc": "洛阳动乱",
+      "name_tc": "洛陽動亂"
+    },
+    {
+      "stage_id": 269,
+      "group": "xl",
+      "xl13_idx": 8212,
+      "name_sc": "上庸防卫战",
+      "name_tc": "上庸防衛戰"
+    },
+    {
+      "stage_id": 270,
+      "group": "xl",
+      "xl13_idx": 8213,
+      "name_sc": "合淝新城防卫战",
+      "name_tc": "合淝新城防衛戰"
+    },
+    {
+      "stage_id": 271,
+      "group": "xl",
+      "xl13_idx": 8214,
+      "name_sc": "成都脱逃战",
+      "name_tc": "成都脫逃戰"
+    },
+    {
+      "stage_id": 272,
+      "group": "xl",
+      "xl13_idx": 8215,
+      "name_sc": "巴蜀平定战",
+      "name_tc": "巴蜀平定戰"
+    },
+    {
+      "stage_id": 273,
+      "group": "xl",
+      "xl13_idx": 8216,
+      "name_sc": "上庸之战",
+      "name_tc": "上庸之戰"
+    },
+    {
+      "stage_id": 274,
+      "group": "xl",
+      "xl13_idx": 8217,
+      "name_sc": "诸葛诞秘计战",
+      "name_tc": "諸葛誕秘計戰"
+    },
+    {
+      "stage_id": 275,
+      "group": "xl",
+      "xl13_idx": 8218,
+      "name_sc": "美味追求战",
+      "name_tc": "美味追求戰"
+    },
+    {
+      "stage_id": 276,
+      "group": "xl",
+      "xl13_idx": 8219,
+      "name_sc": "汝南救援战",
+      "name_tc": "汝南救援戰"
+    },
+    {
+      "stage_id": 277,
+      "group": "xl",
+      "xl13_idx": 8220,
+      "name_sc": "虎牢关决战",
+      "name_tc": "虎牢關決戰"
+    },
+    {
+      "stage_id": 278,
+      "group": "xl",
+      "xl13_idx": 8221,
+      "name_sc": "天下第一比武大会",
+      "name_tc": "天下第一武術大會"
+    },
+    {
+      "stage_id": 279,
+      "group": "xl",
+      "xl13_idx": 8222,
+      "name_sc": "赤壁攻防战",
+      "name_tc": "赤壁攻防戰"
+    },
+    {
+      "stage_id": 280,
+      "group": "xl",
+      "xl13_idx": 8223,
+      "name_sc": "名族威望战",
+      "name_tc": "名族威望戰"
+    },
+    {
+      "stage_id": 281,
+      "group": "xl",
+      "xl13_idx": 8224,
+      "name_sc": "猛兽爱护战",
+      "name_tc": "猛獸愛護戰"
+    },
+    {
+      "stage_id": 282,
+      "group": "xl",
+      "xl13_idx": 8225,
+      "name_sc": "十常侍之乱・官军",
+      "name_tc": "十常侍之亂‧官軍"
+    },
+    {
+      "stage_id": 283,
+      "group": "xl",
+      "xl13_idx": 8226,
+      "name_sc": "长安政变・董卓军",
+      "name_tc": "長安政變‧董卓軍"
+    },
+    {
+      "stage_id": 284,
+      "group": "xl",
+      "xl13_idx": 8227,
+      "name_sc": "定陶之战・曹操军",
+      "name_tc": "定陶之戰‧曹操軍"
+    },
+    {
+      "stage_id": 285,
+      "group": "xl",
+      "xl13_idx": 8228,
+      "name_sc": "常山之战・联合军",
+      "name_tc": "常山之戰‧聯合軍"
+    },
+    {
+      "stage_id": 286,
+      "group": "xl",
+      "xl13_idx": 8229,
+      "name_sc": "下邳掠夺战・刘备军",
+      "name_tc": "下邳掠奪戰‧劉備軍"
+    },
+    {
+      "stage_id": 287,
+      "group": "xl",
+      "xl13_idx": 8230,
+      "name_sc": "寿春之战・袁术军",
+      "name_tc": "壽春之戰‧袁術軍"
+    },
+    {
+      "stage_id": 288,
+      "group": "xl",
+      "xl13_idx": 8231,
+      "name_sc": "小沛之战・刘备军",
+      "name_tc": "小沛之戰‧劉備軍"
+    },
+    {
+      "stage_id": 289,
+      "group": "xl",
+      "xl13_idx": 8232,
+      "name_sc": "徐州侵攻战・曹操军",
+      "name_tc": "徐州侵攻戰‧曹操軍"
+    },
+    {
+      "stage_id": 290,
+      "group": "xl",
+      "xl13_idx": 8233,
+      "name_sc": "吴郡攻略战・孙策军",
+      "name_tc": "吳郡攻略戰‧孫策軍"
+    },
+    {
+      "stage_id": 291,
+      "group": "xl",
+      "xl13_idx": 8234,
+      "name_sc": "官渡迎击战・袁绍军",
+      "name_tc": "官渡迎擊戰‧袁紹軍"
+    },
+    {
+      "stage_id": 292,
+      "group": "xl",
+      "xl13_idx": 8235,
+      "name_sc": "长安夺还战・联合军",
+      "name_tc": "長安奪還戰‧聯合軍"
+    },
+    {
+      "stage_id": 293,
+      "group": "xl",
+      "xl13_idx": 8236,
+      "name_sc": "官渡决战・袁绍军",
+      "name_tc": "官渡決戰‧袁紹軍"
+    },
+    {
+      "stage_id": 294,
+      "group": "xl",
+      "xl13_idx": 8237,
+      "name_sc": "长安防卫战・联合军",
+      "name_tc": "長安防衛戰‧聯合軍"
+    },
+    {
+      "stage_id": 295,
+      "group": "xl",
+      "xl13_idx": 8238,
+      "name_sc": "樊城防卫战・联合军",
+      "name_tc": "樊城防衛戰‧聯合軍"
+    },
+    {
+      "stage_id": 296,
+      "group": "xl",
+      "xl13_idx": 8239,
+      "name_sc": "荆州平定战・蜀军",
+      "name_tc": "荊州平定戰‧蜀軍"
+    },
+    {
+      "stage_id": 297,
+      "group": "xl",
+      "xl13_idx": 8240,
+      "name_sc": "新野防卫战・蜀军",
+      "name_tc": "新野防衛戰‧蜀軍"
+    },
+    {
+      "stage_id": 298,
+      "group": "xl",
+      "xl13_idx": 8241,
+      "name_sc": "梓潼之战・蜀军",
+      "name_tc": "梓潼之戰‧蜀軍"
+    },
+    {
+      "stage_id": 299,
+      "group": "xl",
+      "xl13_idx": 8242,
+      "name_sc": "寿春攻略战・曹操军",
+      "name_tc": "壽春攻略戰‧曹操軍"
+    },
+    {
+      "stage_id": 300,
+      "group": "xl",
+      "xl13_idx": 8243,
+      "name_sc": "汝南侵攻战・曹操军",
+      "name_tc": "汝南侵攻戰‧曹操軍"
+    },
+    {
+      "stage_id": 301,
+      "group": "xl",
+      "xl13_idx": 8244,
+      "name_sc": "徐州攻略战・刘备军",
+      "name_tc": "徐州攻略戰‧劉備軍"
+    },
+    {
+      "stage_id": 302,
+      "group": "xl",
+      "xl13_idx": 8245,
+      "name_sc": "江陵防卫战・曹操军",
+      "name_tc": "江陵防衛戰‧曹操軍"
+    },
+    {
+      "stage_id": 303,
+      "group": "xl",
+      "xl13_idx": 8246,
+      "name_sc": "襄阳攻略战・曹操军",
+      "name_tc": "襄陽攻略戰‧曹操軍"
+    },
+    {
+      "stage_id": 304,
+      "group": "xl",
+      "xl13_idx": 8247,
+      "name_sc": "吕布讨伐战・吕布军",
+      "name_tc": "呂布討伐戰‧呂布軍"
+    },
+    {
+      "stage_id": 305,
+      "group": "xl",
+      "xl13_idx": 8248,
+      "name_sc": "长坂迎击战・曹操军",
+      "name_tc": "長�D迎擊戰‧曹操軍"
+    },
+    {
+      "stage_id": 306,
+      "group": "xl",
+      "xl13_idx": 8249,
+      "name_sc": "永安防卫战・吴军",
+      "name_tc": "永安防衛戰‧吳軍"
+    },
+    {
+      "stage_id": 307,
+      "group": "xl",
+      "xl13_idx": 8250,
+      "name_sc": "五丈原决战・魏军",
+      "name_tc": "五丈原決戰‧魏軍"
+    },
+    {
+      "stage_id": 308,
+      "group": "xl",
+      "xl13_idx": 8251,
+      "name_sc": "洛阳动乱・曹爽军",
+      "name_tc": "洛陽動亂‧曹爽軍"
+    },
+    {
+      "stage_id": 309,
+      "group": "xl",
+      "xl13_idx": 8252,
+      "name_sc": "上庸防卫战・蜀军",
+      "name_tc": "上庸防衛戰‧蜀軍"
+    },
+    {
+      "stage_id": 310,
+      "group": "xl",
+      "xl13_idx": 8253,
+      "name_sc": "合淝新城防卫战・吴军",
+      "name_tc": "合淝新城防衛戰‧吳軍"
+    },
+    {
+      "stage_id": 311,
+      "group": "xl",
+      "xl13_idx": 8254,
+      "name_sc": "巴蜀平定战・钟会军",
+      "name_tc": "巴蜀平定戰‧鍾會軍"
+    },
+    {
+      "stage_id": 312,
+      "group": "xl",
+      "xl13_idx": 8255,
+      "name_sc": "上庸之战・蜀军",
+      "name_tc": "上庸之戰‧蜀軍"
+    },
+    {
+      "stage_id": 313,
+      "group": "xl",
+      "xl13_idx": 8256,
+      "name_sc": "诸葛诞秘计战・吴军",
+      "name_tc": "諸葛誕秘計戰‧吳軍"
+    },
+    {
+      "stage_id": 314,
+      "group": "xl",
+      "xl13_idx": 8257,
+      "name_sc": "汝南救援战・曹操军",
+      "name_tc": "汝南救援戰‧曹操軍"
+    },
+    {
+      "stage_id": 315,
+      "group": "xl",
+      "xl13_idx": 8258,
+      "name_sc": "虎牢关决战・袁绍军",
+      "name_tc": "虎牢關決戰‧袁紹軍"
+    },
+    {
+      "stage_id": 316,
+      "group": "xl",
+      "xl13_idx": 8259,
+      "name_sc": "赤壁攻防战・孙策军",
+      "name_tc": "赤壁攻防戰‧孫策軍"
+    },
+    {
+      "stage_id": 317,
+      "group": "challenge",
+      "xl13_idx": 8260,
+      "name_sc": "暴风",
+      "name_tc": "暴風"
+    },
+    {
+      "stage_id": 318,
+      "group": "challenge",
+      "xl13_idx": 8261,
+      "name_sc": "彗星",
+      "name_tc": "彗星"
+    },
+    {
+      "stage_id": 319,
+      "group": "challenge",
+      "xl13_idx": 8262,
+      "name_sc": "迅雷",
+      "name_tc": "迅雷"
+    },
+    {
+      "stage_id": 320,
+      "group": "challenge",
+      "xl13_idx": 8263,
+      "name_sc": "百花",
+      "name_tc": "百花"
+    },
+    {
+      "stage_id": 321,
+      "group": "challenge",
+      "xl13_idx": 8264,
+      "name_sc": "烈火",
+      "name_tc": "烈火"
+    }
+  ],
+  "dlc": [
+    {
+      "dlc_index": 0,
+      "res_id": 316440,
+      "steam_appid": 316440,
+      "legacy_alias": 349930,
+      "name": "DW8XLCE - SPECIAL COSTUME PACK 1 & SPECIAL WEAPON",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316440e.bin",
+          "offset": 273216,
+          "size_bytes": 3340
+        },
+        "J": {
+          "rel_path": "res/316440j.bin",
+          "offset": 276608,
+          "size_bytes": 2280
+        },
+        "S": {
+          "rel_path": "res/316440s.bin",
+          "offset": 278912,
+          "size_bytes": 2268
+        },
+        "T": {
+          "rel_path": "res/316440t.bin",
+          "offset": 281216,
+          "size_bytes": 2268
+        }
+      }
+    },
+    {
+      "dlc_index": 1,
+      "res_id": 316441,
+      "steam_appid": 316441,
+      "legacy_alias": 349931,
+      "name": "DW8XLCE - SPECIAL COSTUME PACK 2",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316441e.bin",
+          "offset": 283520,
+          "size_bytes": 2916
+        },
+        "J": {
+          "rel_path": "res/316441j.bin",
+          "offset": 286464,
+          "size_bytes": 1772
+        },
+        "S": {
+          "rel_path": "res/316441s.bin",
+          "offset": 288256,
+          "size_bytes": 1748
+        },
+        "T": {
+          "rel_path": "res/316441t.bin",
+          "offset": 290048,
+          "size_bytes": 1748
+        }
+      }
+    },
+    {
+      "dlc_index": 2,
+      "res_id": 316442,
+      "steam_appid": 316442,
+      "legacy_alias": 349932,
+      "name": "DW8XLCE - OLD COSTUME PACK 1",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316442e.bin",
+          "offset": 291840,
+          "size_bytes": 10768
+        },
+        "J": {
+          "rel_path": "res/316442j.bin",
+          "offset": 302656,
+          "size_bytes": 7180
+        },
+        "S": {
+          "rel_path": "res/316442s.bin",
+          "offset": 309888,
+          "size_bytes": 7336
+        },
+        "T": {
+          "rel_path": "res/316442t.bin",
+          "offset": 317248,
+          "size_bytes": 7336
+        }
+      }
+    },
+    {
+      "dlc_index": 3,
+      "res_id": 316443,
+      "steam_appid": 316443,
+      "legacy_alias": 349933,
+      "name": "DW8XLCE - OLD COSTUME PACK 2",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316443e.bin",
+          "offset": 324608,
+          "size_bytes": 12700
+        },
+        "J": {
+          "rel_path": "res/316443j.bin",
+          "offset": 337344,
+          "size_bytes": 8468
+        },
+        "S": {
+          "rel_path": "res/316443s.bin",
+          "offset": 345856,
+          "size_bytes": 8652
+        },
+        "T": {
+          "rel_path": "res/316443t.bin",
+          "offset": 354560,
+          "size_bytes": 8652
+        }
+      }
+    },
+    {
+      "dlc_index": 4,
+      "res_id": 316444,
+      "steam_appid": 316444,
+      "legacy_alias": 349934,
+      "name": "DW8XLCE - OLD COSTUME PACK 3",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316444e.bin",
+          "offset": 363264,
+          "size_bytes": 12700
+        },
+        "J": {
+          "rel_path": "res/316444j.bin",
+          "offset": 376000,
+          "size_bytes": 8468
+        },
+        "S": {
+          "rel_path": "res/316444s.bin",
+          "offset": 384512,
+          "size_bytes": 8652
+        },
+        "T": {
+          "rel_path": "res/316444t.bin",
+          "offset": 393216,
+          "size_bytes": 8652
+        }
+      }
+    },
+    {
+      "dlc_index": 5,
+      "res_id": 316445,
+      "steam_appid": 316445,
+      "legacy_alias": 349935,
+      "name": "DW8XLCE - OLD COSTUME PACK 4",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316445e.bin",
+          "offset": 401920,
+          "size_bytes": 12700
+        },
+        "J": {
+          "rel_path": "res/316445j.bin",
+          "offset": 414656,
+          "size_bytes": 8468
+        },
+        "S": {
+          "rel_path": "res/316445s.bin",
+          "offset": 423168,
+          "size_bytes": 8652
+        },
+        "T": {
+          "rel_path": "res/316445t.bin",
+          "offset": 431872,
+          "size_bytes": 8652
+        }
+      }
+    },
+    {
+      "dlc_index": 6,
+      "res_id": 316446,
+      "steam_appid": 316446,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - POWERFUL WEAPON PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316446e.bin",
+          "offset": 440576,
+          "size_bytes": 64664
+        },
+        "J": {
+          "rel_path": "res/316446j.bin",
+          "offset": 505280,
+          "size_bytes": 50244
+        },
+        "S": {
+          "rel_path": "res/316446s.bin",
+          "offset": 555584,
+          "size_bytes": 49472
+        },
+        "T": {
+          "rel_path": "res/316446t.bin",
+          "offset": 605056,
+          "size_bytes": 49488
+        }
+      }
+    },
+    {
+      "dlc_index": 7,
+      "res_id": 316447,
+      "steam_appid": 316447,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - UNIQUE WEAPON PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316447e.bin",
+          "offset": 654592,
+          "size_bytes": 64852
+        },
+        "J": {
+          "rel_path": "res/316447j.bin",
+          "offset": 719488,
+          "size_bytes": 51020
+        },
+        "S": {
+          "rel_path": "res/316447s.bin",
+          "offset": 770560,
+          "size_bytes": 50420
+        },
+        "T": {
+          "rel_path": "res/316447t.bin",
+          "offset": 820992,
+          "size_bytes": 50424
+        }
+      }
+    },
+    {
+      "dlc_index": 8,
+      "res_id": 316448,
+      "steam_appid": 316448,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - BASE THEME PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316448e.bin",
+          "offset": 871424,
+          "size_bytes": 10260
+        },
+        "J": {
+          "rel_path": "res/316448j.bin",
+          "offset": 881728,
+          "size_bytes": 6100
+        },
+        "S": {
+          "rel_path": "res/316448s.bin",
+          "offset": 887872,
+          "size_bytes": 5868
+        },
+        "T": {
+          "rel_path": "res/316448t.bin",
+          "offset": 893760,
+          "size_bytes": 6096
+        }
+      }
+    },
+    {
+      "dlc_index": 9,
+      "res_id": 316820,
+      "steam_appid": 316820,
+      "legacy_alias": 349940,
+      "name": "DW8XLCE - BGM PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316820e.bin",
+          "offset": 899904,
+          "size_bytes": 2756
+        },
+        "J": {
+          "rel_path": "res/316820j.bin",
+          "offset": 902720,
+          "size_bytes": 1520
+        },
+        "S": {
+          "rel_path": "res/316820s.bin",
+          "offset": 904256,
+          "size_bytes": 1508
+        },
+        "T": {
+          "rel_path": "res/316820t.bin",
+          "offset": 905792,
+          "size_bytes": 1564
+        }
+      }
+    },
+    {
+      "dlc_index": 10,
+      "res_id": 316821,
+      "steam_appid": 316821,
+      "legacy_alias": 349941,
+      "name": "DW8XLCE - WALLPAPER PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316821e.bin",
+          "offset": 907392,
+          "size_bytes": 13228
+        },
+        "J": {
+          "rel_path": "res/316821j.bin",
+          "offset": 920640,
+          "size_bytes": 13228
+        },
+        "T": {
+          "rel_path": "res/316821t.bin",
+          "offset": 933888,
+          "size_bytes": 13228
+        }
+      }
+    },
+    {
+      "dlc_index": 11,
+      "res_id": 316860,
+      "steam_appid": 316860,
+      "legacy_alias": 349936,
+      "name": "DW8XLCE - DW7 ORIGINAL COSTUME PACK 1",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316860e.bin",
+          "offset": 947136,
+          "size_bytes": 5704
+        },
+        "J": {
+          "rel_path": "res/316860j.bin",
+          "offset": 952896,
+          "size_bytes": 3576
+        },
+        "S": {
+          "rel_path": "res/316860s.bin",
+          "offset": 956480,
+          "size_bytes": 3424
+        },
+        "T": {
+          "rel_path": "res/316860t.bin",
+          "offset": 959936,
+          "size_bytes": 3424
+        }
+      }
+    },
+    {
+      "dlc_index": 12,
+      "res_id": 316861,
+      "steam_appid": 316861,
+      "legacy_alias": 349937,
+      "name": "DW8XLCE - DW7 ORIGINAL COSTUME PACK 2",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316861e.bin",
+          "offset": 963392,
+          "size_bytes": 20024
+        },
+        "J": {
+          "rel_path": "res/316861j.bin",
+          "offset": 983424,
+          "size_bytes": 11964
+        },
+        "S": {
+          "rel_path": "res/316861s.bin",
+          "offset": 995392,
+          "size_bytes": 11704
+        },
+        "T": {
+          "rel_path": "res/316861t.bin",
+          "offset": 1007104,
+          "size_bytes": 11704
+        }
+      }
+    },
+    {
+      "dlc_index": 13,
+      "res_id": 316862,
+      "steam_appid": 316862,
+      "legacy_alias": 349938,
+      "name": "DW8XLCE - DW7 ORIGINAL COSTUME PACK 3",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316862e.bin",
+          "offset": 1018816,
+          "size_bytes": 20024
+        },
+        "J": {
+          "rel_path": "res/316862j.bin",
+          "offset": 1038848,
+          "size_bytes": 11964
+        },
+        "S": {
+          "rel_path": "res/316862s.bin",
+          "offset": 1050816,
+          "size_bytes": 11704
+        },
+        "T": {
+          "rel_path": "res/316862t.bin",
+          "offset": 1062528,
+          "size_bytes": 11704
+        }
+      }
+    },
+    {
+      "dlc_index": 14,
+      "res_id": 316863,
+      "steam_appid": 316863,
+      "legacy_alias": 349939,
+      "name": "DW8XLCE - ORIGINAL COSTUME PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316863e.bin",
+          "offset": 1074240,
+          "size_bytes": 22180
+        },
+        "J": {
+          "rel_path": "res/316863j.bin",
+          "offset": 1096448,
+          "size_bytes": 13556
+        },
+        "S": {
+          "rel_path": "res/316863s.bin",
+          "offset": 1110016,
+          "size_bytes": 13248
+        },
+        "T": {
+          "rel_path": "res/316863t.bin",
+          "offset": 1123264,
+          "size_bytes": 13248
+        }
+      }
+    },
+    {
+      "dlc_index": 15,
+      "res_id": 316864,
+      "steam_appid": 316864,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - WEAPON SYSTEM & UPGRADE PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316864e.bin",
+          "offset": 1136512,
+          "size_bytes": 51752
+        },
+        "J": {
+          "rel_path": "res/316864j.bin",
+          "offset": 1188288,
+          "size_bytes": 40672
+        },
+        "S": {
+          "rel_path": "res/316864s.bin",
+          "offset": 1228992,
+          "size_bytes": 40228
+        },
+        "T": {
+          "rel_path": "res/316864t.bin",
+          "offset": 1269248,
+          "size_bytes": 40228
+        }
+      }
+    },
+    {
+      "dlc_index": 16,
+      "res_id": 316865,
+      "steam_appid": 316865,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - WEAPON SYSTEM PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316865e.bin",
+          "offset": 1309504,
+          "size_bytes": 22836
+        },
+        "J": {
+          "rel_path": "res/316865j.bin",
+          "offset": 1332352,
+          "size_bytes": 18104
+        },
+        "S": {
+          "rel_path": "res/316865s.bin",
+          "offset": 1350464,
+          "size_bytes": 18216
+        },
+        "T": {
+          "rel_path": "res/316865t.bin",
+          "offset": 1368704,
+          "size_bytes": 18212
+        }
+      }
+    },
+    {
+      "dlc_index": 17,
+      "res_id": 316866,
+      "steam_appid": 316866,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - NEW STAGE & ANIMAL PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316866e.bin",
+          "offset": 1386944,
+          "size_bytes": 30508
+        },
+        "J": {
+          "rel_path": "res/316866j.bin",
+          "offset": 1417472,
+          "size_bytes": 15740
+        },
+        "S": {
+          "rel_path": "res/316866s.bin",
+          "offset": 1433216,
+          "size_bytes": 15600
+        },
+        "T": {
+          "rel_path": "res/316866t.bin",
+          "offset": 1448832,
+          "size_bytes": 15588
+        }
+      }
+    },
+    {
+      "dlc_index": 18,
+      "res_id": 316867,
+      "steam_appid": 316867,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - NEW STAGE & CAMP SYMBOL PACK",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316867e.bin",
+          "offset": 1464448,
+          "size_bytes": 51508
+        },
+        "J": {
+          "rel_path": "res/316867j.bin",
+          "offset": 1515968,
+          "size_bytes": 21420
+        },
+        "S": {
+          "rel_path": "res/316867s.bin",
+          "offset": 1537408,
+          "size_bytes": 20192
+        },
+        "T": {
+          "rel_path": "res/316867t.bin",
+          "offset": 1557632,
+          "size_bytes": 21392
+        }
+      }
+    },
+    {
+      "dlc_index": 19,
+      "res_id": 316868,
+      "steam_appid": 316868,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - SOLDIER & OFFICER UNIFORM SET",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E",
+        "J",
+        "S",
+        "T"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316868e.bin",
+          "offset": 1579072,
+          "size_bytes": 10164
+        },
+        "J": {
+          "rel_path": "res/316868j.bin",
+          "offset": 1589248,
+          "size_bytes": 8088
+        },
+        "S": {
+          "rel_path": "res/316868s.bin",
+          "offset": 1597376,
+          "size_bytes": 8004
+        },
+        "T": {
+          "rel_path": "res/316868t.bin",
+          "offset": 1605440,
+          "size_bytes": 8004
+        }
+      }
+    },
+    {
+      "dlc_index": 20,
+      "res_id": 316869,
+      "steam_appid": 316869,
+      "legacy_alias": 0,
+      "name": "DW8XLCE - JAPANESE VOICE OPTION",
+      "dpk_part": "DW8_DLC_00.dpk",
+      "manifest_variants": [
+        "E"
+      ],
+      "manifest_files": {
+        "E": {
+          "rel_path": "res/316869e.bin",
+          "offset": 1613504,
+          "size_bytes": 9208
+        }
+      }
+    }
+  ],
+  "overlay_316869e": {
+    "res_id": 316869,
+    "filename": "316869E.bin",
+    "dpk_part": "DW8_DLC_00.dpk",
+    "rel_path": "res/316869e.bin",
+    "offset": 1613504,
+    "size_bytes": 9208,
+    "sha256": "9E5D825FFB14FDBBCC42411A6BBCFF94EC88E2BC8F8D02918005598E824F2258",
+    "regions_present": [
+      "E"
+    ],
+    "subfile_count": 25,
+    "subfiles": [
+      {
+        "index": 0,
+        "offset": 204,
+        "size_bytes": 412
+      },
+      {
+        "index": 1,
+        "offset": 616,
+        "size_bytes": 412
+      },
+      {
+        "index": 2,
+        "offset": 1028,
+        "size_bytes": 396
+      },
+      {
+        "index": 3,
+        "offset": 1424,
+        "size_bytes": 412
+      },
+      {
+        "index": 4,
+        "offset": 1836,
+        "size_bytes": 244
+      },
+      {
+        "index": 5,
+        "offset": 2080,
+        "size_bytes": 412
+      },
+      {
+        "index": 6,
+        "offset": 2492,
+        "size_bytes": 412
+      },
+      {
+        "index": 7,
+        "offset": 2904,
+        "size_bytes": 412
+      },
+      {
+        "index": 8,
+        "offset": 3316,
+        "size_bytes": 412
+      },
+      {
+        "index": 9,
+        "offset": 3728,
+        "size_bytes": 172
+      },
+      {
+        "index": 10,
+        "offset": 3900,
+        "size_bytes": 412
+      },
+      {
+        "index": 11,
+        "offset": 4312,
+        "size_bytes": 412
+      },
+      {
+        "index": 12,
+        "offset": 4724,
+        "size_bytes": 212
+      },
+      {
+        "index": 13,
+        "offset": 4936,
+        "size_bytes": 412
+      },
+      {
+        "index": 14,
+        "offset": 5348,
+        "size_bytes": 412
+      },
+      {
+        "index": 15,
+        "offset": 5760,
+        "size_bytes": 412
+      },
+      {
+        "index": 16,
+        "offset": 6172,
+        "size_bytes": 412
+      },
+      {
+        "index": 17,
+        "offset": 6584,
+        "size_bytes": 412
+      },
+      {
+        "index": 18,
+        "offset": 6996,
+        "size_bytes": 124
+      },
+      {
+        "index": 19,
+        "offset": 7120,
+        "size_bytes": 268
+      },
+      {
+        "index": 20,
+        "offset": 7388,
+        "size_bytes": 412
+      },
+      {
+        "index": 21,
+        "offset": 7800,
+        "size_bytes": 412
+      },
+      {
+        "index": 22,
+        "offset": 8212,
+        "size_bytes": 412
+      },
+      {
+        "index": 23,
+        "offset": 8624,
+        "size_bytes": 412
+      },
+      {
+        "index": 24,
+        "offset": 9036,
+        "size_bytes": 172
+      }
+    ],
+    "steam_table_name": "DW8XLCE - JAPANESE VOICE OPTION",
+    "note": "Only E variant (res/316869e.bin) exists on disk in DW8_DLC_00.dpk. SteamDB maps 316869 to JAPANESE VOICE OPTION; Phase C M3.10/M3.11 explicitly tracks VFS access and Simplified Chinese overlay checks."
+  },
+  "bgm": [
+    {
+      "bgm_id": 0,
+      "filename": "B00000.bin",
+      "size_bytes": 4200051,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00000.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7460864,
+          "loop_samples": 325888,
+          "loops": true,
+          "duration_s": 155.435,
+          "loop_s": 6.789
+        }
+      ]
+    },
+    {
+      "bgm_id": 1,
+      "filename": "B00001.bin",
+      "size_bytes": 4913340,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00001.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8504064,
+          "loop_samples": 1427456,
+          "loops": true,
+          "duration_s": 177.168,
+          "loop_s": 29.739
+        }
+      ]
+    },
+    {
+      "bgm_id": 2,
+      "filename": "B00002.bin",
+      "size_bytes": 4592043,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00002.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7869696,
+          "loop_samples": 1379584,
+          "loops": true,
+          "duration_s": 163.952,
+          "loop_s": 28.741
+        }
+      ]
+    },
+    {
+      "bgm_id": 3,
+      "filename": "B00003.bin",
+      "size_bytes": 5177285,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00003.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8994304,
+          "loop_samples": 853504,
+          "loops": true,
+          "duration_s": 187.381,
+          "loop_s": 17.781
+        }
+      ]
+    },
+    {
+      "bgm_id": 4,
+      "filename": "B00004.bin",
+      "size_bytes": 5001245,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00004.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8916864,
+          "loop_samples": 1451904,
+          "loops": true,
+          "duration_s": 185.768,
+          "loop_s": 30.248
+        }
+      ]
+    },
+    {
+      "bgm_id": 5,
+      "filename": "B00005.bin",
+      "size_bytes": 4291836,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00005.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6982656,
+          "loop_samples": 399744,
+          "loops": true,
+          "duration_s": 145.472,
+          "loop_s": 8.328
+        }
+      ]
+    },
+    {
+      "bgm_id": 6,
+      "filename": "B00006.bin",
+      "size_bytes": 5140690,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00006.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8722816,
+          "loop_samples": 2917504,
+          "loops": true,
+          "duration_s": 181.725,
+          "loop_s": 60.781
+        }
+      ]
+    },
+    {
+      "bgm_id": 7,
+      "filename": "B00007.bin",
+      "size_bytes": 6143472,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00007.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 10255360,
+          "loop_samples": 438272,
+          "loops": true,
+          "duration_s": 213.653,
+          "loop_s": 9.131
+        }
+      ]
+    },
+    {
+      "bgm_id": 8,
+      "filename": "B00008.bin",
+      "size_bytes": 3810906,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00008.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6776192,
+          "loop_samples": 1016192,
+          "loops": true,
+          "duration_s": 141.171,
+          "loop_s": 21.171
+        }
+      ]
+    },
+    {
+      "bgm_id": 9,
+      "filename": "B00009.bin",
+      "size_bytes": 5500436,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00009.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8949120,
+          "loop_samples": 1173120,
+          "loops": true,
+          "duration_s": 186.44,
+          "loop_s": 24.44
+        }
+      ]
+    },
+    {
+      "bgm_id": 10,
+      "filename": "B00010.bin",
+      "size_bytes": 4377452,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00010.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7372416,
+          "loop_samples": 440064,
+          "loops": true,
+          "duration_s": 153.592,
+          "loop_s": 9.168
+        }
+      ]
+    },
+    {
+      "bgm_id": 11,
+      "filename": "B00011.bin",
+      "size_bytes": 5062532,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00011.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 9062784,
+          "loop_samples": 1108480,
+          "loops": true,
+          "duration_s": 188.808,
+          "loop_s": 23.093
+        }
+      ]
+    },
+    {
+      "bgm_id": 12,
+      "filename": "B00012.bin",
+      "size_bytes": 4646947,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00012.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7957504,
+          "loop_samples": 698368,
+          "loops": true,
+          "duration_s": 165.781,
+          "loop_s": 14.549
+        }
+      ]
+    },
+    {
+      "bgm_id": 13,
+      "filename": "B00013.bin",
+      "size_bytes": 4533479,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00013.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7731968,
+          "loop_samples": 992384,
+          "loops": true,
+          "duration_s": 161.083,
+          "loop_s": 20.675
+        }
+      ]
+    },
+    {
+      "bgm_id": 14,
+      "filename": "B00014.bin",
+      "size_bytes": 4435943,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00014.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7770240,
+          "loop_samples": 397440,
+          "loops": true,
+          "duration_s": 161.88,
+          "loop_s": 8.28
+        }
+      ]
+    },
+    {
+      "bgm_id": 15,
+      "filename": "B00015.bin",
+      "size_bytes": 4329835,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00015.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7532672,
+          "loop_samples": 1042560,
+          "loops": true,
+          "duration_s": 156.931,
+          "loop_s": 21.72
+        }
+      ]
+    },
+    {
+      "bgm_id": 16,
+      "filename": "B00016.bin",
+      "size_bytes": 5069782,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00016.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8651392,
+          "loop_samples": 2236032,
+          "loops": true,
+          "duration_s": 180.237,
+          "loop_s": 46.584
+        }
+      ]
+    },
+    {
+      "bgm_id": 17,
+      "filename": "B00017.bin",
+      "size_bytes": 4032936,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00017.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7079808,
+          "loop_samples": 1086720,
+          "loops": true,
+          "duration_s": 147.496,
+          "loop_s": 22.64
+        }
+      ]
+    },
+    {
+      "bgm_id": 18,
+      "filename": "B00018.bin",
+      "size_bytes": 4215311,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00018.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7400448,
+          "loop_samples": 1009152,
+          "loops": true,
+          "duration_s": 154.176,
+          "loop_s": 21.024
+        }
+      ]
+    },
+    {
+      "bgm_id": 19,
+      "filename": "B00019.bin",
+      "size_bytes": 4361196,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00019.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7626880,
+          "loop_samples": 1141504,
+          "loops": true,
+          "duration_s": 158.893,
+          "loop_s": 23.781
+        }
+      ]
+    },
+    {
+      "bgm_id": 20,
+      "filename": "B00020.bin",
+      "size_bytes": 5417938,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00020.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 9304192,
+          "loop_samples": 1090816,
+          "loops": true,
+          "duration_s": 193.837,
+          "loop_s": 22.725
+        }
+      ]
+    },
+    {
+      "bgm_id": 21,
+      "filename": "B00021.bin",
+      "size_bytes": 6224358,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00021.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 10930304,
+          "loop_samples": 2011520,
+          "loops": true,
+          "duration_s": 227.715,
+          "loop_s": 41.907
+        }
+      ]
+    },
+    {
+      "bgm_id": 22,
+      "filename": "B00022.bin",
+      "size_bytes": 5132749,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00022.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7225600,
+          "loop_samples": 1219456,
+          "loops": true,
+          "duration_s": 150.533,
+          "loop_s": 25.405
+        }
+      ]
+    },
+    {
+      "bgm_id": 23,
+      "filename": "B00023.bin",
+      "size_bytes": 3510881,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00023.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6287872,
+          "loop_samples": 312320,
+          "loops": true,
+          "duration_s": 130.997,
+          "loop_s": 6.507
+        }
+      ]
+    },
+    {
+      "bgm_id": 24,
+      "filename": "B00024.bin",
+      "size_bytes": 4232035,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00024.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7372544,
+          "loop_samples": 440192,
+          "loops": true,
+          "duration_s": 153.595,
+          "loop_s": 9.171
+        }
+      ]
+    },
+    {
+      "bgm_id": 25,
+      "filename": "B00025.bin",
+      "size_bytes": 4791183,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00025.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8386944,
+          "loop_samples": 1519232,
+          "loops": true,
+          "duration_s": 174.728,
+          "loop_s": 31.651
+        }
+      ]
+    },
+    {
+      "bgm_id": 26,
+      "filename": "B00026.bin",
+      "size_bytes": 3917790,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00026.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6958592,
+          "loop_samples": 704896,
+          "loops": true,
+          "duration_s": 144.971,
+          "loop_s": 14.685
+        }
+      ]
+    },
+    {
+      "bgm_id": 27,
+      "filename": "B00027.bin",
+      "size_bytes": 3061635,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00027.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5097088,
+          "loop_samples": 324480,
+          "loops": true,
+          "duration_s": 106.189,
+          "loop_s": 6.76
+        }
+      ]
+    },
+    {
+      "bgm_id": 28,
+      "filename": "B00028.bin",
+      "size_bytes": 5204744,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00028.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8517376,
+          "loop_samples": 1233792,
+          "loops": true,
+          "duration_s": 177.445,
+          "loop_s": 25.704
+        }
+      ]
+    },
+    {
+      "bgm_id": 29,
+      "filename": "B00029.bin",
+      "size_bytes": 4561413,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00029.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7906816,
+          "loop_samples": 907264,
+          "loops": true,
+          "duration_s": 164.725,
+          "loop_s": 18.901
+        }
+      ]
+    },
+    {
+      "bgm_id": 30,
+      "filename": "B00030.bin",
+      "size_bytes": 4874457,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00030.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8654336,
+          "loop_samples": 1969920,
+          "loops": true,
+          "duration_s": 180.299,
+          "loop_s": 41.04
+        }
+      ]
+    },
+    {
+      "bgm_id": 31,
+      "filename": "B00031.bin",
+      "size_bytes": 3926705,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00031.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6575104,
+          "loop_samples": 594560,
+          "loops": true,
+          "duration_s": 136.981,
+          "loop_s": 12.387
+        }
+      ]
+    },
+    {
+      "bgm_id": 32,
+      "filename": "B00032.bin",
+      "size_bytes": 4988174,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00032.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7890560,
+          "loop_samples": 651648,
+          "loops": true,
+          "duration_s": 164.387,
+          "loop_s": 13.576
+        }
+      ]
+    },
+    {
+      "bgm_id": 33,
+      "filename": "B00033.bin",
+      "size_bytes": 4040579,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00033.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7160960,
+          "loop_samples": 458368,
+          "loops": true,
+          "duration_s": 149.187,
+          "loop_s": 9.549
+        }
+      ]
+    },
+    {
+      "bgm_id": 34,
+      "filename": "B00034.bin",
+      "size_bytes": 13540391,
+      "format": "ATSL",
+      "stream_count": 5,
+      "streams": [
+        {
+          "label": "B00034.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6095872,
+          "loop_samples": 725120,
+          "loops": true,
+          "duration_s": 126.997,
+          "loop_s": 15.107
+        },
+        {
+          "label": "B00034.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4418816,
+          "loop_samples": 1826816,
+          "loops": true,
+          "duration_s": 92.059,
+          "loop_s": 38.059
+        },
+        {
+          "label": "B00034.bin#sub2",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3065984,
+          "loop_samples": 694272,
+          "loops": true,
+          "duration_s": 63.875,
+          "loop_s": 14.464
+        },
+        {
+          "label": "B00034.bin#sub3",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4814592,
+          "loop_samples": 206592,
+          "loops": true,
+          "duration_s": 100.304,
+          "loop_s": 4.304
+        },
+        {
+          "label": "B00034.bin#sub4",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5097728,
+          "loop_samples": 969728,
+          "loops": true,
+          "duration_s": 106.203,
+          "loop_s": 20.203
+        }
+      ]
+    },
+    {
+      "bgm_id": 35,
+      "filename": "B00035.bin",
+      "size_bytes": 13896091,
+      "format": "ATSL",
+      "stream_count": 5,
+      "streams": [
+        {
+          "label": "B00035.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5635968,
+          "loop_samples": 451968,
+          "loops": true,
+          "duration_s": 117.416,
+          "loop_s": 9.416
+        },
+        {
+          "label": "B00035.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3042176,
+          "loop_samples": 1026176,
+          "loops": true,
+          "duration_s": 63.379,
+          "loop_s": 21.379
+        },
+        {
+          "label": "B00035.bin#sub2",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3187712,
+          "loop_samples": 816256,
+          "loops": true,
+          "duration_s": 66.411,
+          "loop_s": 17.005
+        },
+        {
+          "label": "B00035.bin#sub3",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6231424,
+          "loop_samples": 416896,
+          "loops": true,
+          "duration_s": 129.821,
+          "loop_s": 8.685
+        },
+        {
+          "label": "B00035.bin#sub4",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6353024,
+          "loop_samples": 938624,
+          "loops": true,
+          "duration_s": 132.355,
+          "loop_s": 19.555
+        }
+      ]
+    },
+    {
+      "bgm_id": 36,
+      "filename": "B00036.bin",
+      "size_bytes": 15666789,
+      "format": "ATSL",
+      "stream_count": 5,
+      "streams": [
+        {
+          "label": "B00036.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7810176,
+          "loop_samples": 1371904,
+          "loops": true,
+          "duration_s": 162.712,
+          "loop_s": 28.581
+        },
+        {
+          "label": "B00036.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 2897920,
+          "loop_samples": 864896,
+          "loops": true,
+          "duration_s": 60.373,
+          "loop_s": 18.019
+        },
+        {
+          "label": "B00036.bin#sub2",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3060992,
+          "loop_samples": 689280,
+          "loops": true,
+          "duration_s": 63.771,
+          "loop_s": 14.36
+        },
+        {
+          "label": "B00036.bin#sub3",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6130048,
+          "loop_samples": 398848,
+          "loops": true,
+          "duration_s": 127.709,
+          "loop_s": 8.309
+        },
+        {
+          "label": "B00036.bin#sub4",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6688384,
+          "loop_samples": 1453312,
+          "loops": true,
+          "duration_s": 139.341,
+          "loop_s": 30.277
+        }
+      ]
+    },
+    {
+      "bgm_id": 37,
+      "filename": "B00037.bin",
+      "size_bytes": 16344571,
+      "format": "ATSL",
+      "stream_count": 5,
+      "streams": [
+        {
+          "label": "B00037.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5290112,
+          "loop_samples": 169472,
+          "loops": true,
+          "duration_s": 110.211,
+          "loop_s": 3.531
+        },
+        {
+          "label": "B00037.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4587520,
+          "loop_samples": 1538048,
+          "loops": true,
+          "duration_s": 95.573,
+          "loop_s": 32.043
+        },
+        {
+          "label": "B00037.bin#sub2",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3057664,
+          "loop_samples": 685952,
+          "loops": true,
+          "duration_s": 63.701,
+          "loop_s": 14.291
+        },
+        {
+          "label": "B00037.bin#sub3",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7758848,
+          "loop_samples": 468864,
+          "loops": true,
+          "duration_s": 161.643,
+          "loop_s": 9.768
+        },
+        {
+          "label": "B00037.bin#sub4",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8074624,
+          "loop_samples": 1162624,
+          "loops": true,
+          "duration_s": 168.221,
+          "loop_s": 24.221
+        }
+      ]
+    },
+    {
+      "bgm_id": 38,
+      "filename": "B00038.bin",
+      "size_bytes": 5432792,
+      "format": "ATSL",
+      "stream_count": 2,
+      "streams": [
+        {
+          "label": "B00038.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4438528,
+          "loop_samples": 539264,
+          "loops": true,
+          "duration_s": 92.469,
+          "loop_s": 11.235
+        },
+        {
+          "label": "B00038.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5262336,
+          "loop_samples": 688768,
+          "loops": true,
+          "duration_s": 109.632,
+          "loop_s": 14.349
+        }
+      ]
+    },
+    {
+      "bgm_id": 39,
+      "filename": "B00039.bin",
+      "size_bytes": 4699201,
+      "format": "ATSL",
+      "stream_count": 2,
+      "streams": [
+        {
+          "label": "B00039.bin#sub0",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4851072,
+          "loop_samples": 703872,
+          "loops": true,
+          "duration_s": 101.064,
+          "loop_s": 14.664
+        },
+        {
+          "label": "B00039.bin#sub1",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3475456,
+          "loop_samples": 307456,
+          "loops": true,
+          "duration_s": 72.405,
+          "loop_s": 6.405
+        }
+      ]
+    },
+    {
+      "bgm_id": 44,
+      "filename": "B00044.bin",
+      "size_bytes": 4834747,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00044.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7820672,
+          "loop_samples": 1206016,
+          "loops": true,
+          "duration_s": 162.931,
+          "loop_s": 25.125
+        }
+      ]
+    },
+    {
+      "bgm_id": 45,
+      "filename": "B00045.bin",
+      "size_bytes": 246911,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00045.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 456000,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 9.5,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 46,
+      "filename": "B00046.bin",
+      "size_bytes": 339474,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00046.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 631636,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 13.159,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 47,
+      "filename": "B00047.bin",
+      "size_bytes": 185307,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00047.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 366546,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 7.636,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 48,
+      "filename": "B00048.bin",
+      "size_bytes": 728075,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00048.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 1308416,
+          "loop_samples": 284416,
+          "loops": true,
+          "duration_s": 27.259,
+          "loop_s": 5.925
+        }
+      ]
+    },
+    {
+      "bgm_id": 49,
+      "filename": "B00049.bin",
+      "size_bytes": 1264801,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00049.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 2140928,
+          "loop_samples": 465280,
+          "loops": true,
+          "duration_s": 44.603,
+          "loop_s": 9.693
+        }
+      ]
+    },
+    {
+      "bgm_id": 50,
+      "filename": "B00050.bin",
+      "size_bytes": 3396433,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00050.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5993856,
+          "loop_samples": 299776,
+          "loops": true,
+          "duration_s": 124.872,
+          "loop_s": 6.245
+        }
+      ]
+    },
+    {
+      "bgm_id": 51,
+      "filename": "B00051.bin",
+      "size_bytes": 3850373,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00051.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6669696,
+          "loop_samples": 333696,
+          "loops": true,
+          "duration_s": 138.952,
+          "loop_s": 6.952
+        }
+      ]
+    },
+    {
+      "bgm_id": 52,
+      "filename": "B00052.bin",
+      "size_bytes": 1528891,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00052.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 2251904,
+          "loop_samples": 118528,
+          "loops": true,
+          "duration_s": 46.915,
+          "loop_s": 2.469
+        }
+      ]
+    },
+    {
+      "bgm_id": 53,
+      "filename": "B00053.bin",
+      "size_bytes": 2790586,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00053.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5025000,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 104.688,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 54,
+      "filename": "B00054.bin",
+      "size_bytes": 5587081,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00054.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8147597,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 169.742,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 55,
+      "filename": "B00055.bin",
+      "size_bytes": 5718570,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00055.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8645436,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 180.113,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 56,
+      "filename": "B00056.bin",
+      "size_bytes": 4620158,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00056.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8258507,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 172.052,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 57,
+      "filename": "B00057.bin",
+      "size_bytes": 3170488,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00057.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5793999,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 120.708,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 58,
+      "filename": "B00058.bin",
+      "size_bytes": 2102881,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00058.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3703373,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 77.154,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 59,
+      "filename": "B00059.bin",
+      "size_bytes": 3586815,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00059.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6479356,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 134.987,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 60,
+      "filename": "B00060.bin",
+      "size_bytes": 2188239,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00060.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3922851,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 81.726,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 61,
+      "filename": "B00061.bin",
+      "size_bytes": 3608383,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00061.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6517728,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 135.786,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 62,
+      "filename": "B00062.bin",
+      "size_bytes": 2093915,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00062.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3772727,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 78.598,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 63,
+      "filename": "B00063.bin",
+      "size_bytes": 3175124,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00063.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5837768,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 121.62,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 64,
+      "filename": "B00064.bin",
+      "size_bytes": 2943170,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00064.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4876800,
+          "loop_samples": 524800,
+          "loops": true,
+          "duration_s": 101.6,
+          "loop_s": 10.933
+        }
+      ]
+    },
+    {
+      "bgm_id": 65,
+      "filename": "B00065.bin",
+      "size_bytes": 3804530,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00065.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7134720,
+          "loop_samples": 2433152,
+          "loops": true,
+          "duration_s": 148.64,
+          "loop_s": 50.691
+        }
+      ]
+    },
+    {
+      "bgm_id": 66,
+      "filename": "B00066.bin",
+      "size_bytes": 3598632,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00066.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6439552,
+          "loop_samples": 384128,
+          "loops": true,
+          "duration_s": 134.157,
+          "loop_s": 8.003
+        }
+      ]
+    },
+    {
+      "bgm_id": 67,
+      "filename": "B00067.bin",
+      "size_bytes": 2195169,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00067.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3856256,
+          "loop_samples": 1180544,
+          "loops": true,
+          "duration_s": 80.339,
+          "loop_s": 24.595
+        }
+      ]
+    },
+    {
+      "bgm_id": 68,
+      "filename": "B00068.bin",
+      "size_bytes": 1892229,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00068.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3856640,
+          "loop_samples": 1216640,
+          "loops": true,
+          "duration_s": 80.347,
+          "loop_s": 25.347
+        }
+      ]
+    },
+    {
+      "bgm_id": 69,
+      "filename": "B00069.bin",
+      "size_bytes": 1967210,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00069.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3513344,
+          "loop_samples": 310016,
+          "loops": true,
+          "duration_s": 73.195,
+          "loop_s": 6.459
+        }
+      ]
+    },
+    {
+      "bgm_id": 70,
+      "filename": "B00070.bin",
+      "size_bytes": 3218006,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00070.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5835990,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 121.583,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 71,
+      "filename": "B00071.bin",
+      "size_bytes": 5761226,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00071.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7221504,
+          "loop_samples": 1396736,
+          "loops": true,
+          "duration_s": 150.448,
+          "loop_s": 29.099
+        }
+      ]
+    },
+    {
+      "bgm_id": 72,
+      "filename": "B00072.bin",
+      "size_bytes": 4475489,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00072.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6926208,
+          "loop_samples": 1166208,
+          "loops": true,
+          "duration_s": 144.296,
+          "loop_s": 24.296
+        }
+      ]
+    },
+    {
+      "bgm_id": 73,
+      "filename": "B00073.bin",
+      "size_bytes": 10152596,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00073.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 15315456,
+          "loop_samples": 627456,
+          "loops": true,
+          "duration_s": 319.072,
+          "loop_s": 13.072
+        }
+      ]
+    },
+    {
+      "bgm_id": 74,
+      "filename": "B00074.bin",
+      "size_bytes": 6179010,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00074.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 9255808,
+          "loop_samples": 423936,
+          "loops": true,
+          "duration_s": 192.829,
+          "loop_s": 8.832
+        }
+      ]
+    },
+    {
+      "bgm_id": 75,
+      "filename": "B00075.bin",
+      "size_bytes": 2320102,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00075.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 3208448,
+          "loop_samples": 30336,
+          "loops": true,
+          "duration_s": 66.843,
+          "loop_s": 0.632
+        }
+      ]
+    },
+    {
+      "bgm_id": 76,
+      "filename": "B00076.bin",
+      "size_bytes": 2784453,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00076.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4428160,
+          "loop_samples": 267904,
+          "loops": true,
+          "duration_s": 92.253,
+          "loop_s": 5.581
+        }
+      ]
+    },
+    {
+      "bgm_id": 77,
+      "filename": "B00077.bin",
+      "size_bytes": 4975744,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00077.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7607936,
+          "loop_samples": 560384,
+          "loops": true,
+          "duration_s": 158.499,
+          "loop_s": 11.675
+        }
+      ]
+    },
+    {
+      "bgm_id": 78,
+      "filename": "B00078.bin",
+      "size_bytes": 4834082,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00078.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7154432,
+          "loop_samples": 1313280,
+          "loops": true,
+          "duration_s": 149.051,
+          "loop_s": 27.36
+        }
+      ]
+    },
+    {
+      "bgm_id": 79,
+      "filename": "B00079.bin",
+      "size_bytes": 6934263,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00079.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 9942656,
+          "loop_samples": 726656,
+          "loops": true,
+          "duration_s": 207.139,
+          "loop_s": 15.139
+        }
+      ]
+    },
+    {
+      "bgm_id": 80,
+      "filename": "B00080.bin",
+      "size_bytes": 5294819,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00080.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7873664,
+          "loop_samples": 938112,
+          "loops": true,
+          "duration_s": 164.035,
+          "loop_s": 19.544
+        }
+      ]
+    },
+    {
+      "bgm_id": 81,
+      "filename": "B00081.bin",
+      "size_bytes": 6876620,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00081.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8343040,
+          "loop_samples": 190464,
+          "loops": true,
+          "duration_s": 173.813,
+          "loop_s": 3.968
+        }
+      ]
+    },
+    {
+      "bgm_id": 82,
+      "filename": "B00082.bin",
+      "size_bytes": 5267701,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00082.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7766144,
+          "loop_samples": 2815360,
+          "loops": true,
+          "duration_s": 161.795,
+          "loop_s": 58.653
+        }
+      ]
+    },
+    {
+      "bgm_id": 83,
+      "filename": "B00083.bin",
+      "size_bytes": 3737077,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00083.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5318144,
+          "loop_samples": 1112448,
+          "loops": true,
+          "duration_s": 110.795,
+          "loop_s": 23.176
+        }
+      ]
+    },
+    {
+      "bgm_id": 84,
+      "filename": "B00084.bin",
+      "size_bytes": 4757850,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00084.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6480384,
+          "loop_samples": 1296384,
+          "loops": true,
+          "duration_s": 135.008,
+          "loop_s": 27.008
+        }
+      ]
+    },
+    {
+      "bgm_id": 85,
+      "filename": "B00085.bin",
+      "size_bytes": 4566898,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00085.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6313728,
+          "loop_samples": 169728,
+          "loops": true,
+          "duration_s": 131.536,
+          "loop_s": 3.536
+        }
+      ]
+    },
+    {
+      "bgm_id": 86,
+      "filename": "B00086.bin",
+      "size_bytes": 5098933,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00086.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8431360,
+          "loop_samples": 152832,
+          "loops": true,
+          "duration_s": 175.653,
+          "loop_s": 3.184
+        }
+      ]
+    },
+    {
+      "bgm_id": 87,
+      "filename": "B00087.bin",
+      "size_bytes": 7035127,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00087.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 10487808,
+          "loop_samples": 314240,
+          "loops": true,
+          "duration_s": 218.496,
+          "loop_s": 6.547
+        }
+      ]
+    },
+    {
+      "bgm_id": 88,
+      "filename": "B00088.bin",
+      "size_bytes": 5648021,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00088.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 8888448,
+          "loop_samples": 248448,
+          "loops": true,
+          "duration_s": 185.176,
+          "loop_s": 5.176
+        }
+      ]
+    },
+    {
+      "bgm_id": 89,
+      "filename": "B00089.bin",
+      "size_bytes": 4715356,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00089.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6554752,
+          "loop_samples": 1405312,
+          "loops": true,
+          "duration_s": 136.557,
+          "loop_s": 29.277
+        }
+      ]
+    },
+    {
+      "bgm_id": 400,
+      "filename": "B00400.bin",
+      "size_bytes": 2421945,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00400.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4181228,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 87.109,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 401,
+      "filename": "B00401.bin",
+      "size_bytes": 5564674,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00401.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 10470589,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 218.137,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 402,
+      "filename": "B00402.bin",
+      "size_bytes": 2703732,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00402.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4735636,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 98.659,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 403,
+      "filename": "B00403.bin",
+      "size_bytes": 4672401,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00403.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7952000,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 165.667,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 404,
+      "filename": "B00404.bin",
+      "size_bytes": 1757473,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00404.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 2932692,
+          "loop_samples": 628692,
+          "loops": true,
+          "duration_s": 61.098,
+          "loop_s": 13.098
+        }
+      ]
+    },
+    {
+      "bgm_id": 405,
+      "filename": "B00405.bin",
+      "size_bytes": 1725444,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00405.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 2838481,
+          "loop_samples": 172696,
+          "loops": true,
+          "duration_s": 59.135,
+          "loop_s": 3.598
+        }
+      ]
+    },
+    {
+      "bgm_id": 406,
+      "filename": "B00406.bin",
+      "size_bytes": 3776810,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00406.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6241998,
+          "loop_samples": 637674,
+          "loops": true,
+          "duration_s": 130.042,
+          "loop_s": 13.285
+        }
+      ]
+    },
+    {
+      "bgm_id": 407,
+      "filename": "B00407.bin",
+      "size_bytes": 3340378,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00407.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5697001,
+          "loop_samples": 369002,
+          "loops": true,
+          "duration_s": 118.688,
+          "loop_s": 7.688
+        }
+      ]
+    },
+    {
+      "bgm_id": 408,
+      "filename": "B00408.bin",
+      "size_bytes": 4137835,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00408.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7136467,
+          "loop_samples": 553653,
+          "loops": true,
+          "duration_s": 148.676,
+          "loop_s": 11.534
+        }
+      ]
+    },
+    {
+      "bgm_id": 409,
+      "filename": "B00409.bin",
+      "size_bytes": 4337688,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00409.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7386756,
+          "loop_samples": 498853,
+          "loops": true,
+          "duration_s": 153.891,
+          "loop_s": 10.393
+        }
+      ]
+    },
+    {
+      "bgm_id": 410,
+      "filename": "B00410.bin",
+      "size_bytes": 3646237,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00410.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5991955,
+          "loop_samples": 430177,
+          "loops": true,
+          "duration_s": 124.832,
+          "loop_s": 8.962
+        }
+      ]
+    },
+    {
+      "bgm_id": 411,
+      "filename": "B00411.bin",
+      "size_bytes": 2736922,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00411.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 5100418,
+          "loop_samples": 0,
+          "loops": false,
+          "duration_s": 106.259,
+          "loop_s": 0.0
+        }
+      ]
+    },
+    {
+      "bgm_id": 412,
+      "filename": "B00412.bin",
+      "size_bytes": 552530,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00412.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 934699,
+          "loop_samples": 376153,
+          "loops": true,
+          "duration_s": 19.473,
+          "loop_s": 7.837
+        }
+      ]
+    },
+    {
+      "bgm_id": 413,
+      "filename": "B00413.bin",
+      "size_bytes": 802682,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00413.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 1385170,
+          "loop_samples": 547354,
+          "loops": true,
+          "duration_s": 28.858,
+          "loop_s": 11.403
+        }
+      ]
+    },
+    {
+      "bgm_id": 414,
+      "filename": "B00414.bin",
+      "size_bytes": 4404591,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00414.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7166521,
+          "loop_samples": 596521,
+          "loops": true,
+          "duration_s": 149.303,
+          "loop_s": 12.428
+        }
+      ]
+    },
+    {
+      "bgm_id": 415,
+      "filename": "B00415.bin",
+      "size_bytes": 2561709,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00415.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4618274,
+          "loop_samples": 339400,
+          "loops": true,
+          "duration_s": 96.214,
+          "loop_s": 7.071
+        }
+      ]
+    },
+    {
+      "bgm_id": 416,
+      "filename": "B00416.bin",
+      "size_bytes": 3914016,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00416.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6643970,
+          "loop_samples": 988697,
+          "loops": true,
+          "duration_s": 138.416,
+          "loop_s": 20.598
+        }
+      ]
+    },
+    {
+      "bgm_id": 417,
+      "filename": "B00417.bin",
+      "size_bytes": 4885312,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00417.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7918185,
+          "loop_samples": 562029,
+          "loops": true,
+          "duration_s": 164.962,
+          "loop_s": 11.709
+        }
+      ]
+    },
+    {
+      "bgm_id": 418,
+      "filename": "B00418.bin",
+      "size_bytes": 2870384,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00418.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4710465,
+          "loop_samples": 344991,
+          "loops": true,
+          "duration_s": 98.135,
+          "loop_s": 7.187
+        }
+      ]
+    },
+    {
+      "bgm_id": 419,
+      "filename": "B00419.bin",
+      "size_bytes": 2387511,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00419.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4254776,
+          "loop_samples": 414789,
+          "loops": true,
+          "duration_s": 88.641,
+          "loop_s": 8.641
+        }
+      ]
+    },
+    {
+      "bgm_id": 420,
+      "filename": "B00420.bin",
+      "size_bytes": 5089958,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00420.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 7861799,
+          "loop_samples": 1410599,
+          "loops": true,
+          "duration_s": 163.787,
+          "loop_s": 29.387
+        }
+      ]
+    },
+    {
+      "bgm_id": 421,
+      "filename": "B00421.bin",
+      "size_bytes": 3152050,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00421.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 4265186,
+          "loop_samples": 720928,
+          "loops": true,
+          "duration_s": 88.858,
+          "loop_s": 15.019
+        }
+      ]
+    },
+    {
+      "bgm_id": 422,
+      "filename": "B00422.bin",
+      "size_bytes": 3521746,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00422.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 6283945,
+          "loop_samples": 651946,
+          "loops": true,
+          "duration_s": 130.916,
+          "loop_s": 13.582
+        }
+      ]
+    },
+    {
+      "bgm_id": 423,
+      "filename": "B00423.bin",
+      "size_bytes": 6407400,
+      "format": "KOVS",
+      "stream_count": 1,
+      "streams": [
+        {
+          "label": "B00423.bin",
+          "channels": 2,
+          "sample_rate": 48000,
+          "total_samples": 9957933,
+          "loop_samples": 281133,
+          "loops": true,
+          "duration_s": 207.457,
+          "loop_s": 5.857
+        }
+      ]
+    }
+  ],
+  "bgm_titles_xl13": [
+    {
+      "xl13_idx": 12053,
+      "title": "SOLID STATE MIND"
+    },
+    {
+      "xl13_idx": 12054,
+      "title": "DESPERATE RUN"
+    },
+    {
+      "xl13_idx": 12055,
+      "title": "SILENT URGE"
+    },
+    {
+      "xl13_idx": 12056,
+      "title": "CAPRICIOUS WIND"
+    },
+    {
+      "xl13_idx": 12057,
+      "title": "CYCLONIZED TYPHOON"
+    },
+    {
+      "xl13_idx": 12058,
+      "title": "THE MOUNTAIN"
+    },
+    {
+      "xl13_idx": 12059,
+      "title": "SOLO"
+    },
+    {
+      "xl13_idx": 12060,
+      "title": "WITH VENGEANCE"
+    },
+    {
+      "xl13_idx": 12061,
+      "title": "STRONGHOLD"
+    },
+    {
+      "xl13_idx": 12062,
+      "title": "HOPEFUL PAIN"
+    },
+    {
+      "xl13_idx": 12063,
+      "title": "WHO IS JUSTICE?"
+    },
+    {
+      "xl13_idx": 12064,
+      "title": "RESTART"
+    },
+    {
+      "xl13_idx": 12065,
+      "title": "MIGHTY SWEEP"
+    },
+    {
+      "xl13_idx": 12066,
+      "title": "HEAVENLY STRIKE"
+    },
+    {
+      "xl13_idx": 12067,
+      "title": "UNINVITED GUEST"
+    },
+    {
+      "xl13_idx": 12068,
+      "title": "BEYOND THE DESTINY"
+    },
+    {
+      "xl13_idx": 12069,
+      "title": "THE INHERITED FANG"
+    },
+    {
+      "xl13_idx": 12070,
+      "title": "TRIO THE BERYL"
+    },
+    {
+      "xl13_idx": 12071,
+      "title": "QUIET HOWL"
+    },
+    {
+      "xl13_idx": 12072,
+      "title": "THE KING OF SADNESS -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12073,
+      "title": "THOUSAND SUNS -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12074,
+      "title": "WELCOME TO CHINA -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12075,
+      "title": "TROPICAL WARS"
+    },
+    {
+      "xl13_idx": 12076,
+      "title": "GOOD PUNCH"
+    },
+    {
+      "xl13_idx": 12077,
+      "title": "MASS ATTACK"
+    },
+    {
+      "xl13_idx": 12078,
+      "title": "QUIRK OF FATE"
+    },
+    {
+      "xl13_idx": 12079,
+      "title": "OVERDOSE"
+    },
+    {
+      "xl13_idx": 12080,
+      "title": "SMASH AND SMASH"
+    },
+    {
+      "xl13_idx": 12081,
+      "title": "SEVENTH JOURNEY"
+    },
+    {
+      "xl13_idx": 12082,
+      "title": "UPPER DRIVE"
+    },
+    {
+      "xl13_idx": 12083,
+      "title": "CHROMATIC DAMAGE"
+    },
+    {
+      "xl13_idx": 12084,
+      "title": "SO EXTREME"
+    },
+    {
+      "xl13_idx": 12085,
+      "title": "ARENA -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12086,
+      "title": "THEME OF LU BU -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12087,
+      "title": "DEEP BLUE I.History"
+    },
+    {
+      "xl13_idx": 12088,
+      "title": "DEEP BLUE II.Introduction"
+    },
+    {
+      "xl13_idx": 12089,
+      "title": "DEEP BLUE III.Silence"
+    },
+    {
+      "xl13_idx": 12090,
+      "title": "DEEP BLUE IV.Pathetic"
+    },
+    {
+      "xl13_idx": 12091,
+      "title": "DEEP BLUE V.Crossroads"
+    },
+    {
+      "xl13_idx": 12092,
+      "title": "WARM RED I.History"
+    },
+    {
+      "xl13_idx": 12093,
+      "title": "WARM RED II.Introduction"
+    },
+    {
+      "xl13_idx": 12094,
+      "title": "WARM RED III.Silence"
+    },
+    {
+      "xl13_idx": 12095,
+      "title": "WARM RED IV.Pathetic"
+    },
+    {
+      "xl13_idx": 12096,
+      "title": "WARM RED V.Crossroads"
+    },
+    {
+      "xl13_idx": 12097,
+      "title": "HUMANE GREEN I.History"
+    },
+    {
+      "xl13_idx": 12098,
+      "title": "HUMANE GREEN II.Introduction"
+    },
+    {
+      "xl13_idx": 12099,
+      "title": "HUMANE GREEN III.Silence"
+    },
+    {
+      "xl13_idx": 12100,
+      "title": "HUMANE GREEN IV.Pathetic"
+    },
+    {
+      "xl13_idx": 12101,
+      "title": "HUMANE GREEN V.Crossroads"
+    },
+    {
+      "xl13_idx": 12102,
+      "title": "ALTERED BLUE I.History"
+    },
+    {
+      "xl13_idx": 12103,
+      "title": "ALTERED BLUE II.Introduction"
+    },
+    {
+      "xl13_idx": 12104,
+      "title": "ALTERED BLUE III.Silence"
+    },
+    {
+      "xl13_idx": 12105,
+      "title": "ALTERED BLUE IV.Pathetic"
+    },
+    {
+      "xl13_idx": 12106,
+      "title": "ALTERED BLUE V.Crossroads"
+    },
+    {
+      "xl13_idx": 12107,
+      "title": "KINGDOM -Daytime-"
+    },
+    {
+      "xl13_idx": 12108,
+      "title": "KINGDOM -Night-"
+    },
+    {
+      "xl13_idx": 12109,
+      "title": "JAPANESQUE -Daytime-"
+    },
+    {
+      "xl13_idx": 12110,
+      "title": "JAPANESQUE -Night-"
+    },
+    {
+      "xl13_idx": 12111,
+      "title": "FINAL GAME"
+    },
+    {
+      "xl13_idx": 12112,
+      "title": "VICTORY JUBILEE -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12113,
+      "title": "IN CONCLUSION -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12114,
+      "title": "DEATHBLOW -DW 7th MIX-"
+    },
+    {
+      "xl13_idx": 12115,
+      "title": "TOUCH THE NEW WORLD"
+    },
+    {
+      "xl13_idx": 12116,
+      "title": "SEQUENCE START"
+    },
+    {
+      "xl13_idx": 12117,
+      "title": "SCROLLS"
+    },
+    {
+      "xl13_idx": 12118,
+      "title": "TALESBOX"
+    },
+    {
+      "xl13_idx": 12119,
+      "title": "A TRIUMPHANT RETURN"
+    },
+    {
+      "xl13_idx": 12120,
+      "title": "FAN THE FLAMES"
+    },
+    {
+      "xl13_idx": 12121,
+      "title": "Arashigaoka"
+    },
+    {
+      "xl13_idx": 12122,
+      "title": "Seiro -CIRCUIT-"
+    },
+    {
+      "xl13_idx": 12123,
+      "title": "ALL TOGETHER"
+    },
+    {
+      "xl13_idx": 12124,
+      "title": "BE SATISFIED"
+    },
+    {
+      "xl13_idx": 12125,
+      "title": "MAKE A DECISION"
+    },
+    {
+      "xl13_idx": 12126,
+      "title": "BANQUET"
+    },
+    {
+      "xl13_idx": 12127,
+      "title": "BE HOPEFUL"
+    },
+    {
+      "xl13_idx": 12128,
+      "title": "MAKE A FRESH RESOLVE"
+    },
+    {
+      "xl13_idx": 12129,
+      "title": "TWO SIDES"
+    },
+    {
+      "xl13_idx": 12130,
+      "title": "AS ALWAYS"
+    },
+    {
+      "xl13_idx": 12131,
+      "title": "IN PREPARATION"
+    },
+    {
+      "xl13_idx": 12132,
+      "title": "TO CALM"
+    },
+    {
+      "xl13_idx": 12133,
+      "title": "DEATH OF A HERO"
+    },
+    {
+      "xl13_idx": 12138,
+      "title": "GREAT RED SPIRIT"
+    },
+    {
+      "xl13_idx": 12139,
+      "title": "CHAOTIC FIELD"
+    },
+    {
+      "xl13_idx": 12140,
+      "title": "STRUGGLE FOR EXISTENCE"
+    },
+    {
+      "xl13_idx": 12141,
+      "title": "INTERCEPTOR"
+    },
+    {
+      "xl13_idx": 12142,
+      "title": "AGAINST ALL ODDS"
+    },
+    {
+      "xl13_idx": 12143,
+      "title": "ENDLESS FIGHT"
+    },
+    {
+      "xl13_idx": 12144,
+      "title": "ORIENTAL RUSH"
+    },
+    {
+      "xl13_idx": 12145,
+      "title": "A GREAT GIANT"
+    },
+    {
+      "xl13_idx": 12146,
+      "title": "HEAVY GAUGE"
+    },
+    {
+      "xl13_idx": 12147,
+      "title": "THE CREST OF THIRST"
+    },
+    {
+      "xl13_idx": 12148,
+      "title": "MY BAD FELLOW"
+    },
+    {
+      "xl13_idx": 12149,
+      "title": "THE MEN OF INTELLIGENCE"
+    },
+    {
+      "xl13_idx": 12150,
+      "title": "GAIN MOMENTUM"
+    },
+    {
+      "xl13_idx": 12151,
+      "title": "IGNITION"
+    },
+    {
+      "xl13_idx": 12152,
+      "title": "THE WOMAN FROM HELL"
+    },
+    {
+      "xl13_idx": 12153,
+      "title": "THE WALL OF FATE"
+    },
+    {
+      "xl13_idx": 12154,
+      "title": "IN FULL BLOOM"
+    },
+    {
+      "xl13_idx": 12155,
+      "title": "DESPERATE SCHEME"
+    },
+    {
+      "xl13_idx": 12156,
+      "title": "THE CALM TROPICS"
+    }
+  ],
+  "fmv": [
+    {
+      "fmv_id": 0,
+      "h_file": "H00000.bin",
+      "h_size_bytes": 1148560,
+      "m_file": "M00000.bin",
+      "m_size_bytes": 688072,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12601,
+      "title_sc": "TECMO KOEI GAMES Logo",
+      "title_tc": "TECMO KOEI GAMES Logo"
+    },
+    {
+      "fmv_id": 1,
+      "h_file": "H00001.bin",
+      "h_size_bytes": 1370575,
+      "m_file": "M00001.bin",
+      "m_size_bytes": 770296,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12602,
+      "title_sc": "ω－FORCE Logo",
+      "title_tc": "ω－FORCE Logo"
+    },
+    {
+      "fmv_id": 2,
+      "h_file": "H00002.bin",
+      "h_size_bytes": 105096085,
+      "m_file": "M00002.bin",
+      "m_size_bytes": 30192778,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12603,
+      "title_sc": "开场",
+      "title_tc": "開場"
+    },
+    {
+      "fmv_id": 3,
+      "h_file": "H00003.bin",
+      "h_size_bytes": 202350325,
+      "m_file": "M00003.bin",
+      "m_size_bytes": 49822325,
+      "j_file": "J00003.bin",
+      "j_size_bytes": 4626431,
+      "xl13_idx": 12604,
+      "title_sc": "力量与真理",
+      "title_tc": "力量與真理"
+    },
+    {
+      "fmv_id": 4,
+      "h_file": "H00004.bin",
+      "h_size_bytes": 127982037,
+      "m_file": "M00004.bin",
+      "m_size_bytes": 37918037,
+      "j_file": "J00004.bin",
+      "j_size_bytes": 3458765,
+      "xl13_idx": 12605,
+      "title_sc": "至宝的力量",
+      "title_tc": "至寶的力量"
+    },
+    {
+      "fmv_id": 5,
+      "h_file": "H00005.bin",
+      "h_size_bytes": 122157869,
+      "m_file": "M00005.bin",
+      "m_size_bytes": 31781869,
+      "j_file": "J00005.bin",
+      "j_size_bytes": 2792702,
+      "xl13_idx": 12606,
+      "title_sc": "改朝换代",
+      "title_tc": "改朝換代"
+    },
+    {
+      "fmv_id": 6,
+      "h_file": "H00006.bin",
+      "h_size_bytes": 139917989,
+      "m_file": "M00006.bin",
+      "m_size_bytes": 36277989,
+      "j_file": "J00006.bin",
+      "j_size_bytes": 3277859,
+      "xl13_idx": 12607,
+      "title_sc": "逝去的时代",
+      "title_tc": "逝去的時代"
+    },
+    {
+      "fmv_id": 7,
+      "h_file": "H00007.bin",
+      "h_size_bytes": 119541881,
+      "m_file": "M00007.bin",
+      "m_size_bytes": 31629881,
+      "j_file": "J00007.bin",
+      "j_size_bytes": 2825594,
+      "xl13_idx": 12608,
+      "title_sc": "江山如画",
+      "title_tc": "江山如畫"
+    },
+    {
+      "fmv_id": 8,
+      "h_file": "H00008.bin",
+      "h_size_bytes": 51429791,
+      "m_file": "M00008.bin",
+      "m_size_bytes": 24917791,
+      "j_file": "J00008.bin",
+      "j_size_bytes": 2472005,
+      "xl13_idx": 12609,
+      "title_sc": "天下二分之计",
+      "title_tc": "天下二分之計"
+    },
+    {
+      "fmv_id": 9,
+      "h_file": "H00009.bin",
+      "h_size_bytes": 111093845,
+      "m_file": "M00009.bin",
+      "m_size_bytes": 30093845,
+      "j_file": "J00009.bin",
+      "j_size_bytes": 2702249,
+      "xl13_idx": 12610,
+      "title_sc": "遥想天下之姿",
+      "title_tc": "遙想天下之姿"
+    },
+    {
+      "fmv_id": 10,
+      "h_file": "H00010.bin",
+      "h_size_bytes": 73629593,
+      "m_file": "M00010.bin",
+      "m_size_bytes": 19493593,
+      "j_file": "J00010.bin",
+      "j_size_bytes": 1699043,
+      "xl13_idx": 12611,
+      "title_sc": "猛虎群集",
+      "title_tc": "猛虎群集"
+    },
+    {
+      "fmv_id": 11,
+      "h_file": "H00011.bin",
+      "h_size_bytes": 113405953,
+      "m_file": "M00011.bin",
+      "m_size_bytes": 33813953,
+      "j_file": "J00011.bin",
+      "j_size_bytes": 3121622,
+      "xl13_idx": 12612,
+      "title_sc": "吴帝诞生",
+      "title_tc": "吳帝誕生"
+    },
+    {
+      "fmv_id": 12,
+      "h_file": "H00012.bin",
+      "h_size_bytes": 135181941,
+      "m_file": "M00012.bin",
+      "m_size_bytes": 35293941,
+      "j_file": "J00012.bin",
+      "j_size_bytes": 3088730,
+      "xl13_idx": 12613,
+      "title_sc": "代代相传的利爪",
+      "title_tc": "代代相傳的利爪"
+    },
+    {
+      "fmv_id": 13,
+      "h_file": "H00013.bin",
+      "h_size_bytes": 96237971,
+      "m_file": "M00013.bin",
+      "m_size_bytes": 33621971,
+      "j_file": "J00013.bin",
+      "j_size_bytes": 3179183,
+      "xl13_idx": 12614,
+      "title_sc": "共得新天下",
+      "title_tc": "共得新天下"
+    },
+    {
+      "fmv_id": 14,
+      "h_file": "H00014.bin",
+      "h_size_bytes": 81157641,
+      "m_file": "M00014.bin",
+      "m_size_bytes": 21085641,
+      "j_file": "J00014.bin",
+      "j_size_bytes": 1871726,
+      "xl13_idx": 12615,
+      "title_sc": "乱世的新娘",
+      "title_tc": "亂世的新娘"
+    },
+    {
+      "fmv_id": 15,
+      "h_file": "H00015.bin",
+      "h_size_bytes": 107877797,
+      "m_file": "M00015.bin",
+      "m_size_bytes": 27077797,
+      "j_file": "J00015.bin",
+      "j_size_bytes": 2504897,
+      "xl13_idx": 12616,
+      "title_sc": "浩浩长空",
+      "title_tc": "浩浩長空"
+    },
+    {
+      "fmv_id": 16,
+      "h_file": "H00016.bin",
+      "h_size_bytes": 78749797,
+      "m_file": "M00016.bin",
+      "m_size_bytes": 27349797,
+      "j_file": "J00016.bin",
+      "j_size_bytes": 2504897,
+      "xl13_idx": 12617,
+      "title_sc": "割恩断义",
+      "title_tc": "割恩斷義"
+    },
+    {
+      "fmv_id": 17,
+      "h_file": "H00017.bin",
+      "h_size_bytes": 128630067,
+      "m_file": "M00017.bin",
+      "m_size_bytes": 36662067,
+      "j_file": "J00017.bin",
+      "j_size_bytes": 3557441,
+      "xl13_idx": 12618,
+      "title_sc": "仁君之死",
+      "title_tc": "仁君之死"
+    },
+    {
+      "fmv_id": 18,
+      "h_file": "H00018.bin",
+      "h_size_bytes": 68725629,
+      "m_file": "M00018.bin",
+      "m_size_bytes": 20133629,
+      "j_file": "J00018.bin",
+      "j_size_bytes": 1814165,
+      "xl13_idx": 12619,
+      "title_sc": "仁德之世",
+      "title_tc": "仁德之世"
+    },
+    {
+      "fmv_id": 19,
+      "h_file": "H00019.bin",
+      "h_size_bytes": 140845983,
+      "m_file": "M00019.bin",
+      "m_size_bytes": 36517983,
+      "j_file": "J00019.bin",
+      "j_size_bytes": 3220298,
+      "xl13_idx": 12620,
+      "title_sc": "光明盛世",
+      "title_tc": "光明盛世"
+    },
+    {
+      "fmv_id": 20,
+      "h_file": "H00020.bin",
+      "h_size_bytes": 93045965,
+      "m_file": "M00020.bin",
+      "m_size_bytes": 32501965,
+      "j_file": "J00020.bin",
+      "j_size_bytes": 3162737,
+      "xl13_idx": 12621,
+      "title_sc": "智者勇退",
+      "title_tc": "智者勇退"
+    },
+    {
+      "fmv_id": 21,
+      "h_file": "H00021.bin",
+      "h_size_bytes": 99221809,
+      "m_file": "M00021.bin",
+      "m_size_bytes": 28349809,
+      "j_file": "J00021.bin",
+      "j_size_bytes": 2554235,
+      "xl13_idx": 12622,
+      "title_sc": "司马氏崭露头角",
+      "title_tc": "司馬氏嶄露頭角"
+    },
+    {
+      "fmv_id": 22,
+      "h_file": "H00022.bin",
+      "h_size_bytes": 112502013,
+      "m_file": "M00022.bin",
+      "m_size_bytes": 36478013,
+      "j_file": "J00022.bin",
+      "j_size_bytes": 3368312,
+      "xl13_idx": 12623,
+      "title_sc": "河面残照",
+      "title_tc": "河面殘照"
+    },
+    {
+      "fmv_id": 23,
+      "h_file": "H00023.bin",
+      "h_size_bytes": 97333779,
+      "m_file": "M00023.bin",
+      "m_size_bytes": 26117779,
+      "j_file": "J00023.bin",
+      "j_size_bytes": 2422667,
+      "xl13_idx": 12624,
+      "title_sc": "天命遥远",
+      "title_tc": "天命遙遠"
+    },
+    {
+      "fmv_id": 24,
+      "h_file": "H00024.bin",
+      "h_size_bytes": 60677845,
+      "m_file": "M00024.bin",
+      "m_size_bytes": 25589845,
+      "j_file": "J00024.bin",
+      "j_size_bytes": 2702249,
+      "xl13_idx": 12625,
+      "title_sc": "睿智哄笑",
+      "title_tc": "睿智哄笑"
+    },
+    {
+      "fmv_id": 25,
+      "h_file": "H00025.bin",
+      "h_size_bytes": 104637911,
+      "m_file": "M00025.bin",
+      "m_size_bytes": 30541911,
+      "j_file": "J00025.bin",
+      "j_size_bytes": 2940716,
+      "xl13_idx": 12626,
+      "title_sc": "超越天命",
+      "title_tc": "超越天命"
+    },
+    {
+      "fmv_id": 26,
+      "h_file": "H00026.bin",
+      "h_size_bytes": 168059992,
+      "m_file": "M00026.bin",
+      "m_size_bytes": 47658826,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12627,
+      "title_sc": "魏・结局（史实）",
+      "title_tc": "魏‧結局（史實）"
+    },
+    {
+      "fmv_id": 27,
+      "h_file": "H00027.bin",
+      "h_size_bytes": 167385706,
+      "m_file": "M00027.bin",
+      "m_size_bytes": 47658826,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12628,
+      "title_sc": "吴・结局（史实）",
+      "title_tc": "吳‧結局（史實）"
+    },
+    {
+      "fmv_id": 28,
+      "h_file": "H00028.bin",
+      "h_size_bytes": 166933441,
+      "m_file": "M00028.bin",
+      "m_size_bytes": 47667049,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12629,
+      "title_sc": "蜀・结局（史实）",
+      "title_tc": "蜀‧結局（史實）"
+    },
+    {
+      "fmv_id": 29,
+      "h_file": "H00029.bin",
+      "h_size_bytes": 168783616,
+      "m_file": "M00029.bin",
+      "m_size_bytes": 47667049,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12630,
+      "title_sc": "晋・结局（史实）",
+      "title_tc": "晉‧結局（史實）"
+    },
+    {
+      "fmv_id": 30,
+      "h_file": "H00030.bin",
+      "h_size_bytes": 163734772,
+      "m_file": "M00030.bin",
+      "m_size_bytes": 50536954,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12631,
+      "title_sc": "魏・结局（假想）",
+      "title_tc": "魏‧結局（ＩＦ）"
+    },
+    {
+      "fmv_id": 31,
+      "h_file": "H00031.bin",
+      "h_size_bytes": 164376166,
+      "m_file": "M00031.bin",
+      "m_size_bytes": 50717860,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12632,
+      "title_sc": "吴・结局（假想）",
+      "title_tc": "吳‧結局（ＩＦ）"
+    },
+    {
+      "fmv_id": 32,
+      "h_file": "H00032.bin",
+      "h_size_bytes": 160388011,
+      "m_file": "M00032.bin",
+      "m_size_bytes": 50800090,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12633,
+      "title_sc": "蜀・结局（假想）",
+      "title_tc": "蜀‧結局（ＩＦ）"
+    },
+    {
+      "fmv_id": 33,
+      "h_file": "H00033.bin",
+      "h_size_bytes": 160379788,
+      "m_file": "M00033.bin",
+      "m_size_bytes": 50306710,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12634,
+      "title_sc": "晋・结局（假想）",
+      "title_tc": "晉‧結局（ＩＦ）"
+    },
+    {
+      "fmv_id": 34,
+      "h_file": "H00034.bin",
+      "h_size_bytes": 178569004,
+      "m_file": "M00034.bin",
+      "m_size_bytes": 50323096,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12635,
+      "title_sc": "将星・结局",
+      "title_tc": "將星‧結局"
+    },
+    {
+      "fmv_id": 36,
+      "h_file": "H00036.bin",
+      "h_size_bytes": 83839504,
+      "m_file": "M00036.bin",
+      "m_size_bytes": 24617458,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12637,
+      "title_sc": "猛将传开场",
+      "title_tc": "猛將傳開場"
+    },
+    {
+      "fmv_id": 37,
+      "h_file": "H00037.bin",
+      "h_size_bytes": 113621845,
+      "m_file": "M00037.bin",
+      "m_size_bytes": 29149845,
+      "j_file": "J00037.bin",
+      "j_size_bytes": 2685803,
+      "xl13_idx": 12638,
+      "title_sc": "武威的牙城中",
+      "title_tc": "武威的牙城中"
+    },
+    {
+      "fmv_id": 38,
+      "h_file": "H00038.bin",
+      "h_size_bytes": 94341719,
+      "m_file": "M00038.bin",
+      "m_size_bytes": 24677719,
+      "j_file": "J00038.bin",
+      "j_size_bytes": 2184200,
+      "xl13_idx": 12639,
+      "title_sc": "带来战祸之人",
+      "title_tc": "帶來戰禍之人"
+    },
+    {
+      "fmv_id": 39,
+      "h_file": "H00039.bin",
+      "h_size_bytes": 132686607,
+      "m_file": "M00039.bin",
+      "m_size_bytes": 59630607,
+      "j_file": "J00039.bin",
+      "j_size_bytes": 5744759,
+      "xl13_idx": 12640,
+      "title_sc": "梦之涯",
+      "title_tc": "夢之涯"
+    },
+    {
+      "fmv_id": 40,
+      "h_file": "H00040.bin",
+      "h_size_bytes": 177990223,
+      "m_file": "M00040.bin",
+      "m_size_bytes": 46710223,
+      "j_file": "J00040.bin",
+      "j_size_bytes": 4190612,
+      "xl13_idx": 12641,
+      "title_sc": "通天刃",
+      "title_tc": "通天刃"
+    },
+    {
+      "fmv_id": 41,
+      "h_file": "H00041.bin",
+      "h_size_bytes": 122198151,
+      "m_file": "M00041.bin",
+      "m_size_bytes": 42878151,
+      "j_file": "J00041.bin",
+      "j_size_bytes": 3919253,
+      "xl13_idx": 12642,
+      "title_sc": "赞颂孤影",
+      "title_tc": "讚頌孤影"
+    },
+    {
+      "fmv_id": 42,
+      "h_file": "H00042.bin",
+      "h_size_bytes": 75805797,
+      "m_file": "M00042.bin",
+      "m_size_bytes": 26917797,
+      "j_file": "J00042.bin",
+      "j_size_bytes": 2496674,
+      "xl13_idx": 12643,
+      "title_sc": "肩负未来之人",
+      "title_tc": "肩負未來之人"
+    },
+    {
+      "fmv_id": 43,
+      "h_file": "H00043.bin",
+      "h_size_bytes": 66549647,
+      "m_file": "M00043.bin",
+      "m_size_bytes": 21349647,
+      "j_file": "J00043.bin",
+      "j_size_bytes": 1912841,
+      "xl13_idx": 12644,
+      "title_sc": "遥忆桃园",
+      "title_tc": "遙憶桃園"
+    },
+    {
+      "fmv_id": 44,
+      "h_file": "H00044.bin",
+      "h_size_bytes": 142982175,
+      "m_file": "M00044.bin",
+      "m_size_bytes": 43046175,
+      "j_file": "J00044.bin",
+      "j_size_bytes": 4017929,
+      "xl13_idx": 12645,
+      "title_sc": "毅然的终焉",
+      "title_tc": "毅然的終焉"
+    },
+    {
+      "fmv_id": 45,
+      "h_file": "H00045.bin",
+      "h_size_bytes": 165428632,
+      "m_file": "M00045.bin",
+      "m_size_bytes": 47560150,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12646,
+      "title_sc": "吕布・结局",
+      "title_tc": "呂布‧結局"
+    },
+    {
+      "fmv_id": 46,
+      "h_file": "H00046.bin",
+      "h_size_bytes": 159697279,
+      "m_file": "M00046.bin",
+      "m_size_bytes": 50816536,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12647,
+      "title_sc": "吕布・结局（假想）",
+      "title_tc": "呂布‧結局（ＩＦ）"
+    },
+    {
+      "fmv_id": 47,
+      "h_file": "H00047.bin",
+      "h_size_bytes": 174630145,
+      "m_file": "M00047.bin",
+      "m_size_bytes": 48703123,
+      "j_file": null,
+      "j_size_bytes": 0,
+      "xl13_idx": 12648,
+      "title_sc": "将星・结局２",
+      "title_tc": "將星‧結局２"
+    }
+  ],
+  "fmv_missing_slots": [
+    {
+      "fmv_id": 35,
+      "expected_h_file": "H00035.bin",
+      "xl13_idx": 12636,
+      "title_sc": "游戏预告",
+      "title_tc": "ＧＡＭＥ　ＰＲＥＶＩＥＷＳ"
+    }
+  ]
+}

@@ -53,7 +53,7 @@
   - **边界**：新 `host_pc/dw8_det_runtime.{h,c}`、`tests/host_determinism_test.c`；`#ifdef DW8_TEST_AUTOMATION` 改 `main.c:326-389`、`misc_win32_shim.c:446-452`、`kernel32_shim.c:3325-3372`、`vcomp_shim.c`、`d3d9_shim.c:5380`、`faudio_backend.c`、`dshow_shim.c:253`、`dw8_telemetry.c`。
   - **DoD**：5 Win32 时钟+`dshow_now_ns()` 走 `+16.6667ms` 与微步进；`faudio_backend.c` 于 `Present` 按 `800` 样本/帧同步排空 `OnBufferEnd`/`OnStreamEnd`；冻结 `dw8_telemetry.c` `250ms` 调档；播种 `0x00AAF1B4`/`0x00A21654`/`0x00A217D8` 与 `[ptd+0x14]`（驱动 `__thiscall` `L_00586B60` 实例一致）；`S3` 双跑 `fnv1a64` **`0` 分叉**；**双盲**：第 `500` 帧扰动报 `first_divergent_frame==500`。
 
-- [ ] **`M3.4`：离线全量语料 100% 扫描与权威 ID 真值表抽取（`WP-C3` | `P0-06b` §8.1, `P2-11`）**
+- [x] **`M3.4`：离线全量语料 100% 扫描与权威 ID 真值表抽取（`WP-C3` | `P0-06b` §8.1, `P2-11`）** *(2026-12-28 PASS：`10,144` LINKDATA+`12,137` DPK+`125` FMV(`94/94` 三帧单调 `0` NOPTS)+`110` BGM(`128` 流) `corrupt==0`；抽 `82` 武将/`82` 武器/`322` 关/`21` DLC/`110` BGM/`47H` FMV+`316869E.bin`；双盲 `14/14 OK`)*
   - **边界**：新 `tools/sim/{scan_dw8_full_corpus,extract_dw8_id_tables,test_corpus_scanner}.py`、`tests/fixtures/dw8_canonical_ids.json`。
   - **DoD**：验 `10,144` `LINKDATA` 非空项与 `12,137` `.dpk`（含 `316869E.bin`）`corrupt==0`；FFmpeg 解 `47 H*+47 M*+31 J*` 首/中/尾帧（PTS 单调、无削顶）；验 `110` `B*.bin` 循环点；产 `Stages/Officers(82)/Weapons(82)/DLC(21)/BGM(110)/FMV(47)` ID 表；**双盲**：坏 zlib/PTS 倒退/越界循环点 100% 拦。
 
