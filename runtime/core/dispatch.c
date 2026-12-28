@@ -7,8 +7,10 @@
 #include "dw8_abi.h"
 #include "mem.h"
 #include "../d3d9_bridge/ui_glyphs.h"
+#include "../win32/seh_unwinder.h"
 
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +19,13 @@
 uint32_t g_dw8_force_orig = 0u;
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((weak)) extern void dw8_register_seh_shims(void);
-__attribute__((weak)) extern void dw8_crt_neon_memcpy(CPU *c);
+__attribute__((weak)) extern void  dw8_register_seh_shims(void);
+__attribute__((weak)) extern void  dw8_seh_push_frame(dw8_seh_frame_t *frame,
+                                                      uint32_t target_frame, uint32_t target_ip);
+__attribute__((weak)) extern void  dw8_seh_pop_frame(dw8_seh_frame_t *frame);
+__attribute__((weak)) extern void *dw8_crash_get_active_cpu(void);
+__attribute__((weak)) extern void  dw8_crash_set_active_cpu(void *cpu_ptr);
+__attribute__((weak)) extern void  dw8_crt_neon_memcpy(CPU *c);
 __attribute__((weak)) extern void dw8_crt_neon_memmove(CPU *c);
 __attribute__((weak)) extern void dw8_crt_neon_memset(CPU *c);
 __attribute__((weak)) extern void L_005B1DD0_orig(CPU *c);
@@ -636,6 +643,11 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
         }
     }
 
+    /* Host/SEH return sentinels pushed onto guest stacks (0x0EFF00E0, 0x0EFFFFF0..0x0EFFFFFE) */
+    if (target_va == 0x0EFF00E0u || (target_va >= 0x0EFFFFF0u && target_va <= 0x0EFFFFFEu)) {
+        return;
+    }
+
     /* Check dynamic dw8_hooks override even if VA is absent from g_fn_table */
     {
         dw8_lifted_fn hook = resolve_with_hooks(target_va, NULL);
@@ -695,6 +707,81 @@ void dispatch(CPU *c, uint32_t target_va) {
 
 void dispatch_jmp(CPU *c, uint32_t target_va) {
     dispatch(c, target_va);
+}
+
+/*
+ * Protected SEH dispatch boundary (`RT-C02`):
+ *  - Pushes an active `dw8_seh_frame_t` onto `g_tls_seh_top` ONLY for the
+ *    duration of this protected call (unprotected `dispatch()` keeps
+ *    `g_tls_seh_top == NULL` so regular crashes pass straight to libsigchain).
+ *  - Supports `EXECUTE_HANDLER` (returns 1), `RtlUnwind` (returns 2), and
+ *    `CONTINUE_EXECUTION` with modified `ctx.Eip` / GPR / XMM / MXCSR
+ *    (`sj == 3`, re-arming `setjmp` and dispatching updated `c->eip`).
+ */
+DW8_NOINLINE int dw8_dispatch_seh_protected(CPU *c, uint32_t entry_va,
+                                            uint32_t target_frame, uint32_t target_ip,
+                                            uint32_t *out_exc_code) {
+    if (!c) return -1;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_seh_push_frame == 0u || (uintptr_t)dw8_seh_pop_frame == 0u) {
+        c->eip = entry_va;
+        dispatch(c, entry_va);
+        if (out_exc_code) *out_exc_code = 0u;
+        return 0;
+    }
+#endif
+    void * volatile prev_cpu = NULL;
+    volatile int had_crash_api = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_get_active_cpu != 0u && (uintptr_t)dw8_crash_set_active_cpu != 0u) {
+        had_crash_api = 1;
+        prev_cpu = dw8_crash_get_active_cpu();
+        dw8_crash_set_active_cpu(c);
+    }
+#endif
+
+    dw8_x28_ensure_base();
+
+    dw8_seh_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+    dw8_seh_push_frame(&frame, target_frame, target_ip);
+
+    volatile uint32_t cur_va = entry_va;
+    volatile int result = 0;
+
+reenter_protected:
+    {
+        int sj = setjmp(frame.jb);
+        if (sj == 0) {
+            c->eip = cur_va;
+            dispatch(c, cur_va);
+            result = 0;
+        } else if (sj == 3) {
+            /* DW8_SEH_LONGJMP_CONTINUE: handler returned CONTINUE_EXECUTION */
+            dw8_x28_ensure_base();
+            cur_va = c->eip;
+            goto reenter_protected;
+        } else {
+            /* sj == 1 (EXECUTE_HANDLER / host catch) or sj == 2 (RtlUnwind) */
+            dw8_x28_ensure_base();
+            if (sj == 2) {
+                c->eax = frame.return_value;
+            }
+            result = sj;
+        }
+    }
+
+    uint32_t exc = frame.exception_code;
+    dw8_seh_pop_frame(&frame);
+#if defined(__GNUC__) || defined(__clang__)
+    if (had_crash_api) {
+        dw8_crash_set_active_cpu(prev_cpu);
+    }
+#endif
+    if (out_exc_code) {
+        *out_exc_code = exc;
+    }
+    return result;
 }
 
 static int ic_try_fill(dw8_ic_slot_t *slot, uint32_t target_va, dw8_lifted_fn fn) {

@@ -53,11 +53,31 @@ void     dw8_crash_register_own_thread(const char *thread_name);
 void     dw8_crash_set_guest_mem_base(void *mem_base);
 void     dw8_crash_set_telemetry_source_str(const char *src_name);
 void     dw8_crash_set_active_cpu(void *cpu_ptr);
+void    *dw8_crash_get_active_cpu(void);
 void     dw8_crash_update_game_snapshot(uint32_t frame, uint32_t world_va, uint32_t col_va);
 void     dw8_crash_record_vfs_open(uint32_t linkdata_id);
 void     dw8_crash_record_gfx_op(uint32_t op_tag, uint32_t arg0, uint32_t arg1);
 void     dw8_crash_register_vk_breadcrumbs(const void *gpu_slots, uint32_t slot_count,
                                            const void *cpu_draw_ring, uint32_t draw_ring_cap);
+
+/* Lock-free SEH signal-trampoline bridge (RT-C02: zero -ffixed-x28 / libsigchain-safe) */
+typedef struct {
+    int      sig;
+    int      si_code;
+    uint32_t fault_guest_va;
+    uint32_t access_type;    /* 0 = read, 1 = write, 8 = execute */
+    uint64_t orig_host_pc;
+    uint64_t orig_host_sp;
+} dw8_seh_sig_handoff_t;
+
+void     dw8_crash_register_seh_recovery_stub(uintptr_t stub_pc);
+void     dw8_crash_publish_safeseh_snapshot(const uint32_t *sorted_vas, uint32_t count, int enabled);
+void     dw8_crash_set_seh_frame_top(void *frame_top);
+void    *dw8_crash_get_seh_frame_top(void);
+int      dw8_crash_is_seh_tramp_active(void);
+int      dw8_crash_consume_seh_handoff(dw8_seh_sig_handoff_t *out);
+void     dw8_crash_clear_seh_tramp_active(void);
+void     dw8_crash_reload_seh_trampoline_env(void);
 
 /* Crash / hang injection helper: segv | abrt | abort | hang | x28_poison */
 int      dw8_crash_inject(const char *mode);

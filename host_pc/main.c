@@ -476,6 +476,7 @@ int main(int argc, char **argv) {
 
         (void)dw8_ring_log_init(diag_dir);
         (void)dw8_crash_handler_init(diag_dir, NULL);
+        dw8_crash_register_own_thread("DW8_Main");
     }
     dw8_install_profiler_if_enabled();
     /* Registered before vk_adreno's atexit(dw8_vk_shutdown) so metrics print cleanly even on exit(0) */
@@ -594,6 +595,7 @@ int main(int argc, char **argv) {
 
     volatile int exit_code = 0;
     jmp_buf main_exit_jb;
+    dw8_crash_set_active_cpu(&cpu);
     dw8_win32_set_main_exit_jmpbuf(&main_exit_jb, 1);
     if (setjmp(main_exit_jb) == 0) {
         dispatch(&cpu, pe.entry_point_va);
@@ -604,6 +606,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[host] Main thread exited cooperatively via ExitProcess/TerminateProcess\n");
     }
     dw8_win32_set_main_exit_jmpbuf(NULL, 0);
+    dw8_crash_set_active_cpu(NULL);
 
     dw8_win32_request_process_exit(exit_code);
     dw8_dshow_shutdown();

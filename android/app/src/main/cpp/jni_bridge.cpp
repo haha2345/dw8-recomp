@@ -1806,6 +1806,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
 
         SetStatus("Running: executing lifted ARM64 Launch.exe (Y700 3040x1904 @ 120Hz 2:1)...");
         jmp_buf exit_jb;
+        dw8_crash_set_active_cpu(&cpu);
         X28Call(dw8_win32_set_main_exit_jmpbuf, &exit_jb, 1);
         if (setjmp(exit_jb) == 0) {
             X28Call(dispatch, &cpu, pe_info.entry_point_va);
@@ -1813,6 +1814,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
             DW8_JNI_LOGI("Game thread returned gracefully via ExitProcess longjmp");
         }
         X28Call(dw8_win32_set_main_exit_jmpbuf, static_cast<void *>(nullptr), 0);
+        dw8_crash_set_active_cpu(nullptr);
 
         X28Call(dw8_win32_request_process_exit, 0);
         X28Call(dw8_d3d9_print_stats);

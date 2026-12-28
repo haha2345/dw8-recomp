@@ -34,6 +34,11 @@
 #include <sys/syscall.h>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern void dw8_crash_register_own_thread(const char *thread_name);
+__attribute__((weak)) extern void dw8_crash_set_active_cpu(void *cpu_ptr);
+#endif
+
 #define DW8_VCOMP_MAX_THREADS       8
 #define DW8_VCOMP_MAX_ARGS          32
 #define DW8_VCOMP_WORKER_STACK_SIZE (512u * 1024u)
@@ -579,6 +584,12 @@ static void *vcomp_worker_main(void *arg) {
         char tname[16];
         snprintf(tname, sizeof(tname), "DW8_VCOMP_%d", tid);
         (void)pthread_setname_np(pthread_self(), tname);
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)dw8_crash_register_own_thread != 0u) {
+            dw8_crash_register_own_thread(tname);
+            dw8_x28_ensure_base();
+        }
+#endif
     }
 #ifdef SYS_gettid
     __atomic_store_n(&w->ktid, (int32_t)syscall(SYS_gettid), __ATOMIC_RELEASE);
@@ -631,7 +642,17 @@ static void *vcomp_worker_main(void *arg) {
 
         dw8_y700_sim_apply_thread_fp_env();
         dw8_x28_ensure_base();
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+            dw8_crash_set_active_cpu(&wcpu);
+        }
+#endif
         dw8_x28_dispatch(&wcpu, microtask);
+#if defined(__GNUC__) || defined(__clang__)
+        if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+            dw8_crash_set_active_cpu(NULL);
+        }
+#endif
 
         /* Reset per-worker TLS outside parallel region */
         g_tls_team            = NULL;

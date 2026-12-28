@@ -44,6 +44,8 @@
 
 __attribute__((weak)) extern uint32_t dw8_misc_get_language_id(void);
 __attribute__((weak)) extern uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns);
+__attribute__((weak)) extern void     dw8_crash_register_own_thread(const char *thread_name);
+__attribute__((weak)) extern void     dw8_crash_set_active_cpu(void *cpu_ptr);
 
 /* ============================================================================
  * Global process/path state & helpers
@@ -922,6 +924,9 @@ static void guest_thread_mark_exited(kobj_t *obj, uint32_t exit_code) {
         pthread_mutex_unlock(&g_htbl_lock);
     }
     g_tls_thread_obj = NULL;
+    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+        dw8_crash_set_active_cpu(NULL);
+    }
 
     active_threads_ensure_cv_init();
     pthread_mutex_lock(&g_active_threads_lock);
@@ -966,6 +971,10 @@ static void *guest_thread_trampoline(void *arg) {
         char tname[16];
         snprintf(tname, sizeof(tname), "DW8_Win32_%u", tid);
         (void)pthread_setname_np(pthread_self(), tname);
+        if ((uintptr_t)dw8_crash_register_own_thread != 0u) {
+            dw8_crash_register_own_thread(tname);
+            dw8_x28_ensure_base();
+        }
     }
 #endif
     dw8_cpu_pin_guest_worker_thread();
@@ -998,7 +1007,13 @@ static void *guest_thread_trampoline(void *arg) {
     /* __stdcall DWORD ThreadProc(LPVOID lpParameter) */
     push32(&cpu, param);
     push32(&cpu, 0x0EFFFFF0u); /* sentinel return address */
+    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+        dw8_crash_set_active_cpu(&cpu);
+    }
     dw8_x28_dispatch(&cpu, start_va);
+    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
+        dw8_crash_set_active_cpu(NULL);
+    }
 
     guest_thread_release_resources();
     guest_thread_mark_exited(obj, cpu.eax);

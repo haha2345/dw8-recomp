@@ -34,6 +34,15 @@
 
 #define DW8_SIGALTSTACK_BYTES  65536u
 #define DW8_GUEST_HEAP_END     0x80000000ull
+#define DW8_GUEST_WINDOW_END   0x100000000ull
+#define DW8_GUEST_TIB_LO       0x00010000u
+#define DW8_GUEST_TIB_HI       0x00100000u
+#define DW8_GUEST_TEXT_LO      0x00401000u
+#define DW8_GUEST_TEXT_HI      0x009D3000u
+#define DW8_GUEST_STACK_LO     0x0E800000u
+#define DW8_GUEST_STACK_HI     0x10000000u
+#define DW8_CRASH_SAFESEH_CAP  4096u
+#define DW8_CRASH_SEH_MAX_HOP  64
 #define DW8_TBI_MASK           0x00FFFFFFFFFFFFFFull
 #define DW8_FP_MAX_FRAMES      64
 #define DW8_VFS_RING_CAP       32u
@@ -97,6 +106,21 @@ static _Thread_local uintptr_t g_tls_stack_hi = 0;
 static _Thread_local char      g_tls_thread_name[32] = "unknown";
 static _Thread_local int       g_tls_in_fatal = 0;
 static _Thread_local int       g_tls_in_hang = 0;
+static _Thread_local void     *g_tls_altstack_mem = NULL;
+static _Thread_local void     *g_tls_crash_seh_top = NULL;
+static _Thread_local int       g_tls_seh_tramp_active = 0;
+static _Thread_local dw8_seh_sig_handoff_t g_tls_seh_handoff;
+
+/* Lock-free SEH recovery stub & SafeSEH snapshot state (RT-C02) */
+static uintptr_t               g_seh_recovery_stub_pc = 0u;
+static int                     g_seh_trampoline_enabled = 1;
+static uint32_t                g_crash_safeseh_seq = 0u; /* odd = writer active */
+static uint32_t                g_crash_safeseh_vas[DW8_CRASH_SAFESEH_CAP];
+static uint32_t                g_crash_safeseh_count = 0u;
+static int                     g_crash_safeseh_enabled = 0;
+static pthread_key_t           g_altstack_key;
+static pthread_once_t          g_altstack_key_once = PTHREAD_ONCE_INIT;
+static int                     g_altstack_key_ok = 0;
 
 static dw8_tracked_thread_t  g_tracked[DW8_MAX_TRACKED_THRDS];
 static uint32_t              g_tracked_count = 0u;
@@ -535,6 +559,212 @@ static void write_dump_common(const char *kind, const char *file_prefix,
 
 static void dw8_fatal_sig_handler(int sig, siginfo_t *info, void *uctx);
 
+#if defined(__clang__) || defined(__GNUC__)
+#define DW8_NO_ASAN __attribute__((no_sanitize("address")))
+#else
+#define DW8_NO_ASAN
+#endif
+
+static uint32_t crash_rd_u32_unaligned(const uint8_t *p) {
+    uint32_t v = 0u;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static int crash_safeseh_allows_va(uint32_t handler_va) {
+    if (handler_va < DW8_GUEST_TEXT_LO || handler_va >= DW8_GUEST_TEXT_HI) {
+        return 0;
+    }
+    uint32_t seq1 = __atomic_load_n(&g_crash_safeseh_seq, __ATOMIC_ACQUIRE);
+    if ((seq1 & 1u) != 0u) {
+        return 0; /* Writer mid-update: fail closed */
+    }
+    int enabled = __atomic_load_n(&g_crash_safeseh_enabled, __ATOMIC_RELAXED);
+    uint32_t cnt = __atomic_load_n(&g_crash_safeseh_count, __ATOMIC_RELAXED);
+    if (cnt > DW8_CRASH_SAFESEH_CAP) cnt = DW8_CRASH_SAFESEH_CAP;
+
+    int ok = 0;
+    if (!enabled || cnt == 0u) {
+        ok = 1;
+    } else {
+        uint32_t lo = 0u, hi = cnt;
+        while (lo < hi) {
+            uint32_t mid = lo + ((hi - lo) >> 1);
+            uint32_t v = g_crash_safeseh_vas[mid];
+            if (v == handler_va) {
+                ok = 1;
+                break;
+            }
+            if (v < handler_va) lo = mid + 1u;
+            else                hi = mid;
+        }
+    }
+    uint32_t seq2 = __atomic_load_n(&g_crash_safeseh_seq, __ATOMIC_ACQUIRE);
+    if (seq1 != seq2) {
+        return 0;
+    }
+    return ok;
+}
+
+static int crash_validate_guest_seh_chain(const uint8_t *base_ptr, uint32_t fs_base) {
+    uint32_t cur       = crash_rd_u32_unaligned(base_ptr + fs_base + 0x00u);
+    uint32_t stack_top = crash_rd_u32_unaligned(base_ptr + fs_base + 0x04u);
+    uint32_t stack_bot = crash_rd_u32_unaligned(base_ptr + fs_base + 0x08u);
+    int has_tib_bounds = (stack_top > stack_bot &&
+                          stack_bot >= DW8_GUEST_TIB_LO &&
+                          stack_top <= (uint32_t)DW8_GUEST_HEAP_END);
+
+    if (cur == 0xFFFFFFFFu) {
+        return 1; /* Host-only protected dw8_seh_frame_t with empty FS:[0] chain */
+    }
+
+    int depth = 0;
+    while (cur != 0xFFFFFFFFu) {
+        if (depth >= DW8_CRASH_SEH_MAX_HOP) return 0;
+        if ((cur & 3u) != 0u || cur < DW8_GUEST_TIB_LO) return 0;
+        int in_tib = (has_tib_bounds && cur >= stack_bot && cur + 8u <= stack_top);
+        int in_def = (cur >= DW8_GUEST_STACK_LO && cur + 8u <= DW8_GUEST_STACK_HI);
+        if (!in_tib && !in_def) return 0;
+
+        uint32_t next       = crash_rd_u32_unaligned(base_ptr + cur + 0u);
+        uint32_t handler_va = crash_rd_u32_unaligned(base_ptr + cur + 4u);
+        if (!crash_safeseh_allows_va(handler_va)) {
+            return 0; /* Non-SafeSEH or out-of-.text handler: reject immediately */
+        }
+        if (next != 0xFFFFFFFFu && next <= cur) {
+            return 0; /* Corrupt non-ascending SEH chain */
+        }
+        cur = next;
+        depth++;
+    }
+    return (depth > 0) ? 1 : 0;
+}
+
+static uint32_t decode_fault_access_type(const ucontext_t *uc) {
+#if defined(__x86_64__)
+    if (uc) {
+        uint64_t err = (uint64_t)uc->uc_mcontext.gregs[REG_ERR];
+        if (err & 0x10ULL) return 8u; /* PF_INSTR */
+        if (err & 0x02ULL) return 1u; /* PF_WRITE */
+    }
+    return 0u;
+#elif defined(__aarch64__)
+    if (uc) {
+        /* Scan __reserved[] for esr_context (ESR_MAGIC = 0x45535201, size >= 16) */
+        const uint8_t *p = (const uint8_t *)uc->uc_mcontext.__reserved;
+        size_t off = 0u;
+        while (off + 16u <= sizeof(uc->uc_mcontext.__reserved)) {
+            uint32_t magic = crash_rd_u32_unaligned(p + off);
+            uint32_t sz    = crash_rd_u32_unaligned(p + off + 4u);
+            if (magic == 0u || sz < 8u || (sz & 7u) != 0u ||
+                off + sz > sizeof(uc->uc_mcontext.__reserved)) {
+                break;
+            }
+            if (magic == 0x45535201u && sz >= 16u) {
+                uint64_t esr = 0ull;
+                memcpy(&esr, p + off + 8u, sizeof(esr));
+                uint32_t ec = (uint32_t)((esr >> 26) & 0x3Fu);
+                if (ec == 0x20u || ec == 0x21u) return 8u; /* Instruction abort */
+                if (esr & (1ULL << 6)) return 1u;          /* WnR == 1 (write) */
+                return 0u;
+            }
+            off += sz;
+        }
+    }
+    return 0u;
+#else
+    (void)uc;
+    return 0u;
+#endif
+}
+
+DW8_NO_ASAN static int try_seh_trampoline_redirect(int sig, const siginfo_t *info, void *uctx) {
+    /* (a) Kill-switch & eligible hardware signal check */
+    if (!__atomic_load_n(&g_seh_trampoline_enabled, __ATOMIC_ACQUIRE)) return 0;
+    if (sig != SIGSEGV && sig != SIGBUS && sig != SIGFPE) return 0;
+    uintptr_t stub_pc = __atomic_load_n(&g_seh_recovery_stub_pc, __ATOMIC_ACQUIRE);
+    if (stub_pc == 0u || uctx == NULL) return 0;
+
+    /* (b) Active protected dw8_seh_frame_t MUST exist on this thread (RT-C02) */
+    if (__atomic_load_n(&g_tls_crash_seh_top, __ATOMIC_ACQUIRE) == NULL) return 0;
+
+    /* (c) Four-fold safety predicate & re-entrancy guard */
+    if (__atomic_load_n(&g_tls_seh_tramp_active, __ATOMIC_ACQUIRE) != 0) return 0;
+    const dw8_cpu_view_t *c =
+        (const dw8_cpu_view_t *)__atomic_load_n(&g_tls_active_cpu, __ATOMIC_RELAXED);
+    if (!c) return 0;
+    if ((c->fs_base & 3u) != 0u ||
+        c->fs_base < DW8_GUEST_TIB_LO ||
+        c->fs_base > (DW8_GUEST_TIB_HI - 16u)) {
+        return 0;
+    }
+
+    const uint8_t *base_ptr = __atomic_load_n(&g_mem_base, __ATOMIC_RELAXED);
+    uintptr_t ubase = untag_ptr(base_ptr);
+    if (ubase == 0u) return 0;
+
+    uintptr_t usi = info ? untag_ptr(info->si_addr) : 0u;
+    uint32_t fault_guest_va = 0u;
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        if (!info || usi < ubase || (usi - ubase) >= DW8_GUEST_WINDOW_END) {
+            return 0; /* Fault address outside 4 GiB guest window: stay in crash handler */
+        }
+        fault_guest_va = (uint32_t)(usi - ubase);
+    }
+
+    ucontext_t *uc = (ucontext_t *)uctx;
+    uint64_t orig_pc = 0ull;
+    uint64_t orig_sp = 0ull;
+#if defined(__aarch64__)
+    uint64_t x28_val = (uint64_t)uc->uc_mcontext.regs[28];
+    if (untag_ptr((const void *)(uintptr_t)x28_val) != ubase) {
+        return 0; /* Fault occurred outside -ffixed-x28 guest/runtime context */
+    }
+    orig_pc = (uint64_t)uc->uc_mcontext.pc;
+    orig_sp = (uint64_t)uc->uc_mcontext.sp;
+    uintptr_t new_sp = untag_ptr((const void *)(uintptr_t)orig_sp) & ~15ULL;
+    if (g_tls_stack_lo != 0u && g_tls_stack_hi > g_tls_stack_lo) {
+        if (new_sp < g_tls_stack_lo + 1024u || new_sp > g_tls_stack_hi) return 0;
+    }
+#elif defined(__x86_64__)
+    orig_pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+    orig_sp = (uint64_t)uc->uc_mcontext.gregs[REG_RSP];
+    if (orig_sp < 256ull) return 0;
+    uintptr_t aligned_sp = ((uintptr_t)orig_sp - 128u) & ~(uintptr_t)15u;
+    uintptr_t new_sp = aligned_sp - 8u; /* System V AMD64 post-CALL: RSP % 16 == 8 */
+    if (g_tls_stack_lo != 0u && g_tls_stack_hi > g_tls_stack_lo) {
+        if (new_sp < g_tls_stack_lo + 1024u || new_sp + 16u > g_tls_stack_hi) return 0;
+    }
+#else
+    return 0;
+#endif
+
+    /* (d) Lock-free SafeSEH pre-check on guest FS:[0] chain */
+    if (!crash_validate_guest_seh_chain((const uint8_t *)ubase, c->fs_base)) {
+        return 0;
+    }
+
+    /* All predicates passed: record TLS handoff, arm re-entrancy guard, redirect ucontext */
+    g_tls_seh_handoff.sig            = sig;
+    g_tls_seh_handoff.si_code        = info ? info->si_code : 0;
+    g_tls_seh_handoff.fault_guest_va = fault_guest_va;
+    g_tls_seh_handoff.access_type    = (sig == SIGSEGV || sig == SIGBUS) ? decode_fault_access_type(uc) : 0u;
+    g_tls_seh_handoff.orig_host_pc   = orig_pc;
+    g_tls_seh_handoff.orig_host_sp   = orig_sp;
+    __atomic_store_n(&g_tls_seh_tramp_active, 1, __ATOMIC_RELEASE);
+
+#if defined(__aarch64__)
+    uc->uc_mcontext.sp       = (uint64_t)new_sp;
+    uc->uc_mcontext.regs[30] = 0ULL;
+    uc->uc_mcontext.pc       = (uint64_t)stub_pc;
+#elif defined(__x86_64__)
+    *(uint64_t *)new_sp = 0ULL;
+    uc->uc_mcontext.gregs[REG_RSP] = (greg_t)new_sp;
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)stub_pc;
+#endif
+    return 1;
+}
+
 static void dw8_chain_or_reraise_fatal(int sig, siginfo_t *info, void *uctx) {
     const struct sigaction *old = (sig > 0 && sig < NSIG) ? &g_old_act[sig] : NULL;
     if (old && (old->sa_flags & SA_SIGINFO) &&
@@ -564,6 +794,10 @@ static void dw8_fatal_sig_handler(int sig, siginfo_t *info, void *uctx) {
         dfl.sa_handler = SIG_DFL;
         sigaction(sig, &dfl, NULL);
         (void)syscall(SYS_tgkill, getpid(), get_tid_safe(), sig);
+        errno = saved_errno;
+        return;
+    }
+    if (try_seh_trampoline_redirect(sig, info, uctx)) {
         errno = saved_errno;
         return;
     }
@@ -766,6 +1000,7 @@ static int mkdir_p_local(const char *path) {
 
 int dw8_crash_handler_init(const char *diag_dir, const char *build_id_hex) {
     init_default_exempt_caps();
+    dw8_crash_reload_seh_trampoline_env();
 
     const char *dis = getenv("DW8_CRASH_HANDLER_DISABLE");
     if (dis && dis[0] == '1') {
@@ -863,6 +1098,22 @@ void dw8_crash_handler_shutdown(void) {
     pthread_mutex_unlock(&g_init_mtx);
 }
 
+static void altstack_tls_dtor(void *mem) {
+    if (!mem) return;
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_flags = SS_DISABLE;
+    (void)sigaltstack(&ss, NULL);
+    (void)munmap(mem, DW8_SIGALTSTACK_BYTES);
+    g_tls_altstack_mem = NULL;
+}
+
+static void altstack_key_init_once(void) {
+    if (pthread_key_create(&g_altstack_key, altstack_tls_dtor) == 0) {
+        g_altstack_key_ok = 1;
+    }
+}
+
 void dw8_crash_register_own_thread(const char *thread_name) {
     if (__atomic_load_n(&g_crash_disabled, __ATOMIC_ACQUIRE)) return;
 
@@ -888,17 +1139,25 @@ void dw8_crash_register_own_thread(const char *thread_name) {
     g_tls_stack_lo = lo;
     g_tls_stack_hi = hi;
 
-    /* Install 64 KiB sigaltstack on OWN threads only (never third-party threads) */
-    void *alt_mem = mmap(NULL, DW8_SIGALTSTACK_BYTES, PROT_READ | PROT_WRITE,
-                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (alt_mem != MAP_FAILED) {
-        stack_t ss;
-        memset(&ss, 0, sizeof(ss));
-        ss.ss_sp = alt_mem;
-        ss.ss_size = DW8_SIGALTSTACK_BYTES;
-        ss.ss_flags = 0;
-        if (sigaltstack(&ss, NULL) != 0) {
-            munmap(alt_mem, DW8_SIGALTSTACK_BYTES);
+    /* Install 64 KiB sigaltstack on OWN threads only (idempotent per thread) */
+    if (g_tls_altstack_mem == NULL) {
+        (void)pthread_once(&g_altstack_key_once, altstack_key_init_once);
+        void *alt_mem = mmap(NULL, DW8_SIGALTSTACK_BYTES, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (alt_mem != MAP_FAILED) {
+            stack_t ss;
+            memset(&ss, 0, sizeof(ss));
+            ss.ss_sp = alt_mem;
+            ss.ss_size = DW8_SIGALTSTACK_BYTES;
+            ss.ss_flags = 0;
+            if (sigaltstack(&ss, NULL) != 0) {
+                munmap(alt_mem, DW8_SIGALTSTACK_BYTES);
+            } else {
+                g_tls_altstack_mem = alt_mem;
+                if (g_altstack_key_ok) {
+                    (void)pthread_setspecific(g_altstack_key, alt_mem);
+                }
+            }
         }
     }
 
@@ -924,6 +1183,65 @@ void dw8_crash_set_telemetry_source_str(const char *src_name) {
 
 void dw8_crash_set_active_cpu(void *cpu_ptr) {
     __atomic_store_n(&g_tls_active_cpu, cpu_ptr, __ATOMIC_RELAXED);
+}
+
+void *dw8_crash_get_active_cpu(void) {
+    return __atomic_load_n(&g_tls_active_cpu, __ATOMIC_RELAXED);
+}
+
+void dw8_crash_reload_seh_trampoline_env(void) {
+    const char *e = getenv("DW8_SEH_TRAMPOLINE");
+    int en = 1;
+    if (e && (e[0] == '0' || e[0] == 'f' || e[0] == 'F')) {
+        en = 0;
+    }
+    __atomic_store_n(&g_seh_trampoline_enabled, en, __ATOMIC_RELEASE);
+}
+
+void dw8_crash_register_seh_recovery_stub(uintptr_t stub_pc) {
+    __atomic_store_n(&g_seh_recovery_stub_pc, stub_pc, __ATOMIC_RELEASE);
+}
+
+void dw8_crash_publish_safeseh_snapshot(const uint32_t *sorted_vas, uint32_t count, int enabled) {
+    __atomic_fetch_add(&g_crash_safeseh_seq, 1u, __ATOMIC_ACQ_REL); /* odd: writer active */
+    uint32_t n = (sorted_vas && count > 0u)
+                     ? ((count > DW8_CRASH_SAFESEH_CAP) ? DW8_CRASH_SAFESEH_CAP : count)
+                     : 0u;
+    if (n > 0u) {
+        memcpy(g_crash_safeseh_vas, sorted_vas, (size_t)n * sizeof(uint32_t));
+    }
+    __atomic_store_n(&g_crash_safeseh_count, n, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_crash_safeseh_enabled, enabled ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_crash_safeseh_seq, 1u, __ATOMIC_RELEASE); /* even: snapshot ready */
+}
+
+void dw8_crash_set_seh_frame_top(void *frame_top) {
+    if (frame_top != NULL) {
+        dw8_crash_reload_seh_trampoline_env();
+    }
+    __atomic_store_n(&g_tls_crash_seh_top, frame_top, __ATOMIC_RELEASE);
+}
+
+void *dw8_crash_get_seh_frame_top(void) {
+    return __atomic_load_n(&g_tls_crash_seh_top, __ATOMIC_ACQUIRE);
+}
+
+int dw8_crash_is_seh_tramp_active(void) {
+    return __atomic_load_n(&g_tls_seh_tramp_active, __ATOMIC_ACQUIRE);
+}
+
+int dw8_crash_consume_seh_handoff(dw8_seh_sig_handoff_t *out) {
+    if (__atomic_load_n(&g_tls_seh_tramp_active, __ATOMIC_ACQUIRE) == 0) {
+        return 0;
+    }
+    if (out) {
+        *out = g_tls_seh_handoff;
+    }
+    return 1;
+}
+
+void dw8_crash_clear_seh_tramp_active(void) {
+    __atomic_store_n(&g_tls_seh_tramp_active, 0, __ATOMIC_RELEASE);
 }
 
 void dw8_crash_update_game_snapshot(uint32_t frame, uint32_t world_va, uint32_t col_va) {
@@ -953,12 +1271,6 @@ void dw8_crash_register_vk_breadcrumbs(const void *gpu_slots, uint32_t slot_coun
 }
 
 /* ---------- Crash / Hang Injection ---------- */
-
-#if defined(__clang__) || defined(__GNUC__)
-#define DW8_NO_ASAN __attribute__((no_sanitize("address")))
-#else
-#define DW8_NO_ASAN
-#endif
 
 DW8_NO_ASAN __attribute__((noinline)) static void inject_segv_fault(void) {
     volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)0xDEAD0010u;

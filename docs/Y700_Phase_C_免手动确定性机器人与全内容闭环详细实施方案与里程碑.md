@@ -45,7 +45,7 @@
   - **边界**：新 `tools/lift/extract_pgo_difftest_corpus.py`、`tests/host_mxcsr_fpu_test.c`；改 `cpu.h:113`、`dw8_abi.h:70`（`_Static_assert` 锁 `dw8_cpu_view_t` 前缀）、`cpu_fpu_ext.h:209-247`、`lift32_cpu.py:842-845`、`tools/lift/verify_chunk_equivalence.py`、[difftest.py:51-60](../tools/lift/difftest.py#L51-L60)；重跑 `dw8_lift.py` 固化 `libdw8_lifted.a` 并刷 `m164b`。
   - **DoD**：`CPU` 尾增 `mxcsr_xor`（`0`=`0x1F80u`）；重 lift 豁免精确 **`18`** 函数（`14` `stmxcsr` ∪ `4` `ldmxcsr`），余 **`25,883`** 全等、`79→79` 零漂移；`fnsave`/`frstor` 同步 `g_dw8_x87_ext[8]` 与 `FTW`；`difftest` 双层：**① `1,123` PGO 热函数的纯 `.text` 闭包集（`~350–500` 个，附排除账本）`>=95%`；② 补 `18` `mxcsr`+x87/SSE/`rep`/原子/`<=4096B` 种子使总实测 `>=2,000` 个 `0 FAIL`**；**双盲**：篡改 `stmxcsr`/`rep` 100% `FAIL`。
 
-- [ ] **`M3.2`：护 `libsigchain` 合规 SEH 恢复桩、全线程 `active_cpu` 与 `0x2CC` 展开（`WP-C1b` | `P1-18`, `RT-C02`）**
+- [x] **`M3.2`：护 `libsigchain` 合规 SEH 恢复桩、全线程 `active_cpu` 与 `0x2CC` 展开（`WP-C1b` | `P1-18`, `RT-C02`）** *(✅ x64/ASan/ARM64 `5/5`, `m164b` 3/3)*
   - **边界**：新 `tests/host_seh_trampoline_test.c`；`main.c:588`、`kernel32_shim.c`（`guest_thread_trampoline`）、`vcomp_shim.c`、`jni_bridge.cpp` 补 `dw8_crash_set_active_cpu(&cpu)`；改 `dw8_crash_handler.{h,c}`、`seh_unwinder.c:110-325`、`runtime/core/dispatch.c`。
   - **DoD**：**仅 `g_tls_seh_top != NULL`+四重谓词**经 `ucontext` 跳 `longjmp` 桩，**无活跃帧或未受保护崩溃 100% 留 `dw8_fatal_sig_handler` 原样落盘走 `libsigchain`**；补 `0x2CC` `CONTEXT`（XMM/x87/MXCSR）与 `RaiseException`/受保护 `CONTINUE_EXECUTION` 改 `ctx.Eip` 派发；`check_x28_abi.py`、ASan+`qemu-aarch64` 及 `--inject-crash=segv|abrt|hang|x28_poison` 全绿；**双盲**：无帧崩溃/非 SafeSEH/递归 SEGV 原样落盘（0 栈篡改）。
 

@@ -10,18 +10,66 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "seh_unwinder.h"
+#include "../core/cpu_fpu_ext.h"
 #include "../core/dispatch.h"
 #include "../core/dw8_abi.h"
 #include "../core/mem.h"
+#include "../debug/dw8_crash_handler.h"
 #include "../hooks/dw8_hooks.h"
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define DW8_SEH_RETURN_SENTINEL  0x0EFF00E0u
-#define DW8_SEH_MAX_CHAIN_DEPTH  64
+#define DW8_SEH_RETURN_SENTINEL   0x0EFF00E0u
+#define DW8_SEH_MAX_CHAIN_DEPTH   64
+#define DW8_SEH_LONGJMP_UNHANDLED 1
+#define DW8_SEH_LONGJMP_UNWIND    2
+#define DW8_SEH_LONGJMP_CONTINUE  3
+
+/* Win32 i386 CONTEXT_FULL | CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS */
+#define DW8_CONTEXT_I386_ALL      0x0001002Fu
+
+#if defined(__SANITIZE_ADDRESS__)
+#define DW8_SEH_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define DW8_SEH_HAS_ASAN 1
+#endif
+#endif
+
+#ifdef DW8_SEH_HAS_ASAN
+extern void __asan_handle_no_return(void);
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern void *dw8_crash_get_active_cpu(void);
+__attribute__((weak)) extern void  dw8_crash_register_seh_recovery_stub(uintptr_t stub_pc);
+__attribute__((weak)) extern void  dw8_crash_publish_safeseh_snapshot(const uint32_t *sorted_vas,
+                                                                      uint32_t count, int enabled);
+__attribute__((weak)) extern void  dw8_crash_set_seh_frame_top(void *frame_top);
+__attribute__((weak)) extern int   dw8_crash_is_seh_tramp_active(void);
+__attribute__((weak)) extern int   dw8_crash_consume_seh_handoff(dw8_seh_sig_handoff_t *out);
+__attribute__((weak)) extern void  dw8_crash_clear_seh_tramp_active(void);
+#endif
+
+void dw8_seh_signal_recovery_stub(void);
+
+static void seh_ensure_recovery_stub_registered(void) {
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_register_seh_recovery_stub != 0u) {
+        dw8_crash_register_seh_recovery_stub((uintptr_t)&dw8_seh_signal_recovery_stub);
+    }
+#endif
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((constructor)) static void seh_register_stub_ctor(void) {
+    seh_ensure_recovery_stub_registered();
+}
+#endif
 
 static pthread_mutex_t g_safeseh_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t        g_safeseh_vas[DW8_SEH_MAX_HANDLERS];
@@ -55,7 +103,13 @@ int dw8_seh_init_safeseh_table(const uint32_t *handler_vas, uint32_t count) {
         g_safeseh_count = out;
         g_safeseh_enabled = (out > 0u) ? 1 : 0;
     }
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_publish_safeseh_snapshot != 0u) {
+        dw8_crash_publish_safeseh_snapshot(g_safeseh_vas, g_safeseh_count, g_safeseh_enabled);
+    }
+#endif
     pthread_mutex_unlock(&g_safeseh_lock);
+    seh_ensure_recovery_stub_registered();
     return 0;
 }
 
@@ -64,6 +118,11 @@ void dw8_seh_reset_safeseh_table(void) {
     g_safeseh_count = 0u;
     g_safeseh_enabled = 0;
     memset(g_safeseh_vas, 0, sizeof(g_safeseh_vas));
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_publish_safeseh_snapshot != 0u) {
+        dw8_crash_publish_safeseh_snapshot(NULL, 0u, 0);
+    }
+#endif
     pthread_mutex_unlock(&g_safeseh_lock);
 }
 
@@ -109,6 +168,7 @@ int dw8_seh_is_valid_handler(uint32_t handler_va) {
 
 void dw8_seh_push_frame(dw8_seh_frame_t *frame, uint32_t target_frame, uint32_t target_ip) {
     if (!frame) return;
+    seh_ensure_recovery_stub_registered();
     frame->target_frame = target_frame;
     frame->target_ip = target_ip;
     frame->return_value = 0u;
@@ -116,6 +176,11 @@ void dw8_seh_push_frame(dw8_seh_frame_t *frame, uint32_t target_frame, uint32_t 
     frame->active = 1;
     frame->prev = g_tls_seh_top;
     g_tls_seh_top = frame;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_set_seh_frame_top != 0u) {
+        dw8_crash_set_seh_frame_top(g_tls_seh_top);
+    }
+#endif
 }
 
 void dw8_seh_pop_frame(dw8_seh_frame_t *frame) {
@@ -132,6 +197,11 @@ void dw8_seh_pop_frame(dw8_seh_frame_t *frame) {
         }
     }
     frame->active = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_set_seh_frame_top != 0u) {
+        dw8_crash_set_seh_frame_top(g_tls_seh_top);
+    }
+#endif
 }
 
 static int seh_is_valid_stack_ptr(const CPU *c, uint32_t va) {
@@ -145,12 +215,64 @@ static int seh_is_valid_stack_ptr(const CPU *c, uint32_t va) {
 }
 
 static void seh_fill_context(const CPU *c, uint32_t ctx_va, uint32_t caller_esp, uint32_t caller_eip) {
-    memset(DW8_PTR(ctx_va), 0, 0x2CCu);
-    wr32(ctx_va + 0x00u, 0x00010007u); /* CONTEXT_i386 | CONTROL | INTEGER | SEGMENTS */
+    uint8_t *m = DW8_MEM_BASE_PTR;
+    memset(DW8_PTR_M(m, ctx_va), 0, 0x2CCu);
+    wr32(ctx_va + 0x00u, DW8_CONTEXT_I386_ALL); /* 0x0001002Fu */
+
+    /* 1. FLOATING_SAVE_AREA (+0x1C..+0x8B, 112 B) & FXSAVE (+0xCC..+0x2CB, 512 B) */
+    uint16_t fcw = cpu_get_fcw(c);
+    uint32_t fsw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
+    uint32_t ftw16 = 0u;
+    uint8_t  ftw8  = 0u;
+    int      strict = dw8_x87_is_strict();
+    uint32_t fx_va  = ctx_va + 0xCCu;
+
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        int phys = (c->fpu_top + (int)i) & 7;
+        uint32_t fs_slot = ctx_va + 0x38u + i * 10u;
+        uint32_t fx_slot = fx_va  + 0x20u + i * 16u;
+        uint32_t tag;
+        if (strict) {
+            dw8_fpu_ext_t ev = dw8_x87_get_ext(c, (int)i);
+            uint64_t mant = 0;
+            uint16_t se   = 0;
+            _dw8_ext_to_f80_parts(ev, &mant, &se);
+            unsigned char b[10];
+            memcpy(b, &mant, 8);
+            memcpy(b + 8, &se, 2);
+            memcpy(DW8_PTR_M(m, fs_slot), b, 10);
+            memcpy(DW8_PTR_M(m, fx_slot), b, 10);
+            tag = _dw8_fpu_tag_from_f80(mant, se);
+        } else {
+            double dv = c->st[phys];
+            _dw8_wrf80(m, fs_slot, dv);
+            memcpy(DW8_PTR_M(m, fx_slot), DW8_PTR_M(m, fs_slot), 10);
+            tag = _dw8_fpu_tag_from_f64(dv);
+        }
+        ftw16 |= (tag & 3u) << (2 * phys);
+        if ((tag & 3u) != 3u) {
+            ftw8 |= (uint8_t)(1u << phys);
+        }
+    }
+
+    wr32(ctx_va + 0x1Cu, (uint32_t)fcw);
+    wr32(ctx_va + 0x20u, fsw);
+    wr32(ctx_va + 0x24u, ftw16);
+
+    wr16(fx_va + 0x00u, fcw);
+    wr16(fx_va + 0x02u, (uint16_t)fsw);
+    wr8 (fx_va + 0x04u, ftw8);
+    wr32(fx_va + 0x18u, cpu_get_mxcsr(c));
+    wr32(fx_va + 0x1Cu, DW8_MXCSR_VALID_MASK);
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        memcpy(DW8_PTR_M(m, fx_va + 0xA0u + i * 16u), &c->xmm[i], 16u);
+    }
+
+    /* 2. Segment, Integer & Control registers (+0x8C..+0xCB) */
     wr32(ctx_va + 0x8Cu, (uint32_t)c->gs);
-    wr32(ctx_va + 0x90u, (uint32_t)c->fs);
-    wr32(ctx_va + 0x94u, (uint32_t)c->es);
-    wr32(ctx_va + 0x98u, (uint32_t)c->ds);
+    wr32(ctx_va + 0x90u, (uint32_t)(c->fs ? c->fs : 0x3Bu));
+    wr32(ctx_va + 0x94u, (uint32_t)(c->es ? c->es : 0x23u));
+    wr32(ctx_va + 0x98u, (uint32_t)(c->ds ? c->ds : 0x23u));
     wr32(ctx_va + 0x9Cu, c->edi);
     wr32(ctx_va + 0xA0u, c->esi);
     wr32(ctx_va + 0xA4u, c->ebx);
@@ -166,16 +288,64 @@ static void seh_fill_context(const CPU *c, uint32_t ctx_va, uint32_t caller_esp,
 }
 
 static void seh_restore_context(CPU *c, uint32_t ctx_va) {
-    c->edi = rd32(ctx_va + 0x9Cu);
-    c->esi = rd32(ctx_va + 0xA0u);
-    c->ebx = rd32(ctx_va + 0xA4u);
-    c->edx = rd32(ctx_va + 0xA8u);
-    c->ecx = rd32(ctx_va + 0xACu);
-    c->eax = rd32(ctx_va + 0xB0u);
-    c->ebp = rd32(ctx_va + 0xB4u);
-    c->eip = rd32(ctx_va + 0xB8u);
-    eflags_unpack(c, rd32(ctx_va + 0xC0u));
-    c->esp = rd32(ctx_va + 0xC4u);
+    uint8_t *m = DW8_MEM_BASE_PTR;
+    uint32_t cflags = rd32(ctx_va + 0x00u);
+
+    if ((cflags & 0x02u) != 0u) {
+        c->edi = rd32(ctx_va + 0x9Cu);
+        c->esi = rd32(ctx_va + 0xA0u);
+        c->ebx = rd32(ctx_va + 0xA4u);
+        c->edx = rd32(ctx_va + 0xA8u);
+        c->ecx = rd32(ctx_va + 0xACu);
+        c->eax = rd32(ctx_va + 0xB0u);
+    }
+    if ((cflags & 0x01u) != 0u) {
+        c->ebp = rd32(ctx_va + 0xB4u);
+        c->eip = rd32(ctx_va + 0xB8u);
+        eflags_unpack(c, rd32(ctx_va + 0xC0u));
+        c->esp = rd32(ctx_va + 0xC4u);
+    }
+    if ((cflags & 0x08u) != 0u) {
+        uint16_t fcw = rd16(ctx_va + 0x1Cu);
+        uint16_t fsw = rd16(ctx_va + 0x20u);
+        cpu_set_fcw(c, fcw);
+        c->fpu_top = (int)((fsw >> 11) & 7u);
+        c->fpu_sw  = (uint32_t)fsw;
+        if (dw8_x87_is_strict()) {
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                dw8_x87_set_ext(c, (int)i, _dw8_rdf80_ext(m, ctx_va + 0x38u + i * 10u));
+            }
+        } else {
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                dw8_x87_set_ext(c, (int)i, (dw8_fpu_ext_t)_dw8_rdf80(m, ctx_va + 0x38u + i * 10u));
+            }
+        }
+    }
+    if ((cflags & 0x20u) != 0u) {
+        uint32_t fx_va = ctx_va + 0xCCu;
+        op_ldmxcsr(c, rd32(fx_va + 0x18u));
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            memcpy(&c->xmm[i], DW8_PTR_M(m, fx_va + 0xA0u + i * 16u), 16u);
+        }
+        if ((cflags & 0x08u) == 0u) {
+            uint16_t fcw = rd16(fx_va + 0x00u);
+            uint16_t fsw = rd16(fx_va + 0x02u);
+            cpu_set_fcw(c, fcw);
+            c->fpu_top = (int)((fsw >> 11) & 7u);
+            c->fpu_sw  = (uint32_t)fsw;
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                dw8_x87_set_ext(c, (int)i, _dw8_rdf80_ext(m, fx_va + 0x20u + i * 16u));
+            }
+        }
+    }
+}
+
+static void seh_clear_tramp_guard(void) {
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_clear_seh_tramp_active != 0u) {
+        dw8_crash_clear_seh_tramp_active();
+    }
+#endif
 }
 
 static uint32_t seh_invoke_handler(CPU *c, uint32_t handler_va,
@@ -300,6 +470,12 @@ void dw8_seh_raise_exception(CPU *c) {
             if ((flags & DW8_EXCEPTION_NONCONTINUABLE) == 0u) {
                 seh_restore_context(c, ctx_va);
                 handled = 1;
+                if (c->eip != caller_eip) {
+                    if (g_tls_seh_top && g_tls_seh_top->active) {
+                        longjmp(g_tls_seh_top->jb, DW8_SEH_LONGJMP_CONTINUE);
+                    }
+                    dispatch(c, c->eip);
+                }
                 return;
             }
             break;
@@ -406,6 +582,7 @@ void dw8_seh_rtl_unwind(CPU *c) {
         FS_WR32(c, 0x00u, target_frame);
     }
 
+    uint32_t unwound_exc_code = (synth_rec_va != 0u) ? rd32(synth_rec_va + 0x00u) : 0xC0000027u;
     c->esp = saved_esp;
 
     /* Check host unwind frame stack for matching target_frame / target_ip */
@@ -414,14 +591,147 @@ void dw8_seh_rtl_unwind(CPU *c) {
             ((f->target_frame != 0u && f->target_frame == target_frame) ||
              (f->target_ip != 0u && f->target_ip == target_ip))) {
             f->return_value = ret_val;
-            longjmp(f->jb, 2);
+            f->exception_code = unwound_exc_code;
+            seh_clear_tramp_guard();
+            longjmp(f->jb, DW8_SEH_LONGJMP_UNWIND);
         }
     }
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_is_seh_tramp_active != 0u &&
+        dw8_crash_is_seh_tramp_active() &&
+        g_tls_seh_top != NULL && g_tls_seh_top->active) {
+        dw8_seh_frame_t *f = g_tls_seh_top;
+        f->return_value = ret_val;
+        f->exception_code = unwound_exc_code;
+        seh_clear_tramp_guard();
+        longjmp(f->jb, DW8_SEH_LONGJMP_UNWIND);
+    }
+#endif
 
     DW8_RET_STDCALL(c, 4, ret_val);
 }
 
+static uint32_t seh_sig_to_win32_code(int sig, int si_code) {
+    if (sig == SIGFPE) {
+#ifdef FPE_INTDIV
+        if (si_code == FPE_INTDIV) return 0xC0000094u; /* STATUS_INTEGER_DIVIDE_BY_ZERO */
+#endif
+#ifdef FPE_INTOVF
+        if (si_code == FPE_INTOVF) return 0xC0000095u; /* STATUS_INTEGER_OVERFLOW */
+#endif
+#ifdef FPE_FLTINV
+        if (si_code == FPE_FLTINV) return 0xC0000090u; /* STATUS_FLOAT_INVALID_OPERATION */
+#endif
+#ifdef FPE_FLTOVF
+        if (si_code == FPE_FLTOVF) return 0xC0000091u; /* STATUS_FLOAT_OVERFLOW */
+#endif
+#ifdef FPE_FLTUND
+        if (si_code == FPE_FLTUND) return 0xC0000093u; /* STATUS_FLOAT_UNDERFLOW */
+#endif
+        return 0xC000008Eu; /* STATUS_FLOAT_DIVIDE_BY_ZERO */
+    }
+#ifdef SIGBUS
+    if (sig == SIGBUS) {
+        return 0xC0000005u; /* STATUS_ACCESS_VIOLATION */
+    }
+#endif
+    return 0xC0000005u; /* STATUS_ACCESS_VIOLATION */
+}
+
+/*
+ * Hardware signal SEH recovery stub (entered on normal thread stack via
+ * ucontext redirect ONLY when g_tls_seh_top != NULL and all RT-C02 predicates
+ * pass). Never returns: always exits via longjmp to the active dw8_seh_frame_t
+ * (or abort() if unreachable invariant violated).
+ */
+void dw8_seh_signal_recovery_stub(void) {
+#ifdef DW8_SEH_HAS_ASAN
+    __asan_handle_no_return();
+#endif
+    dw8_x28_ensure_base();
+
+    dw8_seh_sig_handoff_t ho;
+    memset(&ho, 0, sizeof(ho));
+    int have_ho = 0;
+    CPU *c = NULL;
+#if defined(__GNUC__) || defined(__clang__)
+    if ((uintptr_t)dw8_crash_consume_seh_handoff != 0u) {
+        have_ho = dw8_crash_consume_seh_handoff(&ho);
+    }
+    if ((uintptr_t)dw8_crash_get_active_cpu != 0u) {
+        c = (CPU *)dw8_crash_get_active_cpu();
+    }
+#endif
+
+    dw8_seh_frame_t *top_frame = g_tls_seh_top;
+    if (!have_ho || !c || !g_dw8_mem_base || !top_frame || !top_frame->active) {
+        seh_clear_tramp_guard();
+        abort();
+    }
+
+    uint32_t code = seh_sig_to_win32_code(ho.sig, ho.si_code);
+    uint32_t fault_eip = c->eip;
+    uint32_t saved_esp = c->esp;
+
+    if (c->fs_base >= DW8_TIB_BASE && c->fs_base < DW8_TIB_END &&
+        c->esp >= DW8_STACK_BASE + 0x400u && c->esp <= DW8_STACK_END) {
+        c->esp -= 0x380u;
+        uint32_t rec_va      = c->esp + 0x20u;
+        uint32_t ctx_va      = c->esp + 0x80u;
+        uint32_t disp_ctx_va = c->esp + 0x350u;
+
+        memset(DW8_PTR(rec_va), 0, 80u);
+        wr32(rec_va + 0x00u, code);
+        wr32(rec_va + 0x04u, 0u);
+        wr32(rec_va + 0x08u, 0u);
+        wr32(rec_va + 0x0Cu, fault_eip);
+        if (code == 0xC0000005u) {
+            wr32(rec_va + 0x10u, 2u);
+            wr32(rec_va + 0x14u, ho.access_type);
+            wr32(rec_va + 0x18u, ho.fault_guest_va);
+        } else {
+            wr32(rec_va + 0x10u, 0u);
+        }
+
+        seh_fill_context(c, ctx_va, saved_esp, fault_eip);
+        memset(DW8_PTR(disp_ctx_va), 0, 16u);
+
+        uint32_t cur = FS_RD32(c, 0x00u);
+        for (int depth = 0; depth < DW8_SEH_MAX_CHAIN_DEPTH &&
+                            cur != 0xFFFFFFFFu &&
+                            seh_is_valid_stack_ptr(c, cur); ++depth) {
+            uint32_t next    = rd32(cur + 0u);
+            uint32_t handler = rd32(cur + 4u);
+
+            if (!dw8_seh_is_valid_handler(handler)) {
+                break;
+            }
+
+            uint32_t disp = seh_invoke_handler(c, handler, rec_va, cur, ctx_va, disp_ctx_va);
+            if (disp == DW8_EXCEPTION_CONTINUE_EXECUTION) {
+                seh_restore_context(c, ctx_va);
+                seh_clear_tramp_guard();
+                longjmp(top_frame->jb, DW8_SEH_LONGJMP_CONTINUE);
+            }
+            if (next <= cur && next != 0xFFFFFFFFu) {
+                break;
+            }
+            cur = next;
+        }
+    }
+
+    c->esp = saved_esp;
+    if (top_frame->target_frame != 0u &&
+        (top_frame->target_frame == 0xFFFFFFFFu || seh_is_valid_stack_ptr(c, top_frame->target_frame))) {
+        FS_WR32(c, 0x00u, top_frame->target_frame);
+    }
+    top_frame->exception_code = code;
+    seh_clear_tramp_guard();
+    longjmp(top_frame->jb, DW8_SEH_LONGJMP_UNHANDLED);
+}
+
 void dw8_register_seh_shims(void) {
+    seh_ensure_recovery_stub_registered();
     dw8_register_import("KERNEL32.dll", "RaiseException", dw8_seh_raise_exception);
     dw8_register_import("KERNEL32.dll", "RtlUnwind",      dw8_seh_rtl_unwind);
     dw8_register_import("ntdll.dll",    "RtlUnwind",      dw8_seh_rtl_unwind);
