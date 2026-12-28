@@ -201,6 +201,7 @@ if(DW8_BUILD_HOST_PC)
             host_pc/dw8_det_runtime.c
             host_pc/dw8_mem_scan.c
             host_pc/dw8_nav_bot.c
+            host_pc/dw8_test_bot.c
         )
     endif()
 

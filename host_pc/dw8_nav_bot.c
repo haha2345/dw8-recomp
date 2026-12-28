@@ -172,12 +172,19 @@ static uint16_t resolve_owned_weapon_inv_slot(const dw8_mem_scan_symbol_table_t 
     uint32_t inv_base = 0u;
     if (read_named_sym(symtab, "weapon_inventory_ptr", &inv_base) && inv_base != 0u &&
         canonical_weapon_id < DW8_NAV_MAX_CANONICAL_OFFICER) {
-        /* Default owned inventory slot for canonical weapon type 0..81 is weapon_id * 3 */
-        uint32_t inv_slot = canonical_weapon_id * 3u;
-        uint32_t flags = 0u;
-        uint32_t slot_va = inv_base + inv_slot * DW8_NAV_WPN_INV_STRIDE;
-        if (dw8_mem_scan_safe_read(slot_va, 4u, &flags) && (flags & 1u) != 0u) {
-            return (uint16_t)inv_slot;
+        /* Base weapon categories 0..76 live at slots 0..228; XL 77..81 live at 1000..1012 */
+        uint32_t cand_slots[2];
+        size_t n_cands = 0u;
+        if (canonical_weapon_id >= 77u) {
+            cand_slots[n_cands++] = 1000u + (canonical_weapon_id - 77u) * 3u;
+        }
+        cand_slots[n_cands++] = canonical_weapon_id * 3u;
+        for (size_t i = 0u; i < n_cands; ++i) {
+            uint32_t flags = 0u;
+            uint32_t slot_va = inv_base + cand_slots[i] * DW8_NAV_WPN_INV_STRIDE;
+            if (dw8_mem_scan_safe_read(slot_va, 4u, &flags) && (flags & 1u) != 0u) {
+                return (uint16_t)cand_slots[i];
+            }
         }
     }
     return (uint16_t)(canonical_weapon_id & 0xFFFFu);
@@ -717,9 +724,16 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
 
     /* Priority 5: Main Menu closed-loop cursor alignment (with hard Exit Game protection) */
     if (obs.ui_screen_ok && obs.ui_screen_id == bot->cfg.main_menu_screen_id) {
-        /* Wait until Main Menu wheel intro/transition settles (substate == 3 on Launch.exe) */
+        /* Wait until Main Menu wheel intro/transition settles (substate == 3 on Launch.exe).
+         * If an informational unlock/DLC notification overlay keeps Main Menu in substate != 3
+         * (and != 0x0D Exit Game) for >= 24 stable frames, dismiss it with RETURN. */
         if (obs.substate_ok && obs.ui_screen_id == DW8_NAV_SCREEN_MAIN_MENU &&
             obs.screen_substate != 3u) {
+            if (obs.screen_substate != 0x0Du && bot->screen_stable_frames >= 24u) {
+                (void)dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                              obs.ui_screen_id, obs.menu_cursor,
+                                              "main_menu_dismiss_notice");
+            }
             return DW8_NAV_VERDICT_IN_PROGRESS;
         }
         uint32_t target_slot = target_main_menu_slot_for_goal(bot->cfg.goal, bot->stage_substep);

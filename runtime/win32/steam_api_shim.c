@@ -409,18 +409,39 @@ static int steam_has_dlc_payload(void) {
            steam_rel_file_exists("RES_EMP/D14690T.bin") ||
            steam_rel_file_exists("RES_EMP/D14690E.bin") ||
            steam_rel_file_exists("RES_EMP/D14690S.bin") ||
-           steam_rel_file_exists("RES_EMP/D14690J.bin");
+           steam_rel_file_exists("RES_EMP/D14690J.bin") ||
+           steam_rel_file_exists("res/d00000e.bin") ||
+           steam_rel_file_exists("res/d00000t.bin") ||
+           steam_rel_file_exists("res/d00000s.bin") ||
+           steam_rel_file_exists("res/d00000j.bin") ||
+           steam_rel_file_exists("res_emp/d14690t.bin") ||
+           steam_rel_file_exists("res_emp/d14690e.bin") ||
+           steam_rel_file_exists("res_emp/d14690s.bin") ||
+           steam_rel_file_exists("res_emp/d14690j.bin");
 }
 
 static int steam_has_dlc_manifest(uint32_t res_id) {
     static const char kRegions[4] = { 'E', 'T', 'S', 'J' };
+    static const char kRegionsLower[4] = { 'e', 't', 's', 'j' };
+    if (res_id == 0u) return 0;
     char rel[128];
     for (int r = 0; r < 4; ++r) {
         snprintf(rel, sizeof(rel), "RES/%u%c.bin", res_id, kRegions[r]);
         if (steam_rel_file_exists(rel)) return 1;
         snprintf(rel, sizeof(rel), "RES_EMP/%u%c.bin", res_id, kRegions[r]);
         if (steam_rel_file_exists(rel)) return 1;
+        snprintf(rel, sizeof(rel), "res/%u%c.bin", res_id, kRegionsLower[r]);
+        if (steam_rel_file_exists(rel)) return 1;
+        snprintf(rel, sizeof(rel), "res_emp/%u%c.bin", res_id, kRegionsLower[r]);
+        if (steam_rel_file_exists(rel)) return 1;
     }
+    return 0;
+}
+
+static int steam_entry_has_dlc_manifest(const dw8_steam_dlc_entry_t *e) {
+    if (!e) return 0;
+    if (e->res_id != 0u && steam_has_dlc_manifest(e->res_id)) return 1;
+    if (e->appid != 0u && e->appid != e->res_id && steam_has_dlc_manifest(e->appid)) return 1;
     return 0;
 }
 
@@ -447,7 +468,7 @@ static uint32_t steam_resolve_res_id(uint32_t app_id, int *out_row_idx) {
     if (res_id == 0u) {
         const dw8_steam_dlc_entry_t *e = dw8_steam_dlc_find_by_appid(app_id);
         if (e) {
-            res_id = e->res_id;
+            res_id = (e->res_id != 0u) ? e->res_id : e->appid;
             row_idx = dw8_steam_dlc_index_of(e);
         }
     }
@@ -468,7 +489,7 @@ static void steam_ensure_dyn_dlc_list(void) {
             const uint32_t total = dw8_steam_dlc_count();
             for (uint32_t i = 0u; i < total; ++i) {
                 const dw8_steam_dlc_entry_t *e = dw8_steam_dlc_get(i);
-                if (e && steam_has_dlc_manifest(e->res_id)) {
+                if (e && steam_entry_has_dlc_manifest(e)) {
                     g_dyn_dlc_indices[g_dyn_dlc_count++] = i;
                 }
             }
@@ -478,12 +499,16 @@ static void steam_ensure_dyn_dlc_list(void) {
     pthread_mutex_unlock(&g_dlc_mtx);
 }
 
-static void steam_vmethod_get_dlc_count(CPU *c) {
+uint32_t dw8_steam_get_installed_dlc_count(void) {
     steam_ensure_dyn_dlc_list();
     pthread_mutex_lock(&g_dlc_mtx);
     uint32_t count = g_dyn_dlc_count;
     pthread_mutex_unlock(&g_dlc_mtx);
-    DW8_RET_THISCALL(c, 0, count);
+    return count;
+}
+
+static void steam_vmethod_get_dlc_count(CPU *c) {
+    DW8_RET_THISCALL(c, 0, dw8_steam_get_installed_dlc_count());
 }
 
 static void steam_vmethod_get_dlc_data_by_index(CPU *c) {
@@ -524,33 +549,49 @@ static void steam_vmethod_get_dlc_data_by_index(CPU *c) {
     DW8_RET_THISCALL(c, 5, 1u);
 }
 
-static void steam_vmethod_is_dlc_installed(CPU *c) {
-    uint32_t app_id = DW8_ARG(c, 0);
+int dw8_steam_is_appid_installed(uint32_t app_id) {
     const char *disable = getenv("DW8_DISABLE_DLC");
     if (disable && strcmp(disable, "1") == 0) {
-        DW8_RET_THISCALL(c, 1, 0u);
-        return;
+        return 0;
     }
 
     int row_idx = -1;
     uint32_t res_id = steam_resolve_res_id(app_id, &row_idx);
+    const dw8_steam_dlc_entry_t *e = (row_idx >= 0)
+                                         ? dw8_steam_dlc_get((uint32_t)row_idx)
+                                         : dw8_steam_dlc_find_by_appid(app_id);
+    if (!e && res_id != 0u) {
+        e = dw8_steam_dlc_find_by_res_id(res_id);
+    }
+    if (row_idx < 0 && e) {
+        row_idx = dw8_steam_dlc_index_of(e);
+    }
+    if (res_id == 0u && e) {
+        res_id = (e->res_id != 0u) ? e->res_id : e->appid;
+    }
     if (res_id == 0u) {
-        DW8_RET_THISCALL(c, 1, 0u);
-        return;
+        return 0;
     }
 
     int has_payload  = steam_has_dlc_payload();
-    int has_manifest = has_payload ? steam_has_dlc_manifest(res_id) : 0;
-    uint32_t installed = (has_payload && has_manifest) ? 1u : 0u;
+    int has_manifest = has_payload
+                           ? (steam_has_dlc_manifest(res_id) || steam_entry_has_dlc_manifest(e))
+                           : 0;
+    int installed = (has_payload && has_manifest) ? 1 : 0;
     if (row_idx >= 0 && (uint32_t)row_idx < DW8_STEAM_DLC_ROW_COUNT) {
         uint64_t mask_snap = __atomic_load_n(&g_dlc_logged_mask, __ATOMIC_ACQUIRE);
         if (!dw8_steam_dlc_mask_test(mask_snap, (uint32_t)row_idx)) {
             dw8_steam_dlc_mask_set(&g_dlc_logged_mask, (uint32_t)row_idx);
-            fprintf(stderr, "[steam_api] BIsDlcInstalled(%u -> %u) -> %u (payload=%d, manifest=%d)\n",
+            fprintf(stderr, "[steam_api] BIsDlcInstalled(%u -> %u) -> %d (payload=%d, manifest=%d)\n",
                     app_id, res_id, installed, has_payload, has_manifest);
         }
     }
-    DW8_RET_THISCALL(c, 1, installed);
+    return installed;
+}
+
+static void steam_vmethod_is_dlc_installed(CPU *c) {
+    uint32_t app_id = DW8_ARG(c, 0);
+    DW8_RET_THISCALL(c, 1, dw8_steam_is_appid_installed(app_id) ? 1u : 0u);
 }
 
 static uint32_t make_steam_iface(const char *name, uint32_t slots) {

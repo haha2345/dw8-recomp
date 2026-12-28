@@ -14,6 +14,7 @@
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_mem_scan.h"
 #include "../../host_pc/dw8_nav_bot.h"
+#include "../../host_pc/dw8_test_bot.h"
 #endif
 
 /* Optional weak hooks into runtime/core/dw8_level_watch.c (keeps standalone
@@ -1939,6 +1940,9 @@ void dw8_input_script_tick(uint32_t frame) {
     }
     if (dw8_nav_global_on_tick) {
         dw8_nav_global_on_tick(frame);
+    }
+    if (dw8_cheat_tick) {
+        dw8_cheat_tick(frame);
     }
     if (dw8_nav_global_is_active && dw8_nav_global_is_active()) {
         nav_active = 1;

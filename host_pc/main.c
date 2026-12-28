@@ -38,6 +38,7 @@ extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__
 #include "dw8_det_runtime.h"
 #include "dw8_mem_scan.h"
 #include "dw8_nav_bot.h"
+#include "dw8_test_bot.h"
 #endif
 
 #include <dlfcn.h>
@@ -332,6 +333,10 @@ int main(int argc, char **argv) {
     int cli_seed_set = 0;
     uint32_t cli_rng_seed = DW8_DET_DEFAULT_RNG_SEED;
     const char *cli_det_trace = NULL;
+    const char *cli_save_fixture = NULL;
+    const char *cli_bot_cheats = NULL;
+    int cli_has_fv_frame = 0;
+    uint32_t cli_fv_frame = 0u;
     const char *cli_mem_scan_scripts[16];
     int num_mem_scan_scripts = 0;
     dw8_nav_config_t cli_nav_cfg;
@@ -439,6 +444,34 @@ int main(int argc, char **argv) {
             cli_nav_cfg.status_json_path = argv[i] + 18;
         } else if (strcmp(argv[i], "--nav-no-strict-exit") == 0) {
             cli_nav_cfg.strict_exit_on_fail = 0;
+        } else if (strcmp(argv[i], "--save-fixture") == 0 && i + 1 < argc) {
+            cli_save_fixture = argv[++i];
+        } else if (strncmp(argv[i], "--save-fixture=", 15) == 0) {
+            cli_save_fixture = argv[i] + 15;
+        } else if (strcmp(argv[i], "--bot-cheats") == 0 && i + 1 < argc) {
+            cli_bot_cheats = argv[++i];
+        } else if (strncmp(argv[i], "--bot-cheats=", 13) == 0) {
+            cli_bot_cheats = argv[i] + 13;
+        } else if (strcmp(argv[i], "--force-victory-frame") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long fv = strtoul(argv[++i], &endp, 0);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "[host] ERROR: invalid --force-victory-frame '%s'\n", argv[i]);
+                return 2;
+            }
+            cli_has_fv_frame = 1;
+            cli_fv_frame = (uint32_t)fv;
+        } else if (strncmp(argv[i], "--force-victory-frame=", 22) == 0) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long fv = strtoul(argv[i] + 22, &endp, 0);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "[host] ERROR: invalid --force-victory-frame '%s'\n", argv[i] + 22);
+                return 2;
+            }
+            cli_has_fv_frame = 1;
+            cli_fv_frame = (uint32_t)fv;
 #endif
         } else if (strcmp(argv[i], "--inject-crash") == 0 && i + 1 < argc) {
             inject_crash_mode = argv[++i];
@@ -581,6 +614,39 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[host] Isolated writable dir: %s (DW8_DOCS_DIR=%s DW8_CONFIG_INI=%s)\n",
                 writable_dir, getenv("DW8_DOCS_DIR"), getenv("DW8_CONFIG_INI"));
     }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    static char save_fixture_abs[4096];
+    if (!cli_save_fixture || !cli_save_fixture[0]) {
+        const char *env_sf = getenv("DW8_SAVE_FIXTURE");
+        if (env_sf && env_sf[0]) cli_save_fixture = env_sf;
+    }
+    if (cli_save_fixture && cli_save_fixture[0]) {
+        if (cli_save_fixture[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(save_fixture_abs, sizeof(save_fixture_abs), "%s/%s", startup_cwd, cli_save_fixture);
+            cli_save_fixture = save_fixture_abs;
+        }
+        if (!writable_dir || !writable_dir[0]) {
+            fprintf(stderr, "[host] ERROR: --save-fixture requires an explicit isolated --writable-dir\n");
+            return 2;
+        }
+        if (!dw8_cheat_stage_save_fixture) {
+            fprintf(stderr, "[host] ERROR: --save-fixture requested but dw8_cheat_stage_save_fixture is not linked\n");
+            return 2;
+        }
+        int sfrc = dw8_cheat_stage_save_fixture(writable_dir, cli_save_fixture, NULL, 0u);
+        if (sfrc != 0) {
+            fprintf(stderr, "[host] ERROR: failed to stage --save-fixture '%s' into '%s' (rc=%d)\n",
+                    cli_save_fixture, writable_dir, sfrc);
+            return 2;
+        }
+    }
+    if (dw8_cheat_init_from_env_and_cli) {
+        if (dw8_cheat_init_from_env_and_cli(cli_bot_cheats, cli_has_fv_frame, cli_fv_frame) != 0) {
+            return 2;
+        }
+    }
+#endif
 
     for (int i = 0; i < num_dumps; ++i) {
         if (dumps[i].frame == 0u) dumps[i].frame = default_dump_frame;
@@ -790,6 +856,9 @@ int main(int argc, char **argv) {
 #endif
     dw8_d3d9_shutdown();
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8_cheat_shutdown) {
+        dw8_cheat_shutdown();
+    }
     if (dw8_nav_global_finalize) {
         int nav_rc = dw8_nav_global_finalize();
         if (nav_rc != 0 && exit_code == 0) {

@@ -65,7 +65,7 @@
   - **边界**：新 `host_pc/{dw8_mem_scan,dw8_nav_bot}.{h,c}`、`tests/fixtures/dw8_guest_symbols.json`、`tests/host_nav_bot_test.c`；改 `dshow_shim.c`（`dw8_dshow_is_playing()`）、`dinput8_shim.c:1847`。
   - **DoD**：经 `dw8_probe_safe_rd*` 锁 `ui_screen_id`/`menu_cursor`/`dialog_active`/`game_mode`、准备态 `selected_stage_id`/`selected_officer_id`/`selected_weapon_id[2]` 及局内 `hp`/`musou`/`rage`/`ko_count`；进准备页直设 ID 点开战走真实加载链，清零 `S2`/`S4` `nav_warnings`（`peak_draws>=500`、`S6` 0 退游、`NAV_FAIL==0`）；**双盲**：光标偏移/弹窗自动纠偏或判 `NAV_FAIL`。
 
-- [ ] **`M3.7`：100% 全解锁 `save.dat` 夹具与测试钩子（`WP-C6` | `P0-06b` §8.4, `D-19`, `RT-C08/09`）**
+- [x] **`M3.7`：100% 全解锁 `save.dat` 夹具与测试钩子（`WP-C6` | `P0-06b` §8.4, `D-19`, `RT-C08/09`）** *(✅ 82 武将/903 关/82 武器/47 FMV/21 DLC, `force_victory`, 11/11 篡改拦)*
   - **边界**：新 `tools/sim/gen_unlocked_save_fixture.py`、`tests/fixtures/unlocked_100pct_save.dat`、`host_pc/dw8_test_bot.{h,c}`、`tests/host_save_fixture_test.c`。
   - **DoD**：产全解锁 `save.dat`（82 武将/全关/IF/82 武器/47 FMV/21 DLC）；`#ifdef DW8_TEST_AUTOMATION` 钩子（准备态直写+`invincible`/`inf_musou_rage`/`one_hit_ko`/`force_victory`）稳进结算；仅写 `--writable-dir/dw8_save/`；**双盲**：坏 1B 校验和被拦，Android 全变体零测试符号。
 
