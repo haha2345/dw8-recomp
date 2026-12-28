@@ -81,7 +81,7 @@
   - **边界**：新 `tools/sim/{bot_dsl_schema,run_y700_bot_matrix}.py`、`tests/bot_scenes/*.json`（`82` 武将+`20` 易武+`~130` 关×天气+`18` 故事/IF/47 FMV+`12` 将星+`18` 挑战/鉴赏/21 DLC/`316869E.bin`/2P/`S3b` = `~280` 场景）。
   - **DoD**：DSL 强验 `dw8_canonical_ids.json`（非法 `exit(2)`）；`quick`（`24` 场景 `<15 min` 全对拍 DXVK）与 `nightly`（`~280` 场景分层帧长+`~40–60` 代表集 DXVK 1:1 对拍，6 并发 **`<6 h`**）；严分 `NAV_FAIL`、7 类产品 `FAIL` 与 `FLAKY`；`quick` 24 全绿；**双盲**：不可达态 100% 归 `NAV_FAIL`。
 
-- [ ] **`M3.11`：覆盖率账本 `coverage_ledger.json` 与 `nightly_report.html`（`WP-C10` | `P0-06b` §8.8–8.9, `RT-C11`）**
+- [x] **`M3.11`：覆盖率账本 `coverage_ledger.json` 与 `nightly_report.html`（`WP-C10` | `P0-06b` §8.8–8.9, `RT-C11`）** *(2026-12-28 PASS：`compute_coverage_ledger.py`+`gen_nightly_report.py` 实接真 M3.4 扫描报告与权威 ID，`0` 外链 HTML+退化表/差异画廊/`NAV_FAIL` 隔离；双盲删 1 武将/1 DLC/外链注入 `11/11 OK`)*
   - **边界**：新 `tools/sim/{compute_coverage_ledger,gen_nightly_report,test_coverage_and_report}.py`。
   - **DoD**：产 `coverage_ledger.json`（离线 `100%`；运行期 `Stages 100%`、`Officers 82/82`、`Weapons 82/82`、`316869E.bin` 简中+`DLC 21/21` 可见、`资产族>=95%`+未绑 shader 归因）；产零外链 `nightly_report.html`（退化表、`SSIM<0.985`/坏块画廊、`FLAKY` 与 `.zip` 直链）；**双盲**：删 1 武将或 1 DLC 100% 拦。
 
