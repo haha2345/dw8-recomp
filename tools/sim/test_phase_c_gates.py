@@ -315,6 +315,83 @@ class TestThreeWaySourceTablePhaseC(unittest.TestCase):
             self.assertEqual(res["status"], "FAIL")
             self.assertIn("dw8_det_runtime.c", res["detail"])
 
+    def test_host_only_det_runtime_allowed_but_runtime_and_android_leaks_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_source_table_fixture(root)
+            rel = "host_pc/dw8_det_runtime.c"
+            det = root / rel
+            det.parent.mkdir(parents=True, exist_ok=True)
+            det.write_text("/* host-only under DW8_TEST_AUTOMATION=1 */\n", encoding="utf-8")
+
+            # Positive control: referenced ONLY on Host executable targets (non-Android)
+            bh = root / "host_pc" / "build_host.sh"
+            orig_bh = bh.read_text(encoding="utf-8")
+            bh.write_text(
+                orig_bh + f'\nHOST_DET_SRCS=()\nif [[ "${{DW8_TEST_AUTOMATION}}" == "1" ]]; then HOST_DET_SRCS+=("{rel}"); fi\n',
+                encoding="utf-8",
+            )
+            cm = root / "CMakeLists.txt"
+            orig_cm = cm.read_text(encoding="utf-8")
+            cm.write_text(
+                orig_cm + f'\nif(_DW8_TEST_AUTOMATION_INT EQUAL 1)\n    target_sources(dw8_host_y700 PRIVATE {rel})\nendif()\n',
+                encoding="utf-8",
+            )
+            ok_res = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(ok_res["status"], "PASS", ok_res["detail"])
+
+            # Restore clean before individual fault injections
+            bh.write_text(orig_bh, encoding="utf-8")
+            cm.write_text(orig_cm, encoding="utf-8")
+
+            # Fault 1: added into CMakeLists.txt DW8_RUNTIME_C_SOURCES
+            cm.write_text(orig_cm.replace('"runtime/core/mem.c"', f'"runtime/core/mem.c"\n    "{rel}"', 1).replace("runtime/core/mem.c", f"runtime/core/mem.c\n    {rel}", 1), encoding="utf-8")
+            r1 = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(r1["status"], "FAIL")
+            self.assertIn("dw8_det_runtime.c", r1["detail"])
+            cm.write_text(orig_cm, encoding="utf-8")
+
+            # Fault 2: added into host_pc/modules.d/m1.sh
+            m1_sh = root / "host_pc" / "modules.d" / "m1.sh"
+            orig_m1 = m1_sh.read_text(encoding="utf-8")
+            m1_sh.write_text(orig_m1 + f'\nMOD_C_SOURCES+=("{rel}")\n', encoding="utf-8")
+            r2 = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(r2["status"], "FAIL")
+            self.assertIn("dw8_det_runtime.c", r2["detail"])
+            m1_sh.write_text(orig_m1, encoding="utf-8")
+
+            # Fault 3: added into tools/android/build_apk.sh
+            apk = root / "tools" / "android" / "build_apk.sh"
+            orig_apk = apk.read_text(encoding="utf-8")
+            apk.write_text(orig_apk + f'\nEXTRA_ANDROID="{rel}"\n', encoding="utf-8")
+            r3 = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(r3["status"], "FAIL")
+            self.assertIn("dw8_det_runtime.c", r3["detail"])
+            apk.write_text(orig_apk, encoding="utf-8")
+
+            # Fault 4: added into android/app/src/main/cpp/CMakeLists.txt
+            ac = root / "android" / "app" / "src" / "main" / "cpp" / "CMakeLists.txt"
+            orig_ac = ac.read_text(encoding="utf-8")
+            ac.write_text(orig_ac + f'\ntarget_sources(dw8recomp PRIVATE "${{DW8_REPO_ROOT}}/{rel}")\n', encoding="utf-8")
+            r4 = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(r4["status"], "FAIL")
+            self.assertIn("dw8_det_runtime.c", r4["detail"])
+            ac.write_text(orig_ac, encoding="utf-8")
+
+            # Fault 5: added inside if(ANDROID) block in root CMakeLists.txt
+            cm.write_text(
+                orig_cm.replace(
+                    "add_subdirectory(android/app/src/main/cpp)",
+                    f'set(_BAD_ANDROID_SRC "{rel}")\n    add_subdirectory(android/app/src/main/cpp)',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            r5 = pc.check_phase_c_three_way_source_table(root)
+            self.assertEqual(r5["status"], "FAIL")
+            self.assertIn("if(ANDROID)", r5["detail"])
+            cm.write_text(orig_cm, encoding="utf-8")
+
 
 class TestVerdictSemantics(unittest.TestCase):
     def test_unimplemented_milestone_honestly_fails(self) -> None:

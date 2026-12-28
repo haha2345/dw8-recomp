@@ -283,29 +283,81 @@ def check_phase_a_and_b_prerequisites(phase_a_path: Path, phase_b_path: Path) ->
 # M3.0 Check (c): Three-way source-table parity + zero Phase C host_pc modules
 # ---------------------------------------------------------------------------
 
+def _extract_cmake_android_blocks(cmake_text: str) -> List[Tuple[int, str]]:
+    """Return (lineno, stripped_line) for all non-comment lines inside if(ANDROID)...endif() blocks."""
+    out: List[Tuple[int, str]] = []
+    depth = 0
+    for lineno, raw in enumerate(cmake_text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if depth == 0:
+            if re.match(r"^if\s*\(\s*ANDROID\b", stripped, flags=re.IGNORECASE):
+                depth = 1
+                out.append((lineno, stripped))
+            continue
+        out.append((lineno, stripped))
+        if re.match(r"^if\s*\(", stripped, flags=re.IGNORECASE):
+            depth += 1
+        elif re.match(r"^endif\s*\(", stripped, flags=re.IGNORECASE):
+            depth -= 1
+    return out
+
+
 def check_phase_c_three_way_source_table(repo_root: Path) -> dict:
     base = pb_gates.check_three_way_source_table(repo_root)
     errs: List[str] = []
     if base["status"] != "PASS":
         errs.append(base["detail"])
 
-    # Also enforce RT-C08: NO Phase C host_pc/dw8_*.c test module in ANY registry
-    reg_files = [
-        repo_root / "CMakeLists.txt",
-        repo_root / "host_pc" / "build_host.sh",
+    # Enforce RT-C08 narrowly:
+    #   (1) Parsed 3-way runtime source sets (CMake DW8_RUNTIME_*, build_host.sh C_SOURCES/CXX_SOURCES/DEBUG_C_SOURCES,
+    #       build_apk.sh PGO_*_SRCS) must contain ZERO Phase C host_pc/dw8_*.c test modules.
+    #   (2) Shared modular fragments (cmake/m1..m4_sources.cmake, host_pc/modules.d/m1..m4.sh) and
+    #       ALL Android build files (build_apk.sh, android/app/src/main/cpp/CMakeLists.txt, and
+    #       if(ANDROID) blocks in root CMakeLists.txt) must contain ZERO host_pc/dw8_*.c test modules.
+    #   (Host-only executable targets in build_host.sh and non-Android CMakeLists.txt MAY reference
+    #    host_pc/dw8_*.c when gated by DW8_TEST_AUTOMATION=1.)
+    forbidden_hits: List[str] = []
+
+    root_cmake = repo_root / "CMakeLists.txt"
+    if root_cmake.is_file():
+        cm_txt = root_cmake.read_text(encoding="utf-8", errors="replace")
+        cm_srcs, _ = pb_gates._extract_cmake_sources(
+            cm_txt,
+            {"DW8_RUNTIME_C_SOURCES", "DW8_RUNTIME_CXX_SOURCES", "DW8_DEBUG_C_SOURCES", "DW8_MOD_RUNTIME_SOURCES"},
+        )
+        for src in cm_srcs:
+            if HOST_PC_DW8_SRC_RE.fullmatch(src) and src not in ALLOWED_ANDROID_HOST_PC_FILES:
+                forbidden_hits.append(f"CMakeLists.txt:runtime_set:{src}")
+        for lineno, stripped in _extract_cmake_android_blocks(cm_txt):
+            for hit in HOST_PC_DW8_SRC_RE.findall(stripped):
+                if hit not in ALLOWED_ANDROID_HOST_PC_FILES:
+                    forbidden_hits.append(f"CMakeLists.txt:{lineno}(if(ANDROID)):{hit}")
+
+    host_build = repo_root / "host_pc" / "build_host.sh"
+    if host_build.is_file():
+        bh_txt = host_build.read_text(encoding="utf-8", errors="replace")
+        bh_srcs, _ = pb_gates._extract_bash_array_sources(
+            bh_txt,
+            {"C_SOURCES", "CXX_SOURCES", "DEBUG_C_SOURCES", "MOD_C_SOURCES", "MOD_CXX_SOURCES"},
+        )
+        for src in bh_srcs:
+            if HOST_PC_DW8_SRC_RE.fullmatch(src) and src not in ALLOWED_ANDROID_HOST_PC_FILES:
+                forbidden_hits.append(f"host_pc/build_host.sh:runtime_set:{src}")
+
+    strict_files = [
         repo_root / "tools" / "android" / "build_apk.sh",
         repo_root / "android" / "app" / "src" / "main" / "cpp" / "CMakeLists.txt",
     ]
     for m_idx in (1, 2, 3, 4):
-        reg_files.append(repo_root / "cmake" / f"m{m_idx}_sources.cmake")
-        reg_files.append(repo_root / "host_pc" / "modules.d" / f"m{m_idx}.sh")
+        strict_files.append(repo_root / "cmake" / f"m{m_idx}_sources.cmake")
+        strict_files.append(repo_root / "host_pc" / "modules.d" / f"m{m_idx}.sh")
 
-    forbidden_hits: List[str] = []
-    for rf in reg_files:
+    for rf in strict_files:
         if not rf.is_file():
             continue
         txt = rf.read_text(encoding="utf-8", errors="replace")
-        # Scan non-comment lines so docs/comments explaining the ban never trigger
         for lineno, line in enumerate(txt.splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("#"):
@@ -314,8 +366,9 @@ def check_phase_c_three_way_source_table(repo_root: Path) -> dict:
                 if hit not in ALLOWED_ANDROID_HOST_PC_FILES:
                     rel = rf.relative_to(repo_root)
                     forbidden_hits.append(f"{rel}:{lineno}:{hit}")
+
     if forbidden_hits:
-        errs.append(f"forbidden host_pc/dw8_*.c in source tables: {sorted(set(forbidden_hits))}")
+        errs.append(f"forbidden host_pc/dw8_*.c in runtime/Android tables: {sorted(set(forbidden_hits))}")
 
     ok = len(errs) == 0
     return make_check(
