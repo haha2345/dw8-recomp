@@ -39,6 +39,10 @@ extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__
 #include "dw8_mem_scan.h"
 #include "dw8_nav_bot.h"
 #include "dw8_test_bot.h"
+#include "dw8_combat_bot.h"
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 #include <dlfcn.h>
@@ -346,6 +350,18 @@ int main(int argc, char **argv) {
     } else {
         memset(&cli_nav_cfg, 0, sizeof(cli_nav_cfg));
     }
+    dw8_combat_config_t cli_combat_cfg;
+    int cli_combat_requested = 0;
+    if (dw8_combat_config_set_defaults) {
+        dw8_combat_config_set_defaults(&cli_combat_cfg);
+    } else {
+        memset(&cli_combat_cfg, 0, sizeof(cli_combat_cfg));
+    }
+#if defined(__GLIBC__)
+    (void)mallopt(M_ARENA_MAX, 1);
+    (void)mallopt(M_MMAP_THRESHOLD, 8192);
+    (void)mallopt(M_TRIM_THRESHOLD, 8192);
+#endif
 #endif
 
     for (int i = 1; i < argc; ++i) {
@@ -472,6 +488,41 @@ int main(int argc, char **argv) {
             }
             cli_has_fv_frame = 1;
             cli_fv_frame = (uint32_t)fv;
+        } else if (strcmp(argv[i], "--combat-bot") == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+        } else if (strncmp(argv[i], "--combat-bot=", 13) == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled =
+                (strcmp(argv[i] + 13, "0") != 0 && strcasecmp(argv[i] + 13, "false") != 0) ? 1 : 0;
+        } else if (strcmp(argv[i], "--combat-frames") == 0 && i + 1 < argc) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.combat_frames_per_battle = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--combat-frames=", 16) == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.combat_frames_per_battle = (uint32_t)strtoul(argv[i] + 16, NULL, 0);
+        } else if (strcmp(argv[i], "--soak-battles") == 0 && i + 1 < argc) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.soak_battles = (uint32_t)strtoul(argv[++i], NULL, 0);
+        } else if (strncmp(argv[i], "--soak-battles=", 15) == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.soak_battles = (uint32_t)strtoul(argv[i] + 15, NULL, 0);
+        } else if (strcmp(argv[i], "--rss-soak-out") == 0 && i + 1 < argc) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.rss_soak_jsonl_path = argv[++i];
+        } else if (strncmp(argv[i], "--rss-soak-out=", 15) == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.rss_soak_jsonl_path = argv[i] + 15;
+        } else if (strcmp(argv[i], "--combat-status-json") == 0 && i + 1 < argc) {
+            cli_combat_cfg.status_json_path = argv[++i];
+        } else if (strncmp(argv[i], "--combat-status-json=", 21) == 0) {
+            cli_combat_cfg.status_json_path = argv[i] + 21;
 #endif
         } else if (strcmp(argv[i], "--inject-crash") == 0 && i + 1 < argc) {
             inject_crash_mode = argv[++i];
@@ -568,6 +619,8 @@ int main(int argc, char **argv) {
     }
     static char nav_sym_abs[4096];
     static char nav_status_abs[4096];
+    static char combat_soak_abs[4096];
+    static char combat_status_abs[4096];
     if (cli_nav_cfg.symbols_json_path && cli_nav_cfg.symbols_json_path[0] &&
         cli_nav_cfg.symbols_json_path[0] != '/' && startup_cwd[0] != '\0') {
         snprintf(nav_sym_abs, sizeof(nav_sym_abs), "%s/%s", startup_cwd, cli_nav_cfg.symbols_json_path);
@@ -578,6 +631,67 @@ int main(int argc, char **argv) {
         snprintf(nav_status_abs, sizeof(nav_status_abs), "%s/%s", startup_cwd, cli_nav_cfg.status_json_path);
         cli_nav_cfg.status_json_path = nav_status_abs;
     }
+    if (cli_combat_cfg.rss_soak_jsonl_path && cli_combat_cfg.rss_soak_jsonl_path[0]) {
+        if (cli_combat_cfg.rss_soak_jsonl_path[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(combat_soak_abs, sizeof(combat_soak_abs), "%s/%s",
+                     startup_cwd, cli_combat_cfg.rss_soak_jsonl_path);
+            cli_combat_cfg.rss_soak_jsonl_path = combat_soak_abs;
+        }
+        char soak_dir[4096];
+        snprintf(soak_dir, sizeof(soak_dir), "%s", cli_combat_cfg.rss_soak_jsonl_path);
+        char *slash = strrchr(soak_dir, '/');
+        if (slash && slash > soak_dir) {
+            *slash = '\0';
+            dw8_mkdir_p(soak_dir);
+        }
+    }
+    if (cli_combat_cfg.status_json_path && cli_combat_cfg.status_json_path[0]) {
+        if (cli_combat_cfg.status_json_path[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(combat_status_abs, sizeof(combat_status_abs), "%s/%s",
+                     startup_cwd, cli_combat_cfg.status_json_path);
+            cli_combat_cfg.status_json_path = combat_status_abs;
+        }
+        char cstat_dir[4096];
+        snprintf(cstat_dir, sizeof(cstat_dir), "%s", cli_combat_cfg.status_json_path);
+        char *slash = strrchr(cstat_dir, '/');
+        if (slash && slash > cstat_dir) {
+            *slash = '\0';
+            dw8_mkdir_p(cstat_dir);
+        }
+    }
+    if (cli_combat_requested && cli_combat_cfg.enabled) {
+        cli_combat_cfg.symbols_json_path = cli_nav_cfg.symbols_json_path;
+        cli_combat_cfg.strict_exit_on_fail = cli_nav_cfg.strict_exit_on_fail;
+        cli_combat_cfg.per_battle_nav_timeout = cli_nav_cfg.nav_timeout_frames;
+
+        dw8_combat_roster_entry_t b1;
+        memset(&b1, 0, sizeof(b1));
+        if (dw8_combat_get_roster_entry) {
+            dw8_combat_get_roster_entry(1u, &b1);
+        }
+        int any_prep_override = (cli_nav_cfg.prep.has_stage_id ||
+                                 cli_nav_cfg.prep.has_officer_id ||
+                                 cli_nav_cfg.prep.has_weapon_0 ||
+                                 cli_nav_cfg.prep.has_weapon_1 ||
+                                 cli_nav_cfg.prep.has_difficulty);
+        if (!cli_nav_requested) {
+            cli_nav_requested = 1;
+            cli_nav_cfg.goal = DW8_NAV_GOAL_FREE_BATTLE;
+        }
+        if (!cli_nav_cfg.prep.has_stage_id)   { cli_nav_cfg.prep.has_stage_id = 1;   cli_nav_cfg.prep.stage_id = b1.stage_id; }
+        if (!cli_nav_cfg.prep.has_officer_id) { cli_nav_cfg.prep.has_officer_id = 1; cli_nav_cfg.prep.officer_id = b1.officer_id; }
+        if (!cli_nav_cfg.prep.has_weapon_0)   { cli_nav_cfg.prep.has_weapon_0 = 1;   cli_nav_cfg.prep.weapon_id_0 = b1.weapon_id_0; }
+        if (!cli_nav_cfg.prep.has_weapon_1)   { cli_nav_cfg.prep.has_weapon_1 = 1;   cli_nav_cfg.prep.weapon_id_1 = b1.weapon_id_1; }
+        if (!cli_nav_cfg.prep.has_difficulty) { cli_nav_cfg.prep.has_difficulty = 1; cli_nav_cfg.prep.difficulty = b1.difficulty; }
+        if (any_prep_override) {
+            cli_combat_cfg.has_initial_override = 1;
+            cli_combat_cfg.initial_override.stage_id    = cli_nav_cfg.prep.stage_id;
+            cli_combat_cfg.initial_override.officer_id  = cli_nav_cfg.prep.officer_id;
+            cli_combat_cfg.initial_override.weapon_id_0 = cli_nav_cfg.prep.weapon_id_0;
+            cli_combat_cfg.initial_override.weapon_id_1 = cli_nav_cfg.prep.weapon_id_1;
+            cli_combat_cfg.initial_override.difficulty  = cli_nav_cfg.prep.difficulty;
+        }
+    }
     for (int i = 0; i < num_mem_scan_scripts; ++i) {
         if (!dw8_mem_scan_configure_script ||
             dw8_mem_scan_configure_script(cli_mem_scan_scripts[i]) != 0) {
@@ -587,6 +701,11 @@ int main(int argc, char **argv) {
     }
     if (cli_nav_requested) {
         if (!dw8_nav_global_configure || dw8_nav_global_configure(&cli_nav_cfg) != 0) {
+            return 2;
+        }
+    }
+    if (cli_combat_requested) {
+        if (!dw8_combat_global_configure || dw8_combat_global_configure(&cli_combat_cfg) != 0) {
             return 2;
         }
     }

@@ -1208,7 +1208,7 @@ uint32_t dw8_stream_pool_size(uint32_t ptr) {
 void dw8_mem_on_level_transition(void) {
     uint32_t ps = g_page_size ? g_page_size : 4096u;
     tlsf_reclaim_cold_pages(&g_stream_arena, ps);
-    tlsf_reclaim_cold_pages(&g_general_arena, 64u * 1024u);
+    tlsf_reclaim_cold_pages(&g_general_arena, ps);
 }
 
 void dw8_mem_get_gov_stats(dw8_mem_gov_stats_t *out) {

@@ -201,6 +201,111 @@ void dw8_audio_dev_table_free(dw8_audio_dev_table_t *tbl) {
 static void faudio_set_engine_duck_targets(int ducked) { (void)ducked; }
 static void faudio_apply_pause_state(void) {}
 #endif
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include <string.h>
+
+/* 12-tap 4x oversampled polyphase FIR sub-phases (tau = 0.25, 0.50, 0.75; Kaiser beta=7.0, unity DC) */
+static const float k_combat_tp_fir_3x12[3][12] = {
+    { -0.00170944f,  0.00811923f, -0.02485237f,  0.06244740f, -0.15623118f,  0.89531153f,
+       0.28525633f, -0.09709858f,  0.03996562f, -0.01471901f,  0.00403962f, -0.00052914f },
+    { -0.00142435f,  0.00822614f, -0.02724661f,  0.07080788f, -0.17279580f,  0.62243273f,
+       0.62243273f, -0.17279580f,  0.07080788f, -0.02724661f,  0.00822614f, -0.00142435f },
+    { -0.00052914f,  0.00403962f, -0.01471901f,  0.03996562f, -0.09709858f,  0.28525633f,
+       0.89531153f, -0.15623118f,  0.06244740f, -0.02485237f,  0.00811923f, -0.00170944f }
+};
+
+static uint32_t g_combat_audio_tp_bits = 0u;
+static uint64_t g_combat_audio_clipped = 0ULL;
+static uint64_t g_combat_audio_blocks  = 0ULL;
+
+static inline void combat_atomic_max_f32_nonneg(uint32_t *dst_bits, float val) {
+    if (!(val > 0.0f) || !isfinite(val)) return;
+    uint32_t vbits = 0u;
+    memcpy(&vbits, &val, sizeof(vbits));
+    uint32_t cur = __atomic_load_n(dst_bits, __ATOMIC_RELAXED);
+    while (vbits > cur) {
+        if (__atomic_compare_exchange_n(dst_bits, &cur, vbits, 1,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+}
+
+float dw8_combat_audio_eval_true_peak_block(float hist[][12],
+                                            uint32_t hist_ch_cap,
+                                            const float *interleaved,
+                                            uint32_t frames,
+                                            uint32_t channels) {
+    if (!interleaved || frames == 0u || channels == 0u) return 0.0f;
+    float local_hist[8][12];
+    if (!hist || hist_ch_cap == 0u) {
+        memset(local_hist, 0, sizeof(local_hist));
+        hist = local_hist;
+        hist_ch_cap = 8u;
+    }
+    uint32_t eval_ch = (channels <= hist_ch_cap) ? channels : hist_ch_cap;
+    float max_tp = 0.0f;
+
+    for (uint32_t f = 0u; f < frames; ++f) {
+        const float *fp = interleaved + (size_t)f * (size_t)channels;
+        for (uint32_t c = 0u; c < eval_ch; ++c) {
+            float s = fp[c];
+            if (!isfinite(s)) s = 0.0f;
+            float *hc = hist[c];
+            memmove(&hc[0], &hc[1], 11u * sizeof(float));
+            hc[11] = s;
+            float a0 = fabsf(s);
+            if (a0 > max_tp) max_tp = a0;
+            for (int p = 0; p < 3; ++p) {
+                const float *taps = k_combat_tp_fir_3x12[p];
+                float acc = taps[0]  * hc[0]  + taps[1]  * hc[1]  + taps[2]  * hc[2]  +
+                            taps[3]  * hc[3]  + taps[4]  * hc[4]  + taps[5]  * hc[5]  +
+                            taps[6]  * hc[6]  + taps[7]  * hc[7]  + taps[8]  * hc[8]  +
+                            taps[9]  * hc[9]  + taps[10] * hc[10] + taps[11] * hc[11];
+                float ap = fabsf(acc);
+                if (ap > max_tp) max_tp = ap;
+            }
+        }
+        for (uint32_t c = eval_ch; c < channels; ++c) {
+            float s = fp[c];
+            if (isfinite(s)) {
+                float a = fabsf(s);
+                if (a > max_tp) max_tp = a;
+            }
+        }
+    }
+    return max_tp;
+}
+
+void dw8_combat_audio_record_block(float block_tp_linear, uint64_t block_clipped) {
+    combat_atomic_max_f32_nonneg(&g_combat_audio_tp_bits, block_tp_linear);
+    if (block_clipped > 0ULL) {
+        __atomic_fetch_add(&g_combat_audio_clipped, block_clipped, __ATOMIC_RELAXED);
+    }
+    __atomic_fetch_add(&g_combat_audio_blocks, 1ULL, __ATOMIC_RELAXED);
+}
+
+void dw8_combat_audio_reset_battle_stats(void) {
+    __atomic_store_n(&g_combat_audio_tp_bits, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_combat_audio_clipped, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_combat_audio_blocks, 0ULL, __ATOMIC_RELAXED);
+}
+
+void dw8_combat_audio_get_battle_stats(float *out_true_peak_dbtp,
+                                       uint64_t *out_clipped_samples,
+                                       uint64_t *out_blocks_processed) {
+    uint32_t tp_bits = __atomic_load_n(&g_combat_audio_tp_bits, __ATOMIC_RELAXED);
+    uint64_t clipped = __atomic_load_n(&g_combat_audio_clipped, __ATOMIC_RELAXED);
+    uint64_t blocks  = __atomic_load_n(&g_combat_audio_blocks, __ATOMIC_RELAXED);
+    float tp_lin = 0.0f;
+    memcpy(&tp_lin, &tp_bits, sizeof(tp_lin));
+    float tp_dbtp = (isfinite(tp_lin) && tp_lin > 1e-6f) ? (20.0f * log10f(tp_lin)) : -120.0f;
+    if (out_true_peak_dbtp)   *out_true_peak_dbtp   = tp_dbtp;
+    if (out_clipped_samples)  *out_clipped_samples  = clipped;
+    if (out_blocks_processed) *out_blocks_processed = blocks;
+}
+#endif /* DW8_TEST_AUTOMATION */
 #endif /* DW8_ENABLE_FAUDIO || DW8_AUDIO_HOST_TEST */
 
 #ifdef DW8_ENABLE_FAUDIO
@@ -307,6 +412,9 @@ typedef struct {
     uint32_t duck_pos;
     uint32_t duck_target;
     uint32_t blocks_seen;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    float    tp_hist[DW8_MASTER_MAX_CH][12];
+#endif
 } faudio_master_dsp_t;
 
 typedef struct {
@@ -661,6 +769,13 @@ static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
         __atomic_fetch_add(&g_stat_master_clipped, block_clipped, __ATOMIC_RELAXED);
     }
     __atomic_fetch_add(&g_stat_master_blocks, 1u, __ATOMIC_RELAXED);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    {
+        float block_tp = dw8_combat_audio_eval_true_peak_block(
+            dsp->tp_hist, DW8_MASTER_MAX_CH, out, frames, total_ch);
+        dw8_combat_audio_record_block(block_tp, block_clipped);
+    }
+#endif
 }
 
 static void FAUDIOCALL faudio_master_post_proc(FAudioEngineCallEXT def_proc, FAudio *audio,

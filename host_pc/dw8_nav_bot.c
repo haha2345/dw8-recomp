@@ -28,6 +28,9 @@ extern int      dw8_dshow_is_playing(void);
 extern uint32_t dw8_d3d9_get_last_frame_draws(void);
 extern int      dw8_probe_safe_rd32(uint32_t va, uint32_t *out);
 extern void     dw8_probe_inject_key(uint8_t dik_code, int down);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern int dw8_combat_global_is_active(void);
+#endif
 
 #define DW8_NAV_WORLD_MGR_VA          0x00AAEEF4u
 #define DW8_NAV_COL_MGR_OFF           0x08u
@@ -498,6 +501,8 @@ static int is_goal_reached(const dw8_nav_bot_t *bot, const dw8_nav_observation_t
         case DW8_NAV_GOAL_FREE_BATTLE:
         case DW8_NAV_GOAL_AMBITION_BATTLE:
         case DW8_NAV_GOAL_CHALLENGE_BATTLE:
+            if (is_prep_screen_for_goal(bot, obs)) return 0;
+            if (obs->ui_screen_ok && obs->ui_screen_id != 0u) return 0;
             return (!obs->dshow_playing && obs->world_3d_ready &&
                     obs->last_draws >= bot->cfg.combat_min_draws);
         default:
@@ -597,7 +602,8 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
         return DW8_NAV_VERDICT_NAV_FAIL;
     }
     if (bot->status.verdict == DW8_NAV_VERDICT_PASS) {
-        if (bot->cfg.post_battle_patrol && obs.world_3d_ready && !obs.dshow_playing) {
+        int combat_owns_inputs = (dw8_combat_global_is_active && dw8_combat_global_is_active()) ? 1 : 0;
+        if (!combat_owns_inputs && bot->cfg.post_battle_patrol && obs.world_3d_ready && !obs.dshow_playing) {
             uint8_t act = ((frame / 30u) % 2u == 0u) ? DW8_NAV_DIK_W : DW8_NAV_DIK_J;
             (void)dw8_nav_bot_request_key(bot, frame, act, obs.ui_screen_id, obs.menu_cursor, "combat_keepalive");
         } else if (bot->cfg.goal == DW8_NAV_GOAL_S6_TOUR &&
@@ -960,6 +966,34 @@ void dw8_nav_global_on_tick(uint32_t frame) {
 
 void dw8_nav_global_get_status(dw8_nav_status_t *out_status) {
     dw8_nav_bot_get_instance_status(&g_nav_bot, out_status);
+}
+
+int dw8_nav_global_rearm_next_battle(const dw8_nav_prep_targets_t *next_prep,
+                                     uint32_t current_frame,
+                                     uint32_t per_battle_timeout_frames) {
+    if (!g_nav_bot.initialized || !next_prep) return -1;
+    if (g_nav_bot.active_key_down) {
+        if (g_nav_bot.cfg.io.inject_key) {
+            g_nav_bot.cfg.io.inject_key(g_nav_bot.cfg.io.user_data, g_nav_bot.active_dik, 0);
+        }
+        g_nav_bot.active_key_down = 0;
+    }
+    uint32_t budget = per_battle_timeout_frames ? per_battle_timeout_frames : DW8_NAV_DEFAULT_TIMEOUT_FRAMES;
+    g_nav_bot.cfg.prep                = *next_prep;
+    g_nav_bot.cfg.nav_timeout_frames  = current_frame + budget;
+    g_nav_bot.status.verdict          = DW8_NAV_VERDICT_IN_PROGRESS;
+    g_nav_bot.status.reached_frame    = 0u;
+    g_nav_bot.status.prep_reached     = 0;
+    g_nav_bot.status.prep_slots_written = 0;
+    snprintf(g_nav_bot.status.reason, sizeof(g_nav_bot.status.reason), "rearmed_next_battle");
+
+    g_nav_bot.next_allowed_press_frame = current_frame + g_nav_bot.cfg.cooldown_frames;
+    g_nav_bot.prev_screen_id           = 0xFFFFFFFFu;
+    g_nav_bot.screen_stable_frames     = 0u;
+    g_nav_bot.confirm_fires_on_screen  = 0u;
+    g_nav_bot.entered_mode_from_main   = 1;
+    g_nav_finalized                    = 0;
+    return 0;
 }
 
 int dw8_nav_global_finalize(void) {

@@ -1076,6 +1076,15 @@ int dw8_cheat_write_proof_json(const char *json_path) {
     return dw8_atomic_write_file(json_path, out, (size_t)n, DW8_ATOMIC_REGENERABLE_CACHE);
 }
 
+void dw8_cheat_rearm_for_next_battle(void) {
+    g_active_battle_streak              = 0u;
+    g_stats.battle_state_saw_active_6   = 0;
+    g_stats.battle_state_saw_victory_2  = 0;
+    g_stats.force_victory_triggered     = 0;
+    g_stats.force_victory_trigger_frame = 0u;
+    g_stats.victory_observed_frame      = 0u;
+}
+
 void dw8_cheat_shutdown(void) {
     if (!g_proof_flushed_on_shutdown && g_proof_json_path[0]) {
         g_proof_flushed_on_shutdown = 1;

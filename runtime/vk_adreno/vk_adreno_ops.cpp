@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__linux__) && defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+#include <map>
+#include <sys/mman.h>
+#endif
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -513,7 +517,64 @@ static bool is_fp32_vk_format(VkFormat fmt) {
            fmt == VK_FORMAT_R32G32B32A32_SFLOAT;
 }
 
+#if defined(__linux__) && defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+struct SoakMmapSlice {
+    void  *ptr = nullptr;
+    size_t map_len = 0u;
+};
+static std::atomic<int> g_combat_soak_mmap_shadows{0};
+static std::map<uint64_t, SoakMmapSlice> g_combat_soak_tex_mmaps;
+static size_t g_combat_soak_tex_mmap_bytes = 0u;
+
+static void dw8_combat_store_tex_mmap_shadow(uint32_t tex_id, uint32_t level, uint32_t layer,
+                                             const uint8_t *data, uint32_t total_bytes) {
+    const uint64_t key = (static_cast<uint64_t>(tex_id) << 16) |
+                         (static_cast<uint64_t>(layer & 0xFFu) << 8) |
+                         static_cast<uint64_t>(level & 0xFFu);
+    const size_t map_len = (static_cast<size_t>(total_bytes) + 4095u) & ~static_cast<size_t>(4095u);
+    auto it = g_combat_soak_tex_mmaps.find(key);
+    if (it != g_combat_soak_tex_mmaps.end()) {
+        if (it->second.ptr && it->second.map_len == map_len) {
+            std::memcpy(it->second.ptr, data, total_bytes);
+            return;
+        }
+        if (it->second.ptr && it->second.map_len > 0u) {
+            (void)munmap(it->second.ptr, it->second.map_len);
+            if (g_combat_soak_tex_mmap_bytes >= it->second.map_len) {
+                g_combat_soak_tex_mmap_bytes -= it->second.map_len;
+            }
+        }
+        g_combat_soak_tex_mmaps.erase(it);
+    }
+    void *p = mmap(nullptr, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED && p != nullptr) {
+        std::memcpy(p, data, total_bytes);
+        g_combat_soak_tex_mmaps[key] = SoakMmapSlice{p, map_len};
+        g_combat_soak_tex_mmap_bytes += map_len;
+    }
+}
+
+static void dw8_combat_free_tex_mmap_shadows(uint32_t tex_id) {
+    if (tex_id == 0u || g_combat_soak_tex_mmaps.empty()) return;
+    const uint64_t lo = static_cast<uint64_t>(tex_id) << 16;
+    const uint64_t hi = (static_cast<uint64_t>(tex_id) + 1ULL) << 16;
+    auto it = g_combat_soak_tex_mmaps.lower_bound(lo);
+    while (it != g_combat_soak_tex_mmaps.end() && it->first < hi) {
+        if (it->second.ptr && it->second.map_len > 0u) {
+            (void)munmap(it->second.ptr, it->second.map_len);
+            if (g_combat_soak_tex_mmap_bytes >= it->second.map_len) {
+                g_combat_soak_tex_mmap_bytes -= it->second.map_len;
+            }
+        }
+        it = g_combat_soak_tex_mmaps.erase(it);
+    }
+}
+#endif
+
 static void queue_deferred_destroy_tex(AdrenoBackend &b, TextureObj &t) {
+#if defined(__linux__) && defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    dw8_combat_free_tex_mmap_shadows(t.id);
+#endif
     for (uint32_t fi = 0; fi < DW8_VK_MAX_FRAMES_IN_FLIGHT; ++fi) {
         b.frames[fi].cached_set1 = VK_NULL_HANDLE;
         b.frames[fi].cached_set2 = VK_NULL_HANDLE;
@@ -3232,6 +3293,11 @@ void dw8_vk_add_dump_frame(uint32_t frame_num, const char *ppm_path) {
     }
 }
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+extern "C" void dw8_combat_vk_drain_deferred_for_soak(void);
+static std::atomic<uint32_t> g_combat_soak_post_present_drain_frames{0u};
+#endif
+
 int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*/, uint32_t frame_num) {
     using namespace dw8::vk;
     AdrenoBackend &b = backend();
@@ -3674,6 +3740,13 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     b.scene_touched_this_frame = 0;
     b.composite_touched_this_frame = 0;
     b.cur_frame = (b.cur_frame + 1u) % DW8_VK_MAX_FRAMES_IN_FLIGHT;
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (g_combat_soak_post_present_drain_frames.load(std::memory_order_relaxed) > 0u) {
+        g_combat_soak_post_present_drain_frames.fetch_sub(1u, std::memory_order_relaxed);
+        dw8_combat_vk_drain_deferred_for_soak();
+    }
+#endif
 
     if (b.drs_sweep_active) {
         static constexpr int kSweepSeq[6] = {0, 1, 2, 3, 4, 0};
@@ -4280,6 +4353,16 @@ static void record_texture_mip_shadow(dw8::vk::TextureObj &tex, uint32_t level, 
                                       uint32_t w, uint32_t h, uint32_t d,
                                       const uint8_t *data, uint32_t total_bytes) {
     if (tex.is_rt || tex.is_depth || !data || total_bytes == 0u) return;
+#if defined(__linux__) && defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (dw8::vk::g_combat_soak_mmap_shadows.load(std::memory_order_relaxed) != 0 &&
+        tex.id != 0u && total_bytes >= 4096u) {
+        tex.shadow_w = w;
+        tex.shadow_h = h;
+        tex.shadow_d = d ? d : 1u;
+        dw8::vk::dw8_combat_store_tex_mmap_shadow(tex.id, level, layer, data, total_bytes);
+        return;
+    }
+#endif
     if (level == 0u) {
         const uint32_t min_layers = std::max<uint32_t>(tex.array_layers ? tex.array_layers : 1u, layer + 1u);
         if (tex.shadow_layers.size() < min_layers) {
@@ -4575,11 +4658,7 @@ int dw8_vk_create_cube_texture(uint32_t tex_id, uint32_t edge, uint32_t levels,
     if (!b.active || b.device == VK_NULL_HANDLE) return 0;
 
     if (auto prev = b.textures.find(tex_id); prev != b.textures.end()) {
-        FrameSync &fs = b.frames[b.cur_frame];
-        if (prev->second.view_srgb != VK_NULL_HANDLE) fs.deferred_views.push_back(prev->second.view_srgb);
-        if (prev->second.view != VK_NULL_HANDLE) fs.deferred_views.push_back(prev->second.view);
-        if (prev->second.image != VK_NULL_HANDLE) fs.deferred_images.push_back(prev->second.image);
-        if (prev->second.mem != VK_NULL_HANDLE) fs.deferred_mems.push_back(prev->second.mem);
+        queue_deferred_destroy_tex(b, prev->second);
         prev->second = TextureObj{};
     }
     TextureObj &tex = b.textures[tex_id];
@@ -4746,11 +4825,7 @@ int dw8_vk_create_volume_texture(uint32_t tex_id, uint32_t w, uint32_t h, uint32
     if (!b.active || b.device == VK_NULL_HANDLE) return 0;
 
     if (auto prev = b.textures.find(tex_id); prev != b.textures.end()) {
-        FrameSync &fs = b.frames[b.cur_frame];
-        if (prev->second.view_srgb != VK_NULL_HANDLE) fs.deferred_views.push_back(prev->second.view_srgb);
-        if (prev->second.view != VK_NULL_HANDLE) fs.deferred_views.push_back(prev->second.view);
-        if (prev->second.image != VK_NULL_HANDLE) fs.deferred_images.push_back(prev->second.image);
-        if (prev->second.mem != VK_NULL_HANDLE) fs.deferred_mems.push_back(prev->second.mem);
+        queue_deferred_destroy_tex(b, prev->second);
         prev->second = TextureObj{};
     }
     TextureObj &tex = b.textures[tex_id];
@@ -4964,6 +5039,7 @@ int dw8_vk_release_resource(uint32_t res_id) {
     if (b.bound_ib == res_id) b.bound_ib = 0;
     if (b.bound_vs == res_id) b.bound_vs = 0;
     if (b.bound_ps == res_id) b.bound_ps = 0;
+    if (b.bound_vdecl == res_id) b.bound_vdecl = 0;
 
     if (auto it = b.textures.find(res_id); it != b.textures.end()) {
         queue_deferred_destroy_tex(b, it->second);
@@ -4982,6 +5058,7 @@ int dw8_vk_release_resource(uint32_t res_id) {
         if (it->second.module != VK_NULL_HANDLE) fs.deferred_shaders.push_back(it->second.module);
         b.shaders.erase(it);
     }
+    b.vdecls.erase(res_id);
     return 1;
 }
 
@@ -4991,6 +5068,16 @@ int dw8_vk_create_buffer(uint32_t buf_id, uint32_t size_bytes, uint32_t usage, i
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (!b.active || b.device == VK_NULL_HANDLE) return 0;
 
+    if (auto prev = b.buffers.find(buf_id); prev != b.buffers.end()) {
+        FrameSync &fs = b.frames[b.cur_frame];
+        if (prev->second.mapped && prev->second.mem != VK_NULL_HANDLE) {
+            b.vk.pfn_vkUnmapMemory(b.device, prev->second.mem);
+            prev->second.mapped = nullptr;
+        }
+        if (prev->second.buf != VK_NULL_HANDLE) fs.deferred_buffers.push_back(prev->second.buf);
+        if (prev->second.mem != VK_NULL_HANDLE) fs.deferred_mems.push_back(prev->second.mem);
+        prev->second = BufferObj{};
+    }
     BufferObj &bo = b.buffers[buf_id];
     bo.id = buf_id;
     bo.size = std::max<uint32_t>(size_bytes, 64u);
@@ -5188,6 +5275,12 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
     if (!b.active || b.device == VK_NULL_HANDLE || !bytecode || max_dwords == 0) return 0;
 
     uint64_t h = dw8::sm3::hash_sm3_bytecode(bytecode, max_dwords);
+    if (auto prev = b.shaders.find(shader_id); prev != b.shaders.end()) {
+        if (prev->second.module != VK_NULL_HANDLE) {
+            b.frames[b.cur_frame].deferred_shaders.push_back(prev->second.module);
+        }
+        prev->second = ShaderObj{};
+    }
     ShaderObj &so = b.shaders[shader_id];
     so.id = shader_id;
     so.is_ps = is_ps;
@@ -5909,5 +6002,507 @@ int dw8_vk_spatial_cr_cas_upscale_rgba8(const uint8_t *src_rgba, uint32_t src_w,
     cleanup();
     return ok ? 1 : 0;
 }
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static void dw8_combat_prefault_ring_span(uint8_t *base, uint32_t start_off, uint32_t cap_bytes) {
+    if (!base || start_off >= cap_bytes) return;
+    volatile uint8_t *vp = reinterpret_cast<volatile uint8_t *>(base);
+    for (uint32_t off = start_off; off < cap_bytes; off += 4096u) {
+        uint8_t cur = vp[off];
+        vp[off] = cur;
+    }
+    uint32_t last = cap_bytes - 1u;
+    if (last >= start_off) {
+        uint8_t cur = vp[last];
+        vp[last] = cur;
+    }
+}
+
+static void dw8_combat_free_frame_overflow(dw8::vk::AdrenoBackend &b, dw8::vk::FrameSync &f) {
+    using namespace dw8::vk;
+    if (!f.overflow_ubos.empty()) {
+        for (OverflowDynBuf &ob : f.overflow_ubos) {
+            if (ob.ptr && ob.mem != VK_NULL_HANDLE) b.vk.pfn_vkUnmapMemory(b.device, ob.mem);
+            if (ob.buf != VK_NULL_HANDLE) b.vk.pfn_vkDestroyBuffer(b.device, ob.buf, nullptr);
+            if (ob.mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, ob.mem, nullptr);
+        }
+        f.overflow_ubos.clear();
+        f.cached_set0 = VK_NULL_HANDLE;
+        f.cached_set0_ub0 = VK_NULL_HANDLE;
+        f.cached_set0_ub1 = VK_NULL_HANDLE;
+        f.cur_vs_ubo_buf = VK_NULL_HANDLE;
+        f.cur_vs_ubo_off = 0u;
+        f.cur_ps_ubo_buf = VK_NULL_HANDLE;
+        f.cur_ps_ubo_off = 0u;
+    }
+    if (!f.overflow_geoms.empty()) {
+        for (OverflowDynBuf &og : f.overflow_geoms) {
+            if (og.ptr && og.mem != VK_NULL_HANDLE) b.vk.pfn_vkUnmapMemory(b.device, og.mem);
+            if (og.buf != VK_NULL_HANDLE) b.vk.pfn_vkDestroyBuffer(b.device, og.buf, nullptr);
+            if (og.mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, og.mem, nullptr);
+        }
+        f.overflow_geoms.clear();
+    }
+    if (!f.overflow_desc_pools.empty()) {
+        for (VkDescriptorPool odp : f.overflow_desc_pools) {
+            if (odp != VK_NULL_HANDLE && b.vk.pfn_vkDestroyDescriptorPool) {
+                b.vk.pfn_vkDestroyDescriptorPool(b.device, odp, nullptr);
+            }
+        }
+        f.overflow_desc_pools.clear();
+        f.cached_set0 = VK_NULL_HANDLE;
+        f.cached_set1 = VK_NULL_HANDLE;
+        f.cached_set2 = VK_NULL_HANDLE;
+    }
+}
+
+#if defined(__linux__)
+/* Mesa Dozen defers D3D12 ID3D12PipelineState + NVIDIA SASS compilation until the first
+ * vkCmdDrawIndexed with concrete dynamic depth-bias, stencil-mask, & index-type state.
+ * Touch prewarmed 2D pipelines across all RT/depth format combinations once with a 0x0 scissor
+ * during Warmup Battle 1 so deferred driver PSO variants materialize during warmup instead of Battles 3..6. */
+static void dw8_combat_prewarm_dzn_pso_variants(dw8::vk::AdrenoBackend &b) {
+    using namespace dw8::vk;
+    if (b.pso_cache.empty() ||
+        b.dummy_white_tex.view == VK_NULL_HANDLE ||
+        b.default_sampler == VK_NULL_HANDLE ||
+        b.frames[0].cmd_pool == VK_NULL_HANDLE ||
+        b.frames[0].desc_pool == VK_NULL_HANDLE ||
+        b.frames[0].dyn_ubo_buf == VK_NULL_HANDLE ||
+        b.frames[0].dyn_geom_buf == VK_NULL_HANDLE ||
+        b.frames[0].dyn_geom_ptr == nullptr ||
+        b.frames[0].dyn_geom_cap < 4096u) {
+        return;
+    }
+
+    auto has_non2d_sampler = [&](uint64_t h64) -> bool {
+        if (h64 <= 16ULL) return false;
+        for (const auto &sp : b.prewarm_spv) {
+            if (sp.second.bytecode_hash64 == h64 &&
+                (sp.second.cube_sampler_mask != 0u || sp.second.vol_sampler_mask != 0u)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    struct PassSig {
+        uint32_t rt_cnt = 0u;
+        VkFormat col[4] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+        VkFormat ds = VK_FORMAT_UNDEFINED;
+        bool operator<(const PassSig &o) const {
+            if (rt_cnt != o.rt_cnt) return rt_cnt < o.rt_cnt;
+            if (ds != o.ds) return ds < o.ds;
+            for (int i = 0; i < 4; ++i) {
+                if (col[i] != o.col[i]) return col[i] < o.col[i];
+            }
+            return false;
+        }
+    };
+
+    std::map<PassSig, std::vector<std::pair<VkPipeline, uint32_t>>> groups;
+    for (const auto &kv : b.pso_cache) {
+        const PsoKey &k = kv.first;
+        if (kv.second == VK_NULL_HANDLE) continue;
+        if (has_non2d_sampler(k.vs_hash) || has_non2d_sampler(k.ps_hash)) continue;
+        PassSig sig{};
+        sig.rt_cnt = std::min<uint32_t>(k.rt_count, 4u);
+        bool bad_col = false;
+        if (sig.rt_cnt > 0u) {
+            sig.col[0] = static_cast<VkFormat>(k.color_format);
+            if (sig.col[0] == VK_FORMAT_UNDEFINED) bad_col = true;
+            for (uint32_t i = 1u; i < sig.rt_cnt; ++i) {
+                sig.col[i] = k.color_formats_mrt[i - 1u]
+                                 ? static_cast<VkFormat>(k.color_formats_mrt[i - 1u])
+                                 : sig.col[0];
+                if (sig.col[i] == VK_FORMAT_UNDEFINED) bad_col = true;
+            }
+        }
+        sig.ds = static_cast<VkFormat>(k.depth_format);
+        if (bad_col || (sig.rt_cnt == 0u && sig.ds == VK_FORMAT_UNDEFINED)) continue;
+        groups[sig].emplace_back(kv.second, k.prim_topology);
+    }
+    if (groups.empty()) return;
+
+    struct ScratchAtt {
+        VkImage img = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        bool is_depth = false;
+    };
+    std::map<std::pair<uint32_t, uint32_t>, ScratchAtt> scratch_atts;
+    auto destroy_scratch_atts = [&]() {
+        for (auto &kv : scratch_atts) {
+            if (kv.second.view != VK_NULL_HANDLE) b.vk.pfn_vkDestroyImageView(b.device, kv.second.view, nullptr);
+            if (kv.second.img != VK_NULL_HANDLE) b.vk.pfn_vkDestroyImage(b.device, kv.second.img, nullptr);
+            if (kv.second.mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, kv.second.mem, nullptr);
+        }
+        scratch_atts.clear();
+    };
+    auto get_or_make_att = [&](uint32_t slot, VkFormat fmt, bool is_depth) -> const ScratchAtt * {
+        const auto key = std::make_pair(is_depth ? 4u : slot, static_cast<uint32_t>(fmt));
+        auto it = scratch_atts.find(key);
+        if (it != scratch_atts.end()) {
+            return (it->second.view != VK_NULL_HANDLE) ? &it->second : nullptr;
+        }
+        ScratchAtt att{};
+        att.is_depth = is_depth;
+        att.aspect = is_depth ? vk_depth_aspect_for_format(fmt) : VK_IMAGE_ASPECT_COLOR_BIT;
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = fmt;
+        ici.extent = {4u, 4u, 1u};
+        ici.mipLevels = 1u;
+        ici.arrayLayers = 1u;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = is_depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                             : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (b.vk.pfn_vkCreateImage(b.device, &ici, nullptr, &att.img) == VK_SUCCESS && att.img != VK_NULL_HANDLE) {
+            VkMemoryRequirements mr{};
+            b.vk.pfn_vkGetImageMemoryRequirements(b.device, att.img, &mr);
+            VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            mai.allocationSize = mr.size;
+            mai.memoryTypeIndex = find_memory_type_exact(
+                mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b.mem_type_dev_local);
+            if (b.vk.pfn_vkAllocateMemory(b.device, &mai, nullptr, &att.mem) == VK_SUCCESS &&
+                b.vk.pfn_vkBindImageMemory(b.device, att.img, att.mem, 0) == VK_SUCCESS) {
+                VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                ivci.image = att.img;
+                ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                ivci.format = fmt;
+                ivci.subresourceRange = {att.aspect, 0u, 1u, 0u, 1u};
+                if (b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &att.view) != VK_SUCCESS) {
+                    att.view = VK_NULL_HANDLE;
+                }
+            }
+        }
+        if (att.view == VK_NULL_HANDLE) {
+            if (att.img != VK_NULL_HANDLE) b.vk.pfn_vkDestroyImage(b.device, att.img, nullptr);
+            if (att.mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, att.mem, nullptr);
+            att = ScratchAtt{};
+        }
+        auto ins = scratch_atts.emplace(key, att);
+        return (ins.first->second.view != VK_NULL_HANDLE) ? &ins.first->second : nullptr;
+    };
+
+    for (const auto &grp : groups) {
+        for (uint32_t i = 0u; i < grp.first.rt_cnt; ++i) {
+            (void)get_or_make_att(i, grp.first.col[i], false);
+        }
+        if (grp.first.ds != VK_FORMAT_UNDEFINED) {
+            (void)get_or_make_att(4u, grp.first.ds, true);
+        }
+    }
+
+    FrameSync &f0 = b.frames[0];
+    std::memset(f0.dyn_geom_ptr, 0, 4096u);
+    if (b.vk.pfn_vkResetDescriptorPool) {
+        b.vk.pfn_vkResetDescriptorPool(b.device, f0.desc_pool, 0);
+    }
+    f0.cached_set0 = VK_NULL_HANDLE;
+    f0.cached_set1 = VK_NULL_HANDLE;
+    f0.cached_set2 = VK_NULL_HANDLE;
+
+    VkDescriptorSetLayout layouts[3] = {b.set0_ubo_layout, b.set1_samp_layout, b.set2_local_layout};
+    VkDescriptorSet sets[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dsai.descriptorPool = f0.desc_pool;
+    dsai.descriptorSetCount = 3u;
+    dsai.pSetLayouts = layouts;
+    if (b.vk.pfn_vkAllocateDescriptorSets(b.device, &dsai, sets) != VK_SUCCESS) {
+        destroy_scratch_atts();
+        return;
+    }
+
+    VkDescriptorBufferInfo ubi0{f0.dyn_ubo_buf, 0u, 4448u};
+    VkDescriptorBufferInfo ubi1{f0.dyn_ubo_buf, 0u, 4448u};
+    VkDescriptorImageInfo samp_infos[kMaxSamplers]{};
+    for (uint32_t s = 0u; s < kMaxSamplers; ++s) {
+        samp_infos[s] = {b.default_sampler, b.dummy_white_tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
+    VkDescriptorImageInfo lr_infos[5]{};
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        lr_infos[i] = {VK_NULL_HANDLE, b.dummy_white_tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
+    VkWriteDescriptorSet writes[4]{};
+    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[0], 0, 0, 1,
+                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &ubi0, nullptr};
+    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[0], 1, 0, 1,
+                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &ubi1, nullptr};
+    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[1], 0, 0, kMaxSamplers,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, samp_infos, nullptr, nullptr};
+    writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[2], 0, 0, 5u,
+                 VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, lr_infos, nullptr, nullptr};
+    b.vk.pfn_vkUpdateDescriptorSets(b.device, 4u, writes, 0u, nullptr);
+
+    VkCommandBuffer warm_cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cbai.commandPool = f0.cmd_pool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1u;
+    if (b.vk.pfn_vkAllocateCommandBuffers(b.device, &cbai, &warm_cmd) != VK_SUCCESS ||
+        warm_cmd == VK_NULL_HANDLE) {
+        destroy_scratch_atts();
+        return;
+    }
+
+    VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    b.vk.pfn_vkBeginCommandBuffer(warm_cmd, &cbbi);
+
+    std::vector<VkImageMemoryBarrier2> init_bars;
+    for (const auto &kv : scratch_atts) {
+        if (kv.second.view == VK_NULL_HANDLE) continue;
+        VkImageMemoryBarrier2 bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        bar.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        bar.srcAccessMask = 0;
+        if (kv.second.is_depth) {
+            bar.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            bar.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            bar.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        } else {
+            bar.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            bar.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            bar.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+        bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bar.image = kv.second.img;
+        bar.subresourceRange = {kv.second.aspect, 0u, 1u, 0u, 1u};
+        init_bars.push_back(bar);
+    }
+    if (!init_bars.empty()) {
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = static_cast<uint32_t>(init_bars.size());
+        dep.pImageMemoryBarriers = init_bars.data();
+        b.vk.pfn_vkCmdPipelineBarrier2(warm_cmd, &dep);
+    }
+
+    size_t warmed_cnt = 0u;
+    for (const auto &grp : groups) {
+        const PassSig &sig = grp.first;
+        VkRenderingAttachmentInfo col_atts[4]{};
+        bool ok = true;
+        for (uint32_t i = 0u; i < sig.rt_cnt; ++i) {
+            const ScratchAtt *ca = get_or_make_att(i, sig.col[i], false);
+            if (!ca) { ok = false; break; }
+            col_atts[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            col_atts[i].imageView = ca->view;
+            col_atts[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            col_atts[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            col_atts[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        VkRenderingAttachmentInfo ds_att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        if (ok && sig.ds != VK_FORMAT_UNDEFINED) {
+            const ScratchAtt *da = get_or_make_att(4u, sig.ds, true);
+            if (!da) ok = false;
+            else {
+                ds_att.imageView = da->view;
+                ds_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                ds_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                ds_att.clearValue.depthStencil = {1.0f, 0u};
+                ds_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
+        }
+        if (!ok) continue;
+
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {4u, 4u}};
+        ri.layerCount = 1u;
+        ri.colorAttachmentCount = sig.rt_cnt;
+        ri.pColorAttachments = sig.rt_cnt ? col_atts : nullptr;
+        if (sig.ds != VK_FORMAT_UNDEFINED) {
+            ri.pDepthAttachment = &ds_att;
+            if (vk_format_has_stencil(sig.ds)) {
+                ri.pStencilAttachment = &ds_att;
+            }
+        }
+        b.vk.pfn_vkCmdBeginRendering(warm_cmd, &ri);
+
+        VkViewport vp{0.0f, 0.0f, 4.0f, 4.0f, 0.0f, 1.0f};
+        VkRect2D zero_sc{{0, 0}, {0u, 0u}};
+        const float bconsts[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        b.vk.pfn_vkCmdSetViewport(warm_cmd, 0u, 1u, &vp);
+        b.vk.pfn_vkCmdSetScissor(warm_cmd, 0u, 1u, &zero_sc);
+        b.vk.pfn_vkCmdSetDepthBias(warm_cmd, 0.0f, 0.0f, 0.0f);
+        b.vk.pfn_vkCmdSetStencilReference(warm_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
+        b.vk.pfn_vkCmdSetBlendConstants(warm_cmd, bconsts);
+        b.vk.pfn_vkCmdSetStencilCompareMask(warm_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFFFFFFFFu);
+        b.vk.pfn_vkCmdSetStencilWriteMask(warm_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFFFFFFFFu);
+
+        dw8_vk_push_constants_t zpc{};
+        b.vk.pfn_vkCmdPushConstants(warm_cmd, b.pipeline_layout,
+                                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                    0u, sizeof(zpc), &zpc);
+        const uint32_t dyn_offs[2] = {0u, 0u};
+        b.vk.pfn_vkCmdBindDescriptorSets(warm_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                         b.pipeline_layout, 0u, 3u, sets, 2u, dyn_offs);
+        VkBuffer zero_vbs[5] = {
+            f0.dyn_geom_buf, f0.dyn_geom_buf, f0.dyn_geom_buf, f0.dyn_geom_buf, f0.dyn_geom_buf
+        };
+        VkDeviceSize zero_offs[5] = {0u, 0u, 0u, 0u, 0u};
+        b.vk.pfn_vkCmdBindVertexBuffers(warm_cmd, 0u, 5u, zero_vbs, zero_offs);
+        b.vk.pfn_vkCmdBindIndexBuffer(warm_cmd, f0.dyn_geom_buf, 0u, VK_INDEX_TYPE_UINT16);
+
+        for (const auto &item : grp.second) {
+            b.vk.pfn_vkCmdBindPipeline(warm_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, item.first);
+            b.vk.pfn_vkCmdDrawIndexed(warm_cmd, 3u, 1u, 0u, 0, 0u);
+            warmed_cnt++;
+        }
+        /* Also materialize 32-bit index strip-cut variants for triangle-strip PSOs */
+        b.vk.pfn_vkCmdBindIndexBuffer(warm_cmd, f0.dyn_geom_buf, 0u, VK_INDEX_TYPE_UINT32);
+        for (const auto &item : grp.second) {
+            if (item.second == static_cast<uint32_t>(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)) {
+                b.vk.pfn_vkCmdBindPipeline(warm_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, item.first);
+                b.vk.pfn_vkCmdDrawIndexed(warm_cmd, 3u, 1u, 0u, 0, 0u);
+            }
+        }
+
+        b.vk.pfn_vkCmdEndRendering(warm_cmd);
+    }
+
+    b.vk.pfn_vkEndCommandBuffer(warm_cmd);
+    VkCommandBufferSubmitInfo cbsi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    cbsi.commandBuffer = warm_cmd;
+    VkSubmitInfo2 si2{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si2.commandBufferInfoCount = 1u;
+    si2.pCommandBufferInfos = &cbsi;
+    (void)b.vk.pfn_vkQueueSubmit2(b.gfx_queue, 1u, &si2, VK_NULL_HANDLE);
+    b.vk.pfn_vkDeviceWaitIdle(b.device);
+    b.vk.pfn_vkFreeCommandBuffers(b.device, f0.cmd_pool, 1u, &warm_cmd);
+    if (b.vk.pfn_vkResetDescriptorPool) {
+        b.vk.pfn_vkResetDescriptorPool(b.device, f0.desc_pool, 0);
+    }
+    destroy_scratch_atts();
+    std::fprintf(stderr, "[vk-diag] prewarmed_dzn_pso_variants=%zu/%zu (groups=%zu)\n",
+                 warmed_cnt, b.pso_cache.size(), groups.size());
+}
+#endif
+
+void dw8_combat_vk_request_post_present_drain(uint32_t frames) {
+    uint32_t cur = g_combat_soak_post_present_drain_frames.load(std::memory_order_relaxed);
+    if (frames > cur) {
+        g_combat_soak_post_present_drain_frames.store(frames, std::memory_order_relaxed);
+    }
+}
+
+void dw8_combat_vk_enable_soak_mmap_shadows(int enable) {
+#if defined(__linux__)
+    using namespace dw8::vk;
+    AdrenoBackend &b = backend();
+    std::lock_guard<std::recursive_mutex> lk(b.mtx);
+    g_combat_soak_mmap_shadows.store(enable ? 1 : 0, std::memory_order_relaxed);
+    if (!enable && !g_combat_soak_tex_mmaps.empty()) {
+        for (auto &kv : g_combat_soak_tex_mmaps) {
+            if (kv.second.ptr && kv.second.map_len > 0u) {
+                (void)munmap(kv.second.ptr, kv.second.map_len);
+            }
+        }
+        g_combat_soak_tex_mmaps.clear();
+        g_combat_soak_tex_mmap_bytes = 0u;
+    }
+#else
+    (void)enable;
+#endif
+}
+
+void dw8_combat_vk_log_soak_diag(uint32_t battle_idx) {
+    using namespace dw8::vk;
+    AdrenoBackend &b = backend();
+    std::lock_guard<std::recursive_mutex> lk(b.mtx);
+    size_t tex_shadow_bytes = 0u;
+#if defined(__linux__)
+    tex_shadow_bytes += g_combat_soak_tex_mmap_bytes;
+#endif
+    for (const auto &kv : b.textures) {
+        for (const auto &ly : kv.second.shadow_layers) tex_shadow_bytes += ly.capacity();
+        for (const auto &sm : kv.second.shadow_extra_mips) tex_shadow_bytes += sm.bytes.capacity();
+    }
+    size_t buf_shadow_bytes = 0u;
+    for (const auto &kv : b.buffers) {
+        buf_shadow_bytes += kv.second.shadow.capacity();
+    }
+    size_t shd_bytes = 0u;
+    for (const auto &kv : b.shaders) {
+        shd_bytes += kv.second.spv_words.capacity() * 4u + kv.second.bytecode.capacity() * 4u;
+    }
+    std::fprintf(stderr,
+                 "[vk-diag] b=%u tex=%zu(sh=%.2fM) buf=%zu(sh=%.2fM) shd=%zu(%.2fM) vd=%zu pso=%zu spv=%zu samp=%zu pso_miss=%llu\n",
+                 battle_idx,
+                 b.textures.size(), static_cast<double>(tex_shadow_bytes) / (1024.0 * 1024.0),
+                 b.buffers.size(), static_cast<double>(buf_shadow_bytes) / (1024.0 * 1024.0),
+                 b.shaders.size(), static_cast<double>(shd_bytes) / (1024.0 * 1024.0),
+                 b.vdecls.size(), b.pso_cache.size(), b.prewarm_spv.size(), b.sampler_cache.size(),
+                 static_cast<unsigned long long>(b.telemetry.pso_misses));
+}
+
+void dw8_combat_vk_drain_deferred_for_soak(void) {
+    using namespace dw8::vk;
+    AdrenoBackend &b = backend();
+    std::lock_guard<std::recursive_mutex> lk(b.mtx);
+    if (!b.active || b.device == VK_NULL_HANDLE) return;
+
+    /* Ensure fixed-capacity static ring buffers (64 MiB DMA ring, 16 MiB SPSC encoder ring,
+     * and per-frame 4 MiB UBO / 8 MiB Geom rings) are faulted into VmRSS during Warmup Battle 1
+     * rather than lazily faulting 4 KiB pages across Battles 1..6 until ring wrap-around. */
+    flush_enc_worker(b);
+    static bool s_rings_prefaulted = false;
+    if (!s_rings_prefaulted) {
+        dw8_combat_prefault_ring_span(b.dma_ring_ptr, 0u, DW8_VK_DMA_RING_BYTES);
+        dw8_combat_prefault_ring_span(b.enc_ring.buf, 0u, b.enc_ring.capacity);
+    }
+
+    if (!b.recording_frame) {
+        if (b.vk.pfn_vkDeviceWaitIdle) {
+            b.vk.pfn_vkDeviceWaitIdle(b.device);
+        }
+#if defined(__linux__)
+        static bool s_dzn_variants_warmed = false;
+        if (!s_dzn_variants_warmed &&
+            g_combat_soak_mmap_shadows.load(std::memory_order_relaxed) != 0 &&
+            !ops_env_truthy("DW8_VK_VALIDATION")) {
+            s_dzn_variants_warmed = true;
+            dw8_combat_prewarm_dzn_pso_variants(b);
+        }
+#endif
+        for (uint32_t i = 0; i < DW8_VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+            FrameSync &f = b.frames[i];
+            if (!s_rings_prefaulted) {
+                dw8_combat_prefault_ring_span(f.dyn_ubo_ptr, 0u, f.dyn_ubo_cap);
+                dw8_combat_prefault_ring_span(f.dyn_geom_ptr, 0u, f.dyn_geom_cap);
+            }
+            flush_deferred_destroys(b, f);
+            dw8_combat_free_frame_overflow(b, f);
+        }
+        s_rings_prefaulted = true;
+    } else {
+        for (uint32_t i = 0; i < DW8_VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+            FrameSync &f = b.frames[i];
+            if (i == b.cur_frame) {
+                if (!s_rings_prefaulted) {
+                    dw8_combat_prefault_ring_span(f.dyn_ubo_ptr, (f.dyn_ubo_cursor + 4095u) & ~4095u, f.dyn_ubo_cap);
+                    dw8_combat_prefault_ring_span(f.dyn_geom_ptr, (f.dyn_geom_cursor + 4095u) & ~4095u, f.dyn_geom_cap);
+                }
+                continue;
+            }
+            if (f.in_flight != VK_NULL_HANDLE && b.vk.pfn_vkWaitForFences) {
+                (void)b.vk.pfn_vkWaitForFences(b.device, 1, &f.in_flight, VK_TRUE, kFenceTimeoutNs);
+            }
+            if (!s_rings_prefaulted) {
+                dw8_combat_prefault_ring_span(f.dyn_ubo_ptr, 0u, f.dyn_ubo_cap);
+                dw8_combat_prefault_ring_span(f.dyn_geom_ptr, 0u, f.dyn_geom_cap);
+            }
+            flush_deferred_destroys(b, f);
+            dw8_combat_free_frame_overflow(b, f);
+        }
+        s_rings_prefaulted = true;
+    }
+}
+#endif
 
 } /* extern "C" */

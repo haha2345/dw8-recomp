@@ -874,11 +874,68 @@ static void vk_sb_apply_to_backend(const dw8_vk_sb_t *sb) {
 }
 #endif
 
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static uint64_t g_combat_skeleton_nan_total = 0ULL;
+
+uint64_t dw8_combat_d3d9_scan_vs_floats(const float *data, size_t float_count) {
+    if (!data || float_count == 0u) return 0ULL;
+    uint64_t bad = 0ULL;
+    for (size_t i = 0u; i < float_count; ++i) {
+        uint32_t bits = 0u;
+        memcpy(&bits, &data[i], sizeof(bits));
+        if ((bits & 0x7F800000u) == 0x7F800000u) {
+            bad++;
+        }
+    }
+    if (bad > 0ULL) {
+        __atomic_fetch_add(&g_combat_skeleton_nan_total, bad, __ATOMIC_RELAXED);
+    }
+    return bad;
+}
+
+static void dw8_combat_d3d9_check_vs_const_upload(uint32_t vec4_count, const float *data) {
+    if (!data || vec4_count == 0u) return;
+    /* KTGL 3x4 skinning bone matrix palettes (`vCtrl`, float3x4[N]) always upload
+     * multiples of 3 vec4 registers: check every non-finite IEEE-754 float verbatim.
+     * Non-3x4 auxiliary blocks (e.g. 16-vec4 `fBW` c96..c111 packing int32 -1 = 0xFFFFFFFF
+     * in c97.w) still flag any arithmetic NaN or +/-Inf (bits != 0xFFFFFFFFu). */
+    if (vec4_count >= 3u && (vec4_count % 3u) == 0u) {
+        (void)dw8_combat_d3d9_scan_vs_floats(data, (size_t)vec4_count * 4u);
+        return;
+    }
+    uint64_t bad = 0ULL;
+    size_t n = (size_t)vec4_count * 4u;
+    for (size_t i = 0u; i < n; ++i) {
+        uint32_t bits = 0u;
+        memcpy(&bits, &data[i], sizeof(bits));
+        if ((bits & 0x7F800000u) == 0x7F800000u && bits != 0xFFFFFFFFu) {
+            bad++;
+        }
+    }
+    if (bad > 0ULL) {
+        __atomic_fetch_add(&g_combat_skeleton_nan_total, bad, __ATOMIC_RELAXED);
+    }
+}
+
+uint64_t dw8_combat_d3d9_get_skeleton_nan_count(void) {
+    return __atomic_load_n(&g_combat_skeleton_nan_total, __ATOMIC_RELAXED);
+}
+
+uint64_t dw8_combat_d3d9_get_and_reset_skeleton_nan_count(void) {
+    return __atomic_exchange_n(&g_combat_skeleton_nan_total, 0ULL, __ATOMIC_RELAXED);
+}
+#endif
+
 void dw8_d3d9_set_shader_const_f(int is_ps, uint32_t start_reg, const float *data, uint32_t vec4_count) {
     if (!data || vec4_count == 0) return;
     uint32_t limit = is_ps ? 224u : 256u;
     if (start_reg >= limit) return;
     if (start_reg + vec4_count > limit) vec4_count = limit - start_reg;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    if (!is_ps) {
+        dw8_combat_d3d9_check_vs_const_upload(vec4_count, data);
+    }
+#endif
 #ifdef DW8_ENABLE_DXVK_NATIVE
     if (!d3d9_sc_is_sb_recording()) {
         float (*dst)[4] = is_ps ? g_ps_const_f : g_vs_const_f;

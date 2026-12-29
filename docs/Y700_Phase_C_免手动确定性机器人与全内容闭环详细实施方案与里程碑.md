@@ -69,7 +69,7 @@
   - **边界**：新 `tools/sim/gen_unlocked_save_fixture.py`、`tests/fixtures/unlocked_100pct_save.dat`、`host_pc/dw8_test_bot.{h,c}`、`tests/host_save_fixture_test.c`。
   - **DoD**：产全解锁 `save.dat`（82 武将/全关/IF/82 武器/47 FMV/21 DLC）；`#ifdef DW8_TEST_AUTOMATION` 钩子（准备态直写+`invincible`/`inf_musou_rage`/`one_hit_ko`/`force_victory`）稳进结算；仅写 `--writable-dir/dw8_save/`；**双盲**：坏 1B 校验和被拦，Android 全变体零测试符号。
 
-- [ ] **`M3.8`：自主战斗机器人（Combat Bot）与 10 连战 RSS 压测（`WP-C7` | `P0-06b` §8.5, `P1-19`, `RT-C09`）**
+- [x] **`M3.8`：自主战斗机器人（Combat Bot）与 10 连战 RSS 压测（`WP-C7` | `P0-06b` §8.5, `P1-19`, `RT-C09`）** *(✅ 10 战斜率 `0.251 MiB/场`, 峰 `1.17 GiB`, 0 NaN, `-2.87 dBTP`, VVL 0)*
   - **边界**：新 `host_pc/dw8_combat_bot.{h,c}`、`tools/sim/audit_rss_soak.py`、`tests/host_combat_bot_test.c`。
   - **DoD**：驱动 `N1..N6`、`C1..C6+EX1/2`、易武、暴风连击、3 无双、真觉醒与 360° 扫镜（巡检 `15–20s`/`900–1200` 帧，基准/连战 `60–90s`）后 `force_victory()`；骨骼 `NaN/Inf==0`、音频 `true-peak<=-1.0 dBTP`（`clipped==0`）；单进程 **10 连战**热身后 **RSS 斜率 `<=0.5 MiB/场`**、峰值 **`<=3.20 GiB`**、`MADV_DONTNEED>0`；**双盲**：`+0.65 MiB/场` 100% `FAIL`。
 
