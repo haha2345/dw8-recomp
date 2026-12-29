@@ -617,11 +617,23 @@ RE_D3D9_STATS = re.compile(
     r"\[d3d9\]\s+Stats:\s+frames=(\d+)\s+draws=(\d+)\s+"
     r"\(last_frame=(\d+)\s+peak=(\d+)@f(\d+)\)"
     r"(?:\s+textures=(\d+)\s+VBs=(\d+)\s+IBs=(\d+))?"
+    r"(?:\s+RTs=(\d+)\s+VS=(\d+)\s+PS=(\d+))?"
 )
 RE_D3D9_PRESENT = re.compile(
     r"\[d3d9\]\s+(?:IDirect3DDevice9::)?Present\(\)\s+frame\s+#(\d+)\s+"
     r"\(fdraws=(\d+)\s+total_draws=(\d+)\s+tex=(\d+)\s+vb=(\d+)\s+ib=(\d+)\s+vs=(\d+)\s+ps=(\d+)\)"
 )
+RE_VK_OUT_DIMS = re.compile(
+    r"\[vk_adreno\]\s+Output dims resolved:\s+out=(\d+)x(\d+)\s+mode=([A-Za-z0-9_]+)"
+)
+RE_VK_DRS_SWEEP = re.compile(
+    r"\[vk_adreno\]\[DRS_SWEEP\]\s+frame=(\d+)\s+drs_level=(-?\d+)\s+rt3d=(\d+)x(\d+)"
+)
+RE_VK_CLEAR_TELEM = re.compile(
+    r"\[vk_adreno\]\s+Clear telemetry:\s+clear_ops=(\d+)\s+multi_rect_2p_clears=(\d+)"
+)
+RE_RAW_VUID = re.compile(r"\b(VUID-[A-Za-z0-9_.:-]+)\b")
+RE_RAW_SIM_VIOL = re.compile(r"\[(?:DW8_)?Y700_SIM\s+VIOLATION\b")
 RE_FAUDIO_STATS = re.compile(
     r"\[faudio\]\s+Stats:\s+master=(\d+)\s+submix=(\d+)\s+source=(\d+)\s+"
     r"active=(\d+)\s+buffers_submitted=(\d+)\s+bytes_submitted=(\d+)\s+"
@@ -685,12 +697,23 @@ def parse_sim_log(path: str) -> dict:
         "rt3d_w": 0,
         "rt3d_h": 0,
         "drs_level": None,
+        "drs_levels_seen": [],
+        "output_mode": None,
+        "resolved_out_w": 0,
+        "resolved_out_h": 0,
         "frames": 0,
         "total_draws": 0,
         "last_frame_draws": 0,
         "peak_draws": 0,
         "peak_draw_frame": 0,
         "active_ib": 0,
+        "unique_vs": 0,
+        "unique_ps": 0,
+        "clear_ops": 0,
+        "multi_rect_2p_clears": 0,
+        "raw_vuid_hits": 0,
+        "vuid_ids": [],
+        "raw_sim_viol_hits": 0,
         "d3d9_stats_seen": False,
         "premature_exit": False,
         "reached_max_frames": False,
@@ -704,10 +727,40 @@ def parse_sim_log(path: str) -> dict:
     saw_exit_process = False
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
+            if line.startswith("# CMD:"):
+                continue
             if RE_EXIT_PROCESS.search(line):
                 saw_exit_process = True
             if RE_REACHED_MAX.search(line):
                 res["reached_max_frames"] = True
+
+            for vm in RE_RAW_VUID.finditer(line):
+                vid = vm.group(1)
+                res["raw_vuid_hits"] += 1
+                if len(res["vuid_ids"]) < 32 and vid not in res["vuid_ids"]:
+                    res["vuid_ids"].append(vid)
+                res["max_vuid"] = max(res["max_vuid"], res["raw_vuid_hits"])
+
+            if RE_RAW_SIM_VIOL.search(line):
+                res["raw_sim_viol_hits"] += 1
+                res["max_sim_viol"] = max(res["max_sim_viol"], res["raw_sim_viol_hits"])
+
+            m_od = RE_VK_OUT_DIMS.search(line)
+            if m_od:
+                res["resolved_out_w"] = int(m_od.group(1))
+                res["resolved_out_h"] = int(m_od.group(2))
+                res["output_mode"] = m_od.group(3)
+
+            m_ds = RE_VK_DRS_SWEEP.search(line)
+            if m_ds:
+                dlv = int(m_ds.group(2))
+                if not res["drs_levels_seen"] or res["drs_levels_seen"][-1] != dlv:
+                    res["drs_levels_seen"].append(dlv)
+
+            m_ct = RE_VK_CLEAR_TELEM.search(line)
+            if m_ct:
+                res["clear_ops"] = max(res["clear_ops"], int(m_ct.group(1)))
+                res["multi_rect_2p_clears"] = max(res["multi_rect_2p_clears"], int(m_ct.group(2)))
 
             m = RE_VK_FRAME.search(line)
             if m:
@@ -743,6 +796,8 @@ def parse_sim_log(path: str) -> dict:
                     res["rt3d_h"] = rt3d_h
                 if drs_lvl is not None:
                     res["drs_level"] = drs_lvl
+                    if not res["drs_levels_seen"] or res["drs_levels_seen"][-1] != drs_lvl:
+                        res["drs_levels_seen"].append(drs_lvl)
                 res["max_pso_hits"] = max(res["max_pso_hits"], hits)
                 res["max_pso_misses"] = max(res["max_pso_misses"], misses)
                 res["prewarm_pso"] = max(res["prewarm_pso"], prewarm)
@@ -756,7 +811,11 @@ def parse_sim_log(path: str) -> dict:
             m = RE_D3D9_PRESENT.search(line)
             if m:
                 ib_cnt = int(m.group(6))
+                vs_cnt = int(m.group(7))
+                ps_cnt = int(m.group(8))
                 res["active_ib"] = max(res["active_ib"], ib_cnt)
+                res["unique_vs"] = max(res["unique_vs"], vs_cnt)
+                res["unique_ps"] = max(res["unique_ps"], ps_cnt)
 
             m = RE_D3D9_STATS.search(line)
             if m:
@@ -769,6 +828,9 @@ def parse_sim_log(path: str) -> dict:
                 res["peak_draw_frame"] = pkf
                 if m.group(8) is not None:
                     res["active_ib"] = max(res["active_ib"], int(m.group(8)))
+                if m.group(10) is not None and m.group(11) is not None:
+                    res["unique_vs"] = max(res["unique_vs"], int(m.group(10)))
+                    res["unique_ps"] = max(res["unique_ps"], int(m.group(11)))
 
             m = RE_VCOMP_STATS.search(line)
             if m:
@@ -830,12 +892,93 @@ SHARD_MIN_PEAK_DRAWS: Dict[str, Tuple[int, int]] = {
 }
 
 
+VVL_SCENARIO_KEYS = (
+    "S9_LavapipeVVL_StrictAudit",
+    "S7_LavapipeVVL_StrictAudit",
+)
+S9_VVL_MIN_PEAK_DRAWS = 1000
+S9_VVL_MIN_UNIQUE_VS = 25
+S9_VVL_MIN_UNIQUE_PS = 35
+
+
 def _match_shard_key(filename: str) -> Optional[str]:
     bn = os.path.basename(filename)
     for skey in SHARD_MIN_PEAK_DRAWS:
         if skey in bn:
             return skey
     return None
+
+
+def _is_vvl_scenario_path(filename: str) -> bool:
+    bn = os.path.basename(filename)
+    if _match_shard_key(bn) is not None:
+        return False
+    for vkey in VVL_SCENARIO_KEYS:
+        if vkey in bn:
+            return True
+    low = bn.lower()
+    return low.startswith("vvl_") or "_vvl_" in low or low.endswith("_vvl.log") or low.endswith("_vvl.png")
+
+
+def _is_vvl_fast_replay_log(lg: dict) -> bool:
+    fn = str(lg.get("file", ""))
+    if _match_shard_key(fn) is not None:
+        return False
+    if _is_vvl_scenario_path(fn):
+        return True
+    return lg.get("output_mode") == "vvl_fast_replay_960x600"
+
+
+def _env_non_native_out_dims() -> Optional[Tuple[str, str]]:
+    ew = os.environ.get("DW8_VK_OUT_W", "").strip()
+    eh = os.environ.get("DW8_VK_OUT_H", "").strip()
+    if not ew and not eh:
+        return None
+    w_str = ew or "3040"
+    h_str = eh or "1904"
+    if w_str != "3040" or h_str != "1904":
+        return (w_str, h_str)
+    return None
+
+
+def audit_vvl_3d_fast_replay_log(
+    lg: dict,
+    expect_w: int = 960,
+    expect_h: int = 600,
+    min_peak_draws: int = S9_VVL_MIN_PEAK_DRAWS,
+    min_unique_vs: int = S9_VVL_MIN_UNIQUE_VS,
+    min_unique_ps: int = S9_VVL_MIN_UNIQUE_PS,
+) -> List[str]:
+    """Audit M3.9 S9 Lavapipe+VVL 3D fast-replay contract thresholds."""
+    bn = os.path.basename(str(lg.get("file", "vvl.log")))
+    errs: List[str] = []
+    if not lg.get("vk_frames"):
+        errs.append(f"{bn}: missing [vk_adreno] telemetry lines")
+    else:
+        rtw = int(lg.get("rt_w", 0))
+        rth = int(lg.get("rt_h", 0))
+        if (rtw, rth) != (expect_w, expect_h):
+            errs.append(f"{bn}: VVL rt={rtw}x{rth} != expected {expect_w}x{expect_h}")
+    if lg.get("premature_exit"):
+        errs.append(f"{bn}: premature_exit=True (ExitProcess before --max-frames)")
+    if not lg.get("d3d9_stats_seen"):
+        errs.append(f"{bn}: missing [d3d9] Stats: line")
+    if int(lg.get("max_vuid", 0)) != 0:
+        vids = lg.get("vuid_ids") or []
+        suffix = f" ({','.join(vids[:4])})" if vids else ""
+        errs.append(f"{bn}: vuid={lg.get('max_vuid')} != 0{suffix}")
+    if int(lg.get("max_sim_viol", 0)) != 0:
+        errs.append(f"{bn}: sim_viol={lg.get('max_sim_viol')} != 0")
+    pk = int(lg.get("peak_draws", 0))
+    if pk < min_peak_draws:
+        errs.append(f"{bn}: VVL 3D peak_draws={pk} < min_peak_draws={min_peak_draws}")
+    uvs = int(lg.get("unique_vs", 0))
+    if uvs < min_unique_vs:
+        errs.append(f"{bn}: VVL 3D unique_vs={uvs} < min_unique_vs={min_unique_vs}")
+    ups = int(lg.get("unique_ps", 0))
+    if ups < min_unique_ps:
+        errs.append(f"{bn}: VVL 3D unique_ps={ups} < min_unique_ps={min_unique_ps}")
+    return errs
 
 
 def compute_y700_budget_model(
@@ -858,16 +1001,25 @@ def compute_y700_budget_model(
     Never fabricates fake telemetry or fake MAPE fallback numbers when data is missing.
     """
     all_logs = logs + (warm_logs or [])
+    vvl_fast_logs = [
+        lg for lg in all_logs
+        if _is_vvl_fast_replay_log(lg) and (int(lg.get("rt_w", 0)), int(lg.get("rt_h", 0))) == (960, 600)
+    ]
+    perf_logs = [lg for lg in all_logs if lg not in vvl_fast_logs]
+
     vk_logs = [lg for lg in all_logs if lg.get("vk_frames")]
-    peak_draws = max((lg["peak_draws"] for lg in all_logs), default=0)
-    last_draws = max((lg["last_frame_draws"] for lg in all_logs), default=0)
+    perf_vk_logs = [lg for lg in perf_logs if lg.get("vk_frames")]
+    metric_logs = perf_logs if perf_logs else all_logs
+
+    peak_draws = max((lg["peak_draws"] for lg in metric_logs), default=0)
+    last_draws = max((lg["last_frame_draws"] for lg in metric_logs), default=0)
     active_draws = max(peak_draws, last_draws)
-    active_ib = max((lg.get("active_ib", 0) for lg in all_logs), default=0)
-    rt_w = max((lg["rt_w"] for lg in all_logs), default=0)
-    rt_h = max((lg["rt_h"] for lg in all_logs), default=0)
+    active_ib = max((lg.get("active_ib", 0) for lg in metric_logs), default=0)
+    rt_w = max((lg["rt_w"] for lg in metric_logs), default=0)
+    rt_h = max((lg["rt_h"] for lg in metric_logs), default=0)
     rt3d_candidates = [
         (lg.get("peak_draws", 0), lg.get("rt3d_w", 0), lg.get("rt3d_h", 0))
-        for lg in all_logs
+        for lg in metric_logs
         if lg.get("rt3d_w", 0) > 0 and lg.get("rt3d_h", 0) > 0
     ]
     if rt3d_candidates:
@@ -888,10 +1040,10 @@ def compute_y700_budget_model(
         lg["faudio"]["dropped"] for lg in all_logs if lg["faudio"]
     )
     td_passes_total = sum(
-        (lg["transient_depth_dont_care_passes"] or 0) for lg in all_logs
+        (lg["transient_depth_dont_care_passes"] or 0) for lg in metric_logs
     )
     saved_per_frame_vals = [
-        lg["dram_saved_mb_per_frame"] for lg in all_logs if lg.get("dram_saved_mb_per_frame") is not None
+        lg["dram_saved_mb_per_frame"] for lg in metric_logs if lg.get("dram_saved_mb_per_frame") is not None
     ]
     saved_mb_per_frame = round(max(saved_per_frame_vals), 2) if saved_per_frame_vals else None
 
@@ -906,6 +1058,28 @@ def compute_y700_budget_model(
         reasons.append(f"sim_viol={total_sim_viol} != 0")
     if check_warm_misses and warm_logs and warm_pso_misses != 0:
         reasons.append(f"warm_pso_misses={warm_pso_misses} != 0")
+
+    # M3.9 / RT-C06 Hard Guard: NEVER permit 960x600 or non-3040x1904 in non-VVL performance scenarios
+    non_native_env = _env_non_native_out_dims()
+    if perf_logs and non_native_env is not None:
+        reasons.append(
+            f"non-3040x1904 DW8_VK_OUT_W/H={non_native_env[0]}x{non_native_env[1]} HARD-REJECTED "
+            "when auditing non-VVL performance scenarios"
+        )
+    for lg in perf_vk_logs:
+        bn = os.path.basename(lg.get("file", ""))
+        lrw = int(lg.get("rt_w", 0))
+        lrh = int(lg.get("rt_h", 0))
+        if (lrw, lrh) != (3040, 1904):
+            reasons.append(
+                f"{bn}: non-3040x1904 resolution rt={lrw}x{lrh} HARD-REJECTED in non-VVL performance scenario"
+            )
+
+    # Audit any 960x600 VVL 3D fast-replay logs against M3.9 thresholds
+    for vlg in vvl_fast_logs:
+        for verr in audit_vvl_3d_fast_replay_log(vlg, expect_w=960, expect_h=600):
+            if verr not in reasons:
+                reasons.append(verr)
 
     # Hard exit/stats completeness checks across every shard log
     for lg in all_logs:
@@ -967,7 +1141,47 @@ def compute_y700_budget_model(
                 reasons.append(f"{bn}: wave2 peak_draws drift ({p2} < 70% of wave1 {p1})")
 
     model_data, model_src = load_calibrated_perf_model(perf_model_path)
-    if not vk_logs or active_draws <= 0:
+
+    # Pure VVL 960x600 fast-replay audit mode: excluded from v2 3040x1904 perf/power model sampling!
+    if vvl_fast_logs and not perf_logs:
+        vvl_pass = len(reasons) == 0
+        verdict = {
+            "overall_pass": vvl_pass,
+            "blocking_reasons": list(dict.fromkeys(reasons)),
+            "nav_warnings": list(dict.fromkeys(nav_warnings)),
+            "power_warnings": list(dict.fromkeys(power_warnings)),
+        }
+        return {
+            "rt": f"{rt_w}x{rt_h}" if (rt_w and rt_h) else "960x600",
+            "rt3d": f"{rt3d_w}x{rt3d_h}" if (rt3d_w and rt3d_h) else "960x600",
+            "mpix_3d": None,
+            "active_peak_draws": active_draws,
+            "active_ib": active_ib,
+            "unique_vs": max((int(lg.get("unique_vs", 0)) for lg in vvl_fast_logs), default=0),
+            "unique_ps": max((int(lg.get("unique_ps", 0)) for lg in vvl_fast_logs), default=0),
+            "perf_model_source": "excluded_vvl_fast_replay_960x600",
+            "perf_sampling_eligible": False,
+            "transient_depth_dont_care_passes_logged": td_passes_total,
+            "dram_bw_saved_mb_per_frame": saved_mb_per_frame,
+            "est_dram_bw_gbs": None,
+            "est_oryon_cpu_ms": None,
+            "est_adreno_gpu_ms": None,
+            "est_y700_p99_ms": None,
+            "est_power_w": None,
+            "vuid_total": total_vuid,
+            "sim_viol_total": total_sim_viol,
+            "warm_pso_misses": warm_pso_misses,
+            "audio_callbacks_dropped": dropped_audio,
+            "peak_host_rss_mb": round(max_rss_mb, 1),
+            "limits": {"max_power_w": max_power_w, "max_p99_ms": max_p99_ms},
+            "pass": vvl_pass,
+            "reasons": list(dict.fromkeys(reasons)),
+            "nav_warnings": nav_warnings,
+            "power_warnings": power_warnings,
+            "verdict": verdict,
+        }
+
+    if not perf_vk_logs or active_draws <= 0:
         verdict = {
             "overall_pass": False,
             "blocking_reasons": list(reasons),
@@ -1373,6 +1587,94 @@ def _run_self_test() -> int:
         b_s2_fail = compute_y700_budget_model([_mk_shard("S2_StoryFactions_Camp", 40)])
         assert not b_s2_fail["pass"] and any("min_peak_draws=80" in r for r in b_s2_fail["verdict"]["blocking_reasons"])
 
+        # 7. M3.9 (WP-C8 / RT-C06) S9 960x600 VVL 3D fast-replay & double-blind fault-injection guards:
+        # 7a. Positive control: clean S9 960x600 3D VVL log + 960x600 PNG passes VVL audit & is excluded from v2 perf model
+        s9_clean_log = os.path.join(td, "S9_LavapipeVVL_StrictAudit.log")
+        with open(s9_clean_log, "w", encoding="utf-8") as f:
+            f.write("[vk_adreno] Output dims resolved: out=960x600 mode=vvl_fast_replay_960x600 (sim=1 validation=1 oracle_1200p=0)\n")
+            f.write("[vk_adreno][DRS_SWEEP] frame=380 drs_level=2 rt3d=720x450\n")
+            f.write("[vk_adreno][DRS_SWEEP] frame=950 drs_level=0 rt3d=960x600\n")
+            f.write("[vk_adreno] Frame #1080 telemetry: rt=960x600 rt3d=960x600 drs=0 pso_hits=98000 pso_misses=140 prewarm_pso=0 rs194=1 depth_dc=1200 dram_saved_mb=950.0 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
+            f.write("[d3d9] Stats: frames=1120 draws=185000 (last_frame=1820 peak=2450@f1040) textures=3900 VBs=820 IBs=790 RTs=4 VS=142 PS=218\n")
+            f.write("[vk_adreno] Clear telemetry: clear_ops=1120 multi_rect_2p_clears=840\n")
+            f.write("[host] Reached --max-frames 1120 cleanly; exiting with code 0.\n")
+        s9_parsed = parse_sim_log(s9_clean_log)
+        assert s9_parsed["unique_vs"] == 142 and s9_parsed["unique_ps"] == 218, s9_parsed
+        assert s9_parsed["multi_rect_2p_clears"] == 840 and 2 in s9_parsed["drs_levels_seen"], s9_parsed
+        s9_budget = compute_y700_budget_model([s9_parsed])
+        assert s9_budget["pass"] and s9_budget["est_power_w"] is None and s9_budget["perf_sampling_eligible"] is False, s9_budget
+
+        # 7b. Fault 1: Injected raw Khronos VUID-... line in S9 log MUST be caught 100% (even if telemetry says vuid=0)
+        s9_vuid_log = os.path.join(td, "S9_LavapipeVVL_StrictAudit_fault.log")
+        with open(s9_vuid_log, "w", encoding="utf-8") as f:
+            with open(s9_clean_log, "r", encoding="utf-8") as sf:
+                f.write(sf.read())
+            f.write("Validation Error: [ VUID-vkCmdClearAttachments-aspectMask-07271 ] Object 0: handle = 0x1\n")
+        s9_vuid_parsed = parse_sim_log(s9_vuid_log)
+        assert s9_vuid_parsed["max_vuid"] >= 1 and "VUID-vkCmdClearAttachments-aspectMask-07271" in s9_vuid_parsed["vuid_ids"]
+        s9_vuid_budget = compute_y700_budget_model([s9_vuid_parsed])
+        assert not s9_vuid_budget["pass"] and any("vuid=" in r for r in s9_vuid_budget["verdict"]["blocking_reasons"])
+
+        # 7c. Fault 1b: Menu-only S9 VVL log (peak_draws=61, VS=1, PS=6) MUST fail M3.9 3D thresholds
+        s9_menu_log = os.path.join(td, "S9_LavapipeVVL_StrictAudit_menu.log")
+        with open(s9_menu_log, "w", encoding="utf-8") as f:
+            f.write("[vk_adreno] Frame #660 telemetry: rt=960x600 rt3d=960x600 drs=0 pso_hits=500 pso_misses=4 prewarm_pso=0 rs194=0 depth_dc=0 dram_saved_mb=0.0 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
+            f.write("[d3d9] Stats: frames=680 draws=2400 (last_frame=48 peak=61@f620) textures=270 VBs=3 IBs=6 RTs=1 VS=1 PS=6\n")
+            f.write("[host] Reached --max-frames 680 cleanly; exiting with code 0.\n")
+        s9_menu_budget = compute_y700_budget_model([parse_sim_log(s9_menu_log)])
+        assert not s9_menu_budget["pass"]
+        assert any("unique_vs=" in r for r in s9_menu_budget["verdict"]["blocking_reasons"]), s9_menu_budget
+
+        # 7d. Fault 2: Non-VVL perf scenario (S3) with 960x600 RT, 960x600 PNG, or DW8_VK_OUT_W=960 MUST be HARD-REJECTED
+        s3_960_log = os.path.join(td, "S3_XLCombat_VCOMP4_960.log")
+        with open(s3_960_log, "w", encoding="utf-8") as f:
+            f.write("[vk_adreno] Frame #2520 telemetry: rt=960x600 rt3d=960x600 drs=0 pso_hits=423388 pso_misses=0 prewarm_pso=181 rs194=1 depth_dc=12176 dram_saved_mb=26542.0 fdm=0 cpu_only=0 vuid=0 sim_viol=0\n")
+            f.write("[d3d9] Stats: frames=2700 draws=474819 (last_frame=2716 peak=3230@f2336) textures=4485 VBs=970 IBs=835 RTs=4 VS=307 PS=473\n")
+            f.write("[host] Reached --max-frames 2700 cleanly; exiting with code 0.\n")
+        b_s3_960 = compute_y700_budget_model([parse_sim_log(s3_960_log)])
+        assert not b_s3_960["pass"] and any("HARD-REJECTED" in r for r in b_s3_960["verdict"]["blocking_reasons"]), b_s3_960
+
+        # Build a synthetic 960x600 PNG and test CLI rejection on non-VVL perf scenario vs acceptance on S9 VVL
+        w9, h9 = 960, 600
+        raw9 = bytearray()
+        row_bytes = bytearray(w9 * 3)
+        for x in range(w9):
+            row_bytes[x * 3] = (x * 13) & 0xFF
+            row_bytes[x * 3 + 1] = (x * 7 + 40) & 0xFF
+            row_bytes[x * 3 + 2] = (x * 3 + 90) & 0xFF
+        for y in range(h9):
+            raw9.append(0)
+            # Flip luma slightly every odd row so Laplacian sharpness > 0
+            if y & 1:
+                raw9.extend(bytes((b ^ 0x1F) for b in row_bytes))
+            else:
+                raw9.extend(row_bytes)
+        s9_png = os.path.join(td, "vvl_3d_combat_960x600.png")
+        s3_bad_png = os.path.join(td, "S3_XLCombat_VCOMP4_960x600.png")
+        png9_blob = PNG_SIG + chunk(b"IHDR", struct.pack(">IIBBBBB", w9, h9, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw9), 1)) + chunk(b"IEND", b"")
+        for dst_p in (s9_png, s3_bad_png):
+            with open(dst_p, "wb") as f:
+                f.write(png9_blob)
+
+        # S9 VVL with --expect-width 960 --expect-height 600 -> rc == 0
+        rc_s9_ok = main(["--log", s9_clean_log, "--png", s9_png, "--expect-width", "960", "--expect-height", "600"])
+        assert rc_s9_ok == 0, f"Expected S9 960x600 VVL audit PASS, got rc={rc_s9_ok}"
+        # S3 perf PNG at 960x600 (both default 3040x1904 AND attempted --expect-width 960 bypass) -> rc != 0!
+        rc_s3_png_def = main(["--png", s3_bad_png])
+        rc_s3_png_bypass = main(["--png", s3_bad_png, "--expect-width", "960", "--expect-height", "600"])
+        assert rc_s3_png_def != 0 and rc_s3_png_bypass != 0, (rc_s3_png_def, rc_s3_png_bypass)
+        # DW8_VK_OUT_W=960 in env while auditing clean 3040x1904 perf log -> rc != 0!
+        saved_out_w = os.environ.get("DW8_VK_OUT_W")
+        try:
+            os.environ["DW8_VK_OUT_W"] = "960"
+            rc_env_fault = main(["--warm-log", log_path])
+            assert rc_env_fault != 0, "DW8_VK_OUT_W=960 in perf audit MUST fail!"
+        finally:
+            if saved_out_w is None:
+                os.environ.pop("DW8_VK_OUT_W", None)
+            else:
+                os.environ["DW8_VK_OUT_W"] = saved_out_w
+
     print("[audit_sim_quality] SELF-TEST PASSED (PNG filters 0..4, WAV float32/PCM16, 48-tap BS.1770-4 4x true-peak, libSDL2 guard, calibrated v2 Y700 budget model & shard gates)")
     return 0
 
@@ -1389,6 +1691,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--warm-log", nargs="*", action="extend", default=[], help="Warm verification log files (pso_misses==0)")
     ap.add_argument("--expect-width", type=int, default=3040)
     ap.add_argument("--expect-height", type=int, default=1904)
+    ap.add_argument("--vvl-audit", action="store_true", help="Explicitly audit 960x600 Lavapipe+VVL fast-replay scenario (never perf-sampling)")
     ap.add_argument("--max-power-w", type=float, default=7.0)
     ap.add_argument("--max-p99-ms", type=float, default=17.5)
     ap.add_argument("--perf-model", default="", help="Path to y700_calibrated_perf_model.json")
@@ -1401,6 +1704,33 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.self_test:
         return _run_self_test()
+
+    # Determine whether this CLI invocation is strictly an isolated VVL fast-replay audit
+    all_cli_paths = list(args.png) + list(args.log) + list(args.warm_log)
+    has_warm_logs = len(args.warm_log) > 0
+    has_perf_named_inputs = any(
+        (_match_shard_key(p) is not None) or (not _is_vvl_scenario_path(p))
+        for p in all_cli_paths
+    )
+    is_pure_vvl_invocation = (
+        bool(all_cli_paths)
+        and (not has_warm_logs)
+        and (args.vvl_audit or not has_perf_named_inputs)
+        and not any(_match_shard_key(p) is not None for p in all_cli_paths)
+    )
+
+    pre_blocking: List[str] = []
+    if (args.expect_width, args.expect_height) != (3040, 1904) and not is_pure_vvl_invocation:
+        pre_blocking.append(
+            f"non-3040x1904 --expect-width/--expect-height={args.expect_width}x{args.expect_height} "
+            "HARD-REJECTED for non-VVL performance scenario"
+        )
+    non_native_env = _env_non_native_out_dims()
+    if non_native_env is not None and not is_pure_vvl_invocation:
+        pre_blocking.append(
+            f"non-3040x1904 DW8_VK_OUT_W/H={non_native_env[0]}x{non_native_env[1]} "
+            "HARD-REJECTED for non-VVL performance scenario"
+        )
 
     ref_map: Dict[str, str] = {}
     for item in args.reference_map:
@@ -1441,7 +1771,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             phase_a_baseline_path=args.phase_a_baseline,
         )
 
-    blocking_reasons: List[str] = []
+    blocking_reasons: List[str] = list(pre_blocking)
     nav_warnings: List[str] = []
     power_warnings: List[str] = []
     for p in png_reports:

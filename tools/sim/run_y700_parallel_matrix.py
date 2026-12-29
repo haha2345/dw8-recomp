@@ -736,6 +736,244 @@ def _run_subprocess_task(task_id: str, cmd: List[str], env: dict, log_path: str,
     }
 
 
+S9_VVL_OUT_W = 960
+S9_VVL_OUT_H = 600
+S9_VVL_MAX_ELAPSED_S = 180.0
+S9_VVL_MIN_PEAK_DRAWS = 1000
+S9_VVL_MIN_UNIQUE_VS = 25
+S9_VVL_MIN_UNIQUE_PS = 35
+
+
+def run_s9_lavapipe_vvl_strict_audit(
+    vvl_dir: str,
+    game_dir: str,
+    host_bin: str,
+    lvp_icd: str,
+    display: str,
+    report_id: str = VVL_MATRIX_SCENARIO_ID,
+) -> dict:
+    """Run M3.9 upgraded 960x600 3D Lavapipe + Khronos VVL fast-replay (<180s).
+
+    Exercises:
+      - 100% unlocked save.dat staged into isolated writable dir
+      - Real FFmpeg HD FMV decode & upload (DW8_SKIP_MOVIES=0) + closed-loop skip
+      - Main Menu + Free Mode Preparation UI + direct prep-slot injection (Stage 12 Tong Gate)
+      - 3D opening cutscene + 1000+ draw 3D heavy combat (Combat Bot + cheats)
+      - Dynamic Resolution Scaling sweep (DRS 0 -> 1 -> 2 -> 3 -> 4 -> 0, covering 0->2->0)
+      - 2P horizontal split-screen VkClearRect[2] vkCmdClearAttachments validation
+      - Strict audit_sim_quality.py --expect-width 960 --expect-height 600 check
+    """
+    if not os.path.isfile(host_bin) or not os.access(host_bin, os.X_OK):
+        return {
+            "id": report_id,
+            "matrix_id": VVL_MATRIX_SCENARIO_ID,
+            "sim_kit_profile_id": VVL_SIM_KIT_PROFILE_ID,
+            "wave": "fast",
+            "tier": "vvl",
+            "status": "SKIP",
+            "rc": -1,
+            "reason": "dw8_host_y700 not built",
+            "elapsed_s": 0.0,
+        }
+
+    os.makedirs(vvl_dir, exist_ok=True)
+    vvl_wdir = os.path.join(vvl_dir, "vvl_audit_writable")
+    vvl_spv_prewarm = os.path.join(vvl_dir, "vvl_spv_prewarm")
+    shutil.rmtree(vvl_wdir, ignore_errors=True)
+    shutil.rmtree(vvl_spv_prewarm, ignore_errors=True)
+    os.makedirs(vvl_wdir, exist_ok=True)
+    os.makedirs(vvl_spv_prewarm, exist_ok=True)
+
+    # Stage read-only shaders_v1.dw8spv into isolated VVL dir (never mutates build/android_arm64/prewarm
+    # and skips unnecessary 400+ unused PSO prewarm on CPU software Lavapipe).
+    repo_spv = os.path.join(REPO_ROOT, "build", "android_arm64", "prewarm", "shaders_v1.dw8spv")
+    if os.path.isfile(repo_spv):
+        shutil.copy2(repo_spv, os.path.join(vvl_spv_prewarm, "shaders_v1.dw8spv"))
+
+    vvl_log = os.path.join(vvl_dir, "S9_LavapipeVVL_StrictAudit.log")
+    vvl_ppm = os.path.join(vvl_dir, "vvl_3d_combat_960x600.ppm")
+    vvl_png = os.path.join(vvl_dir, "vvl_3d_combat_960x600.png")
+    vvl_nav_json = os.path.join(vvl_dir, "S9_nav_status.json")
+    vvl_audit_json = os.path.join(vvl_dir, "S9_vvl_audit_960x600.json")
+    vvl_audit_md = os.path.join(vvl_dir, "S9_vvl_audit_960x600.md")
+    for stale_f in (vvl_ppm, vvl_png, vvl_nav_json, vvl_audit_json, vvl_audit_md):
+        if os.path.isfile(stale_f):
+            try:
+                os.remove(stale_f)
+            except OSError:
+                pass
+
+    save_fixture = os.path.join(REPO_ROOT, "tests", "fixtures", "unlocked_100pct_save.dat")
+    guest_symbols = os.path.join(REPO_ROOT, "tests", "fixtures", "dw8_guest_symbols.json")
+
+    vvl_env = os.environ.copy()
+    if os.path.isfile(SIM_KIT_PRELOAD_SO) and os.environ.get("Y700_PRELOAD_DISABLE", "0") != "1":
+        cur_p = vvl_env.get("LD_PRELOAD", "")
+        if SIM_KIT_PRELOAD_SO not in cur_p:
+            vvl_env["LD_PRELOAD"] = f"{SIM_KIT_PRELOAD_SO}:{cur_p}" if cur_p else SIM_KIT_PRELOAD_SO
+    allowlist_p = SIM_KIT_ALLOWLIST if os.path.isfile(SIM_KIT_ALLOWLIST) else os.path.join(SCRIPT_DIR, "y700_vk_allowlist.txt")
+    vvl_env.update({
+        "DISPLAY": display,
+        "VK_ICD_FILENAMES": lvp_icd,
+        "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation",
+        "VK_ADD_LAYER_PATH": os.path.expanduser("~/.local/y700_sim_vvl") if os.path.isdir(os.path.expanduser("~/.local/y700_sim_vvl")) else "",
+        "LP_NUM_THREADS": "8",
+        "Y700_SIM": "1",
+        "Y700_SIM_TOPO": "oryon_2p6",
+        "Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
+        "Y700_SIM_ALLOWLIST": allowlist_p,
+        "Y700_PERF_MODEL_JSON": SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
+        "DW8_Y700_SIM": "1",
+        "DW8_Y700_SIM_TOPO": "oryon_2p6",
+        "DW8_Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
+        "DW8_Y700_SIM_ALLOWLIST": allowlist_p,
+        "DW8_VK_VALIDATION": "1",
+        "DW8_VK_OUT_W": str(S9_VVL_OUT_W),
+        "DW8_VK_OUT_H": str(S9_VVL_OUT_H),
+        "DW8_VK_VVL_SPLIT_CLEAR_RECTS": "1",
+        "DW8_HEADLESS_OFFSCREEN": "1",
+        "DW8_FORCE_WINDOWED": "1",
+        "DW8_SKIP_MOVIES": "0",
+        "DW8_VCOMP_THREADS": "4",
+        "DW8_DT_NORMALIZE": "1",
+        "DW8_DETERMINISTIC": "1",
+        "DW8_RNG_SEED": "0xC0DEC0DE",
+        "DW8_DRS_SWEEP": "1",
+        "DW8_DRS_SWEEP_INTERVAL": "190",
+        "DW8_VK_PREWARM_DIR": vvl_spv_prewarm,
+        "DW8_VK_SAVE_PREWARM_DIR": "",
+        "DW8_WRITABLE_DIR": vvl_wdir,
+        "DW8_DOCS_DIR": os.path.join(vvl_wdir, "dw8_save"),
+        "DW8_CONFIG_INI": os.path.join(vvl_wdir, "dw8_config.ini"),
+        "SDL_AUDIODRIVER": "dummy",
+        "SDL_VIDEODRIVER": "x11",
+    })
+    vvl_env.pop("DW8_DXVK_ORACLE_1200P", None)
+    vvl_env.pop("DW8_VK_PERF_SAMPLING", None)
+
+    cmd = [
+        host_bin,
+        "--deterministic",
+        "--rng-seed", "0xC0DEC0DE",
+    ]
+    if os.path.isfile(save_fixture):
+        cmd.extend(["--save-fixture", save_fixture])
+    else:
+        seed_save_dir(game_dir, vvl_wdir)
+    cmd.extend([
+        "--writable-dir", vvl_wdir,
+        "--guest-symbols", guest_symbols,
+        "--nav-goal", "free_battle",
+        "--nav-stage", "12",
+        "--nav-officer", "4",
+        "--nav-weapons", "4,22",
+        "--nav-timeout", "1060",
+        "--nav-status-json", vvl_nav_json,
+        "--bot-cheats", "invincible,inf_musou,inf_rage",
+        "--input-script", "980:W:90,990:J:12,1010:I:15,1030:O:15,1050:L:15",
+        "--drs-sweep",
+        "--max-frames", "1120",
+        "--dump-frame", "1080", vvl_ppm,
+        game_dir,
+    ])
+
+    r = _run_subprocess_task(
+        report_id,
+        cmd,
+        vvl_env,
+        vvl_log,
+        timeout_s=int(S9_VVL_MAX_ELAPSED_S),
+    )
+    r["matrix_id"] = VVL_MATRIX_SCENARIO_ID
+    r["sim_kit_profile_id"] = VVL_SIM_KIT_PROFILE_ID
+    r["tier"] = "vvl"
+    r["resolution"] = f"{S9_VVL_OUT_W}x{S9_VVL_OUT_H}"
+    r["audit_json_path"] = vvl_audit_json
+
+    if os.path.isfile(vvl_ppm):
+        try:
+            ppm_to_png(vvl_ppm, vvl_png)
+            r["png_path"] = vvl_png
+        except Exception as exc:
+            print(f"[matrix][WARN] PNG convert failed for {vvl_ppm}: {exc}")
+
+    parsed = audit_sim_quality.parse_sim_log(vvl_log) if os.path.isfile(vvl_log) else {}
+    r["parsed"] = parsed
+    r["peak_draws"] = int(parsed.get("peak_draws", 0))
+    r["unique_vs"] = int(parsed.get("unique_vs", 0))
+    r["unique_ps"] = int(parsed.get("unique_ps", 0))
+    r["max_frames"] = int(parsed.get("frames", 0))
+    r["vuid"] = int(parsed.get("max_vuid", 0))
+    r["sim_viol"] = int(parsed.get("max_sim_viol", 0))
+    r["drs_levels_seen"] = list(parsed.get("drs_levels_seen", []))
+    r["multi_rect_2p_clears"] = int(parsed.get("multi_rect_2p_clears", 0))
+
+    # Run official audit_sim_quality.py --vvl-audit --expect-width 960 --expect-height 600
+    audit_args = [
+        "--vvl-audit",
+        "--log", vvl_log,
+        "--expect-width", str(S9_VVL_OUT_W),
+        "--expect-height", str(S9_VVL_OUT_H),
+        "--json-out", vvl_audit_json,
+        "--md-out", vvl_audit_md,
+    ]
+    if os.path.isfile(vvl_png):
+        audit_args.extend(["--png", vvl_png])
+    audit_rc = audit_sim_quality.main(audit_args) if os.path.isfile(vvl_log) else 1
+    r["audit_rc"] = audit_rc
+
+    fail_reasons: List[str] = []
+    if r["status"] != "PASS":
+        fail_reasons.append(r.get("reason") or f"rc={r.get('rc')}")
+    if os.path.isfile(vvl_nav_json):
+        try:
+            with open(vvl_nav_json, "r", encoding="utf-8") as nf:
+                nav_doc = json.load(nf)
+            nav_verdict = str(nav_doc.get("verdict", ""))
+            r["nav_verdict"] = nav_verdict
+            if nav_verdict != "PASS":
+                fail_reasons.append(f"nav_bot verdict={nav_verdict!r} != 'PASS'")
+        except Exception as exc:
+            fail_reasons.append(f"corrupt S9_nav_status.json: {exc}")
+    else:
+        fail_reasons.append("missing S9_nav_status.json")
+    if float(r.get("elapsed_s", 999.0)) >= S9_VVL_MAX_ELAPSED_S:
+        fail_reasons.append(f"elapsed_s={r.get('elapsed_s')} >= {S9_VVL_MAX_ELAPSED_S}s budget")
+    if not parsed.get("vk_frames"):
+        fail_reasons.append("missing [vk_adreno] telemetry")
+    if parsed.get("premature_exit"):
+        fail_reasons.append("premature_exit=True")
+    if int(parsed.get("max_vuid", 0)) != 0:
+        fail_reasons.append(f"vuid={parsed.get('max_vuid')}")
+    if int(parsed.get("max_sim_viol", 0)) != 0:
+        fail_reasons.append(f"sim_viol={parsed.get('max_sim_viol')}")
+    if int(parsed.get("peak_draws", 0)) < S9_VVL_MIN_PEAK_DRAWS:
+        fail_reasons.append(f"peak_draws={parsed.get('peak_draws', 0)} < {S9_VVL_MIN_PEAK_DRAWS}")
+    if int(parsed.get("unique_vs", 0)) < S9_VVL_MIN_UNIQUE_VS:
+        fail_reasons.append(f"unique_vs={parsed.get('unique_vs', 0)} < {S9_VVL_MIN_UNIQUE_VS}")
+    if int(parsed.get("unique_ps", 0)) < S9_VVL_MIN_UNIQUE_PS:
+        fail_reasons.append(f"unique_ps={parsed.get('unique_ps', 0)} < {S9_VVL_MIN_UNIQUE_PS}")
+    drs_seen = parsed.get("drs_levels_seen") or []
+    if 2 not in drs_seen or not drs_seen or drs_seen[-1] != 0:
+        fail_reasons.append(f"DRS 0->2->0 transition incomplete (seen={drs_seen})")
+    if int(parsed.get("multi_rect_2p_clears", 0)) <= 0:
+        fail_reasons.append("multi_rect_2p_clears == 0 (2P VkClearRect[] not exercised)")
+    if not os.path.isfile(vvl_png):
+        fail_reasons.append("missing 960x600 VVL 3D PNG screenshot")
+    if audit_rc != 0:
+        fail_reasons.append(f"audit_sim_quality.py --expect-width 960 --expect-height 600 failed (rc={audit_rc})")
+
+    if fail_reasons:
+        r["status"] = "FAIL"
+        if r.get("rc", 0) == 0:
+            r["rc"] = 1
+        r["reason"] = "; ".join(dict.fromkeys(fail_reasons))
+    else:
+        r["status"] = "PASS"
+        r["reason"] = ""
+    return r
+
+
 def run_fast_track_workers(work_dir: str, game_dir: str, host_bin: str, lvp_icd: str, display: str) -> List[dict]:
     fast_dir = os.path.join(work_dir, "fast")
     os.makedirs(fast_dir, exist_ok=True)
@@ -881,72 +1119,14 @@ def run_fast_track_workers(work_dir: str, game_dir: str, host_bin: str, lvp_icd:
         )
 
     def task_lavapipe_vvl_audit() -> dict:
-        if not os.path.isfile(host_bin) or not os.access(host_bin, os.X_OK):
-            return {"id": "S9_LavapipeVVL_StrictAudit", "wave": "fast", "status": "SKIP",
-                    "reason": "dw8_host_y700 not built", "elapsed_s": 0.0}
-        wdir = os.path.join(fast_dir, "vvl_audit_writable")
-        os.makedirs(wdir, exist_ok=True)
-        seed_save_dir(game_dir, wdir)
-        log_path = os.path.join(fast_dir, "S9_LavapipeVVL_StrictAudit.log")
-        ppm_path = os.path.join(fast_dir, "vvl_menu660_3040x1904.ppm")
-        png_path = os.path.join(fast_dir, "vvl_menu660_3040x1904.png")
-        env = os.environ.copy()
-        if os.path.isfile(SIM_KIT_PRELOAD_SO) and os.environ.get("Y700_PRELOAD_DISABLE", "0") != "1":
-            cur_p = env.get("LD_PRELOAD", "")
-            if SIM_KIT_PRELOAD_SO not in cur_p:
-                env["LD_PRELOAD"] = f"{SIM_KIT_PRELOAD_SO}:{cur_p}" if cur_p else SIM_KIT_PRELOAD_SO
-        allowlist_p = SIM_KIT_ALLOWLIST if os.path.isfile(SIM_KIT_ALLOWLIST) else os.path.join(SCRIPT_DIR, "y700_vk_allowlist.txt")
-        env.update({
-            "DISPLAY": display,
-            "VK_ICD_FILENAMES": lvp_icd,
-            "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation",
-            "VK_ADD_LAYER_PATH": os.path.expanduser("~/.local/y700_sim_vvl") if os.path.isdir(os.path.expanduser("~/.local/y700_sim_vvl")) else "",
-            "LP_NUM_THREADS": "8",
-            "Y700_SIM": "1",
-            "Y700_SIM_TOPO": "oryon_2p6",
-            "Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
-            "Y700_SIM_ALLOWLIST": allowlist_p,
-            "Y700_PERF_MODEL_JSON": SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
-            "DW8_Y700_SIM": "1",
-            "DW8_Y700_SIM_TOPO": "oryon_2p6",
-            "DW8_Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
-            "DW8_Y700_SIM_ALLOWLIST": allowlist_p,
-            "DW8_VK_VALIDATION": "1",
-            "DW8_SKIP_MOVIES": "1",
-            "DW8_VCOMP_THREADS": "4",
-            "DW8_WRITABLE_DIR": wdir,
-            "DW8_DOCS_DIR": os.path.join(wdir, "dw8_save"),
-            "DW8_CONFIG_INI": os.path.join(wdir, "dw8_config.ini"),
-            "DW8_FORCE_WINDOWED": "1",
-            "SDL_AUDIODRIVER": "dummy",
-            "SDL_VIDEODRIVER": "x11",
-        })
-        script = "70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8,500:RETURN:8"
-        r = _run_subprocess_task(
-            "S9_LavapipeVVL_StrictAudit",
-            [host_bin, "--writable-dir", wdir, "--max-frames", "680",
-             "--input-script", script, "--dump-frame", "660", ppm_path, game_dir],
-            env, log_path, timeout_s=600,
+        return run_s9_lavapipe_vvl_strict_audit(
+            vvl_dir=fast_dir,
+            game_dir=game_dir,
+            host_bin=host_bin,
+            lvp_icd=lvp_icd,
+            display=display,
+            report_id=VVL_MATRIX_SCENARIO_ID,
         )
-        if os.path.isfile(ppm_path):
-            try:
-                ppm_to_png(ppm_path, png_path)
-                r["png_path"] = png_path
-            except Exception as exc:
-                print(f"[matrix][WARN] PNG convert failed for {ppm_path}: {exc}")
-        if r["status"] == "PASS" and os.path.isfile(log_path):
-            parsed = audit_sim_quality.parse_sim_log(log_path)
-            r["parsed"] = parsed
-            if not parsed.get("vk_frames"):
-                r["status"] = "FAIL"
-                r["reason"] = "missing [vk_adreno] telemetry"
-            elif parsed.get("max_vuid", 0) != 0:
-                r["status"] = "FAIL"
-                r["reason"] = f"vuid={parsed['max_vuid']}"
-            elif parsed.get("max_sim_viol", 0) != 0:
-                r["status"] = "FAIL"
-                r["reason"] = f"sim_viol={parsed['max_sim_viol']}"
-        return r
 
     # Run lightweight/fast tests concurrently; run heavy CPU Lavapipe+VVL standalone so it never starves
     tasks = [
@@ -1077,6 +1257,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="Include build/android_arm64/prewarm in the merge input pool")
     ap.add_argument("--force-lavapipe", action="store_true",
                     help="Force CPU Lavapipe even if RTX 4090 DZN ICD is available")
+    ap.add_argument("--vvl-only", action="store_true",
+                    help="Run strictly the 960x600 3D Lavapipe+VVL fast-replay audit (<180s) and write sim_run_summary.json")
+    ap.add_argument("--scenes", default="",
+                    help="Optional comma-separated scene/profile IDs (maps S7_LavapipeVVL_StrictAudit <-> S9_LavapipeVVL_StrictAudit)")
     ap.add_argument("--skip-wave2", action="store_true", help="Skip Wave 2 warm verification")
     ap.add_argument("--skip-fast", action="store_true", help="Skip fast-track workers")
     ap.add_argument("--phase-a-baseline", default="", help="Path to phase_a_perf_baseline.json (auto-loaded unless --strict-7w)")
@@ -1150,6 +1334,106 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     signal.signal(signal.SIGINT, _sig_handler)
     signal.signal(signal.SIGTERM, _sig_handler)
+
+    req_scenes = [s.strip() for s in args.scenes.split(",") if s.strip()]
+    if args.vvl_only or (
+        req_scenes and all(s in (VVL_SIM_KIT_PROFILE_ID, VVL_MATRIX_SCENARIO_ID) for s in req_scenes)
+    ):
+        report_id = req_scenes[0] if req_scenes else VVL_SIM_KIT_PROFILE_ID
+        try:
+            xvfb.start()
+            asset_checker = os.path.join(SCRIPT_DIR, "check_dw8_assets.py")
+            if os.path.isfile(asset_checker):
+                preflight_json = os.path.join(args.work_dir, "preflight_assets.json")
+                p_rc = subprocess.call([sys.executable, asset_checker, game_dir, preflight_json])
+                if p_rc != 0:
+                    print(f"[matrix][ERR] D-01 Option B preflight failed (rc={p_rc}) for {game_dir}", file=sys.stderr)
+                    return p_rc
+            print(
+                f"=== VVL 3D FAST-REPLAY AUDIT: {VVL_MATRIX_SCENARIO_ID} <-> {VVL_SIM_KIT_PROFILE_ID} "
+                f"({S9_VVL_OUT_W}x{S9_VVL_OUT_H}, LP_NUM_THREADS=8, <{int(S9_VVL_MAX_ELAPSED_S)}s) ==="
+            )
+            vvl_res = run_s9_lavapipe_vvl_strict_audit(
+                vvl_dir=args.work_dir,
+                game_dir=game_dir,
+                host_bin=host_bin,
+                lvp_icd=lvp_icd,
+                display=args.display,
+                report_id=report_id,
+            )
+        finally:
+            xvfb.stop()
+
+        vvl_pass = vvl_res.get("status") == "PASS"
+        s9_entry = dict(vvl_res)
+        s9_entry["id"] = VVL_MATRIX_SCENARIO_ID
+        vvl_summary = {
+            "project": "dw8-recomp",
+            "schema_version": "dw8-y700-vvl-fast-replay/v1",
+            "overall_pass": vvl_pass,
+            "vk_backend": "LAVAPIPE_CPU_VVL",
+            "tier": "vvl",
+            "display_xvfb": f"{args.display} (3040x1904x24)",
+            "vvl_render_resolution": f"{S9_VVL_OUT_W}x{S9_VVL_OUT_H}",
+            "vvl_scenario_mapping": VVL_SCENARIO_MAPPING,
+            "total_elapsed_s": round(time.monotonic() - t_start, 2),
+            "waves": [
+                {
+                    "tier": "vvl",
+                    "workers": 1,
+                    "shards": [report_id],
+                }
+            ],
+            "results": [
+                {
+                    "id": report_id,
+                    "matrix_id": VVL_MATRIX_SCENARIO_ID,
+                    "tier": "vvl",
+                    "worker_slot": 0,
+                    "status": vvl_res.get("status"),
+                    "rc": int(vvl_res.get("rc", 1)),
+                    "elapsed_s": vvl_res.get("elapsed_s", 0.0),
+                    "resolution": f"{S9_VVL_OUT_W}x{S9_VVL_OUT_H}",
+                    "log_path": vvl_res.get("log_path", ""),
+                    "png_path": vvl_res.get("png_path", ""),
+                    "audit_json_path": vvl_res.get("audit_json_path", ""),
+                    "peak_draws": int(vvl_res.get("peak_draws", 0)),
+                    "unique_vs": int(vvl_res.get("unique_vs", 0)),
+                    "unique_ps": int(vvl_res.get("unique_ps", 0)),
+                    "max_frames": int(vvl_res.get("max_frames", 0)),
+                    "vuid": int(vvl_res.get("vuid", 0)),
+                    "sim_viol": int(vvl_res.get("sim_viol", 0)),
+                    "drs_levels_seen": vvl_res.get("drs_levels_seen", []),
+                    "multi_rect_2p_clears": int(vvl_res.get("multi_rect_2p_clears", 0)),
+                    "local_read_on": False,
+                    "avg_fps": 0.0,
+                    "avg_pres_wait_ms": 0.0,
+                    "reason": vvl_res.get("reason", ""),
+                }
+            ],
+            "fast_track": [s9_entry],
+        }
+        sum_out = os.path.join(args.work_dir, "sim_run_summary.json")
+        with open(sum_out, "w", encoding="utf-8") as sf:
+            json.dump(vvl_summary, sf, indent=2)
+        try:
+            os.makedirs(MATRIX_MIRROR_DIR, exist_ok=True)
+            shutil.copy2(sum_out, os.path.join(MATRIX_MIRROR_DIR, "vvl_sim_run_summary.json"))
+            vvl_mirror_fast = os.path.join(MATRIX_MIRROR_DIR, "fast")
+            os.makedirs(vvl_mirror_fast, exist_ok=True)
+            for kp in ("log_path", "png_path", "audit_json_path"):
+                fp = vvl_res.get(kp, "")
+                if fp and os.path.isfile(fp):
+                    shutil.copy2(fp, os.path.join(vvl_mirror_fast, os.path.basename(fp)))
+        except OSError as exc:
+            print(f"[matrix][WARN] VVL mirror copy failed: {exc}")
+        print(
+            f"[matrix][vvl] {VVL_MATRIX_SCENARIO_ID} ({report_id}): {vvl_res['status']} "
+            f"elapsed={vvl_res.get('elapsed_s', 0):.2f}s res={S9_VVL_OUT_W}x{S9_VVL_OUT_H} "
+            f"peak_draws={vvl_res.get('peak_draws')} vs={vvl_res.get('unique_vs')} ps={vvl_res.get('unique_ps')} "
+            f"vuid={vvl_res.get('vuid')} sim_viol={vvl_res.get('sim_viol')} {vvl_res.get('reason', '')}"
+        )
+        return 0 if vvl_pass else 1
 
     wave1_results: List[dict] = []
     wave2_results: List[dict] = []
@@ -1307,75 +1591,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("=== CPU WAVE: Fast-Track (incl. S0_Arm64QemuDifftest200) ===")
             fast_results = run_fast_track_workers(args.work_dir, game_dir, host_bin, lvp_icd, args.display)
 
-        # Run S9 Lavapipe+VVL uncontended with LP_NUM_THREADS=8 so it never starves/times out
+        # Run S9 Lavapipe+VVL 960x600 3D fast-replay uncontended with LP_NUM_THREADS=8 (<180s)
         if not args.skip_fast and os.path.isfile(host_bin) and os.access(host_bin, os.X_OK):
-            print("=== VVL AUDIT: S9_LavapipeVVL_StrictAudit (uncontended, LP_NUM_THREADS=8) ===")
-            vvl_dir = os.path.join(args.work_dir, "fast")
-            vvl_wdir = os.path.join(vvl_dir, "vvl_audit_writable")
-            os.makedirs(vvl_wdir, exist_ok=True)
-            seed_save_dir(game_dir, vvl_wdir)
-            vvl_log = os.path.join(vvl_dir, "S9_LavapipeVVL_StrictAudit.log")
-            vvl_ppm = os.path.join(vvl_dir, "vvl_menu660_3040x1904.ppm")
-            vvl_png = os.path.join(vvl_dir, "vvl_menu660_3040x1904.png")
-            vvl_env = os.environ.copy()
-            if os.path.isfile(SIM_KIT_PRELOAD_SO) and os.environ.get("Y700_PRELOAD_DISABLE", "0") != "1":
-                cur_p = vvl_env.get("LD_PRELOAD", "")
-                if SIM_KIT_PRELOAD_SO not in cur_p:
-                    vvl_env["LD_PRELOAD"] = f"{SIM_KIT_PRELOAD_SO}:{cur_p}" if cur_p else SIM_KIT_PRELOAD_SO
-            allowlist_p = SIM_KIT_ALLOWLIST if os.path.isfile(SIM_KIT_ALLOWLIST) else os.path.join(SCRIPT_DIR, "y700_vk_allowlist.txt")
-            vvl_env.update({
-                "DISPLAY": args.display,
-                "VK_ICD_FILENAMES": lvp_icd,
-                "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation",
-            "VK_ADD_LAYER_PATH": os.path.expanduser("~/.local/y700_sim_vvl") if os.path.isdir(os.path.expanduser("~/.local/y700_sim_vvl")) else "",
-                "LP_NUM_THREADS": "8",
-                "Y700_SIM": "1",
-                "Y700_SIM_TOPO": "oryon_2p6",
-                "Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
-                "Y700_SIM_ALLOWLIST": allowlist_p,
-                "Y700_PERF_MODEL_JSON": SIM_KIT_PERF_MODEL if os.path.isfile(SIM_KIT_PERF_MODEL) else "",
-                "DW8_Y700_SIM": "1",
-                "DW8_Y700_SIM_TOPO": "oryon_2p6",
-                "DW8_Y700_SIM_FAULT_INJECT": "io_uring,addr_2gb",
-                "DW8_Y700_SIM_ALLOWLIST": allowlist_p,
-                "DW8_VK_VALIDATION": "1",
-                "DW8_SKIP_MOVIES": "1",
-                "DW8_VCOMP_THREADS": "4",
-                "DW8_WRITABLE_DIR": vvl_wdir,
-                "DW8_DOCS_DIR": os.path.join(vvl_wdir, "dw8_save"),
-                "DW8_CONFIG_INI": os.path.join(vvl_wdir, "dw8_config.ini"),
-                "DW8_FORCE_WINDOWED": "1",
-                "SDL_AUDIODRIVER": "dummy",
-                "SDL_VIDEODRIVER": "x11",
-            })
-            vvl_script = "70:SPACE:8,160:SPACE:8,260:SPACE:8,340:SPACE:8,500:RETURN:8"
-            vvl_res = _run_subprocess_task(
-                "S9_LavapipeVVL_StrictAudit",
-                [host_bin, "--writable-dir", vvl_wdir, "--max-frames", "680",
-                 "--input-script", vvl_script, "--dump-frame", "660", vvl_ppm, game_dir],
-                vvl_env, vvl_log, timeout_s=600,
+            print(
+                f"=== VVL AUDIT: {VVL_MATRIX_SCENARIO_ID} "
+                f"({S9_VVL_OUT_W}x{S9_VVL_OUT_H} 3D fast-replay, uncontended, LP_NUM_THREADS=8) ==="
             )
-            if os.path.isfile(vvl_ppm):
-                try:
-                    ppm_to_png(vvl_ppm, vvl_png)
-                    vvl_res["png_path"] = vvl_png
-                except Exception as exc:
-                    print(f"[matrix][WARN] PNG convert failed for {vvl_ppm}: {exc}")
-            if vvl_res["status"] == "PASS" and os.path.isfile(vvl_log):
-                vvl_parsed = audit_sim_quality.parse_sim_log(vvl_log)
-                vvl_res["parsed"] = vvl_parsed
-                if not vvl_parsed.get("vk_frames"):
-                    vvl_res["status"] = "FAIL"
-                    vvl_res["reason"] = "missing [vk_adreno] telemetry"
-                elif vvl_parsed.get("max_vuid", 0) != 0:
-                    vvl_res["status"] = "FAIL"
-                    vvl_res["reason"] = f"vuid={vvl_parsed['max_vuid']}"
-                elif vvl_parsed.get("max_sim_viol", 0) != 0:
-                    vvl_res["status"] = "FAIL"
-                    vvl_res["reason"] = f"sim_viol={vvl_parsed['max_sim_viol']}"
+            vvl_dir = os.path.join(args.work_dir, "fast")
+            vvl_res = run_s9_lavapipe_vvl_strict_audit(
+                vvl_dir=vvl_dir,
+                game_dir=game_dir,
+                host_bin=host_bin,
+                lvp_icd=lvp_icd,
+                display=args.display,
+                report_id=VVL_MATRIX_SCENARIO_ID,
+            )
             fast_results.append(vvl_res)
             fast_results.sort(key=lambda r: r["id"])
-            print(f"[matrix][fast] {vvl_res['id']}: {vvl_res['status']} ({vvl_res.get('elapsed_s', 0):.1f}s) {vvl_res.get('reason', '')}")
+            print(
+                f"[matrix][fast] {vvl_res['id']}: {vvl_res['status']} ({vvl_res.get('elapsed_s', 0):.1f}s) "
+                f"peak_draws={vvl_res.get('peak_draws')} vs={vvl_res.get('unique_vs')} ps={vvl_res.get('unique_ps')} "
+                f"vuid={vvl_res.get('vuid')} {vvl_res.get('reason', '')}"
+            )
 
         wave1_results.sort(key=lambda r: r["id"])
 

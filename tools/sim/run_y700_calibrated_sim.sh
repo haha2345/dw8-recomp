@@ -137,14 +137,13 @@ case "${MODE}" in
             --display ":99"
         ;;
     vvl)
-        echo "=== [vvl] Running strict Lavapipe + Khronos VVL audit (VUID == 0) ==="
+        echo "=== [vvl] Running strict Lavapipe + Khronos VVL 960x600 3D fast-replay audit (<180s, VUID == 0) ==="
         echo "    [vvl-map] sim-kit profile '${VVL_SIM_KIT_PROFILE_ID}' <-> matrix scenario '${VVL_MATRIX_SCENARIO_ID}'"
-        python3 "${SIM_KIT_ROOT}/tools/y700_parallel_runner.py" \
-            --profile "${SIM_KIT_ROOT}/profiles/dw8_y700_matrix.json" \
-            --host-bin "${REPO_ROOT}/build/host_pc/dw8_host_y700" \
-            --game-dir "${GAME_DIR}" \
-            --out-dir "${WORK_DIR}_vvl" \
+        python3 "${REPO_ROOT}/tools/sim/run_y700_parallel_matrix.py" \
+            --vvl-only \
             --scenes "${VVL_SIM_KIT_PROFILE_ID}" \
+            --game-dir "${GAME_DIR}" \
+            --work-dir "${WORK_DIR}_vvl" \
             --workers 1 \
             --force-lavapipe \
             --display ":99"

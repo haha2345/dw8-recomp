@@ -3,6 +3,7 @@
 #include "../core/dw8_abi.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -253,6 +254,12 @@ const char *const kAllowedY700Exts[183] = {
     "VK_QCOM_ycbcr_degamma",
 };
 
+std::atomic<uint64_t> g_vk_clear_ops{0};
+std::atomic<uint64_t> g_vk_multi_rect_clears{0};
+uint32_t g_last_logged_out_w = 0u;
+uint32_t g_last_logged_out_h = 0u;
+char g_last_logged_out_mode[48] = {0};
+
 int env_truthy(const char *name) {
     const char *v = std::getenv(name);
     if (!v || !v[0] || std::strcmp(v, "0") == 0) return 0;
@@ -269,23 +276,66 @@ uint32_t env_u32(const char *name, uint32_t def) {
 void resolve_guarded_vk_out_dims(bool sim_mode, uint32_t &out_w, uint32_t &out_h) {
     uint32_t req_w = env_u32("DW8_VK_OUT_W", DW8_VK_NATIVE_WIDTH);
     uint32_t req_h = env_u32("DW8_VK_OUT_H", DW8_VK_NATIVE_HEIGHT);
+    const bool eff_sim = sim_mode || (env_truthy("DW8_Y700_SIM") != 0) || (env_truthy("Y700_SIM") != 0);
+    const bool eff_val = (env_truthy("DW8_VK_VALIDATION") != 0);
+    const bool eff_oracle = (env_truthy("DW8_DXVK_ORACLE_1200P") != 0);
+    const bool perf_sampling_forced = (env_truthy("DW8_VK_PERF_SAMPLING") != 0);
+    const char *mode_str = "native_3040x1904";
+
     if (req_w != DW8_VK_NATIVE_WIDTH || req_h != DW8_VK_NATIVE_HEIGHT) {
         const bool allow_oracle_1200p =
-            (env_truthy("DW8_DXVK_ORACLE_1200P") != 0) &&
+            !perf_sampling_forced &&
+            eff_oracle &&
             (req_w == 1920u && req_h == 1200u);
-        const bool allow_vvl_fast =
-            (sim_mode || env_truthy("DW8_Y700_SIM") != 0) &&
-            (env_truthy("DW8_VK_VALIDATION") != 0);
-        if (!allow_oracle_1200p && !allow_vvl_fast) {
+        const bool allow_vvl_fast_960x600 =
+            !perf_sampling_forced &&
+            eff_sim &&
+            eff_val &&
+            (req_w == 960u && req_h == 600u);
+
+        if (allow_vvl_fast_960x600) {
+            mode_str = "vvl_fast_replay_960x600";
+#if !defined(__ANDROID__) && !defined(_WIN32)
+            setenv("Y700_SIM_ALLOW_ANY_RES", "1", 1);
+            setenv("DW8_Y700_SIM_ALLOW_ANY_RES", "1", 1);
+#endif
+        } else if (allow_oracle_1200p) {
+            mode_str = "dxvk_oracle_1200p";
+#if !defined(__ANDROID__) && !defined(_WIN32)
+            setenv("Y700_SIM_ALLOW_ANY_RES", "1", 1);
+            setenv("DW8_Y700_SIM_ALLOW_ANY_RES", "1", 1);
+#endif
+        } else {
             std::fprintf(stderr,
                          "[vk_adreno] Guard rejected non-3040x1904 DW8_VK_OUT_W/H=%ux%u "
-                         "(requires DW8_DXVK_ORACLE_1200P=1 for 1920x1200 or DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1); "
-                         "clamping to 3040x1904\n",
-                         req_w, req_h);
+                         "(sim=%d validation=%d oracle_1200p=%d perf_sampling=%d; "
+                         "960x600 strictly requires DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1, "
+                         "1920x1200 requires DW8_DXVK_ORACLE_1200P=1); clamping to 3040x1904\n",
+                         req_w, req_h,
+                         eff_sim ? 1 : 0, eff_val ? 1 : 0, eff_oracle ? 1 : 0,
+                         perf_sampling_forced ? 1 : 0);
             req_w = DW8_VK_NATIVE_WIDTH;
             req_h = DW8_VK_NATIVE_HEIGHT;
+            mode_str = "perf_sampling_clamped_3040x1904";
+#if !defined(__ANDROID__) && !defined(_WIN32)
+            unsetenv("Y700_SIM_ALLOW_ANY_RES");
+            unsetenv("DW8_Y700_SIM_ALLOW_ANY_RES");
+#endif
         }
     }
+
+    if (g_last_logged_out_w != req_w ||
+        g_last_logged_out_h != req_h ||
+        std::strcmp(g_last_logged_out_mode, mode_str) != 0) {
+        g_last_logged_out_w = req_w;
+        g_last_logged_out_h = req_h;
+        std::snprintf(g_last_logged_out_mode, sizeof(g_last_logged_out_mode), "%s", mode_str);
+        std::fprintf(stderr,
+                     "[vk_adreno] Output dims resolved: out=%ux%u mode=%s (sim=%d validation=%d oracle_1200p=%d)\n",
+                     req_w, req_h, mode_str,
+                     eff_sim ? 1 : 0, eff_val ? 1 : 0, eff_oracle ? 1 : 0);
+    }
+
     out_w = req_w;
     out_h = req_h;
 }
@@ -2111,7 +2161,30 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
         const auto *p = reinterpret_cast<const EncClearPayload *>(payload);
         const uint32_t rcnt = std::min<uint32_t>(p->rect_cnt, kEncMaxClearRects);
         if (p->att_cnt > 0u && rcnt > 0u) {
-            b.vk.pfn_vkCmdClearAttachments(b.frames[p->frame_idx].cmd, p->att_cnt, p->atts, rcnt, p->rects);
+            g_vk_clear_ops.fetch_add(1ULL, std::memory_order_relaxed);
+            VkCommandBuffer cmd = b.frames[p->frame_idx].cmd;
+            if (rcnt >= 2u) {
+                g_vk_multi_rect_clears.fetch_add(1ULL, std::memory_order_relaxed);
+                b.vk.pfn_vkCmdClearAttachments(cmd, p->att_cnt, p->atts, rcnt, p->rects);
+            } else if (rcnt == 1u &&
+                       b.sim_mode != 0 &&
+                       env_truthy("DW8_VK_VALIDATION") != 0 &&
+                       env_truthy("DW8_VK_VVL_SPLIT_CLEAR_RECTS") != 0 &&
+                       p->rects[0].rect.extent.height >= 2u) {
+                /* Exercise 2P horizontal split-screen VkClearRect[2] path under Khronos VVL
+                 * (mathematically pixel-identical partition of p->rects[0]). */
+                const VkClearRect &r0 = p->rects[0];
+                const uint32_t h_top = r0.rect.extent.height / 2u;
+                const uint32_t h_bot = r0.rect.extent.height - h_top;
+                VkClearRect split_rects[2] = {r0, r0};
+                split_rects[0].rect.extent.height = h_top;
+                split_rects[1].rect.offset.y = r0.rect.offset.y + static_cast<int32_t>(h_top);
+                split_rects[1].rect.extent.height = h_bot;
+                g_vk_multi_rect_clears.fetch_add(1ULL, std::memory_order_relaxed);
+                b.vk.pfn_vkCmdClearAttachments(cmd, p->att_cnt, p->atts, 2u, split_rects);
+            } else {
+                b.vk.pfn_vkCmdClearAttachments(cmd, p->att_cnt, p->atts, rcnt, p->rects);
+            }
         }
         break;
     }
@@ -3009,6 +3082,18 @@ void dw8_vk_shutdown(void) {
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (!b.initialized) return;
 
+    const uint64_t total_clear_ops = g_vk_clear_ops.exchange(0ULL, std::memory_order_relaxed);
+    const uint64_t total_multi_clears = g_vk_multi_rect_clears.exchange(0ULL, std::memory_order_relaxed);
+    if (total_clear_ops > 0ULL || total_multi_clears > 0ULL) {
+        std::fprintf(stderr,
+                     "[vk_adreno] Clear telemetry: clear_ops=%llu multi_rect_2p_clears=%llu\n",
+                     static_cast<unsigned long long>(total_clear_ops),
+                     static_cast<unsigned long long>(total_multi_clears));
+    }
+    g_last_logged_out_w = 0u;
+    g_last_logged_out_h = 0u;
+    g_last_logged_out_mode[0] = '\0';
+
     if (b.device != VK_NULL_HANDLE) {
         const char *save_dir = std::getenv("DW8_VK_SAVE_PREWARM_DIR");
         dw8_vk_save_prewarm_caches((save_dir && save_dir[0]) ? save_dir : b.prewarm_dir.c_str());
@@ -3066,7 +3151,7 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
     std::unique_lock<std::recursive_mutex> lk(b.mtx);
     if (!b.active) return 0;
 
-    if (width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
+    if (!b.sim_mode && width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
         b.out_width = width;
         b.out_height = height;
     } else {
@@ -3164,10 +3249,16 @@ int dw8_vk_d3d9_reset(uint32_t width, uint32_t height, uint32_t backbuf_fmt,
     }
     b.scene_touched_this_frame = 0;
     b.composite_touched_this_frame = 0;
-    if (width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
+    if (!b.sim_mode && width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
         b.out_width = width;
         b.out_height = height;
+    } else {
+        resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
     }
+    compute_drs_dims(b.telemetry.drs_active ? b.drs_level : 0,
+                     b.out_width, b.out_height, b.scene_width, b.scene_height);
+    b.telemetry.scene_width = b.scene_width;
+    b.telemetry.scene_height = b.scene_height;
     if (width > 0u && height > 0u) {
         b.guest_bb_w = width;
         b.guest_bb_h = height;

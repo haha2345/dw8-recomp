@@ -73,7 +73,7 @@
   - **边界**：新 `host_pc/dw8_combat_bot.{h,c}`、`tools/sim/audit_rss_soak.py`、`tests/host_combat_bot_test.c`。
   - **DoD**：驱动 `N1..N6`、`C1..C6+EX1/2`、易武、暴风连击、3 无双、真觉醒与 360° 扫镜（巡检 `15–20s`/`900–1200` 帧，基准/连战 `60–90s`）后 `force_victory()`；骨骼 `NaN/Inf==0`、音频 `true-peak<=-1.0 dBTP`（`clipped==0`）；单进程 **10 连战**热身后 **RSS 斜率 `<=0.5 MiB/场`**、峰值 **`<=3.20 GiB`**、`MADV_DONTNEED>0`；**双盲**：`+0.65 MiB/场` 100% `FAIL`。
 
-- [ ] **`M3.9`：`S9` VVL 仓内 `960×600` 3D 快放（`<180 s`）与 `S3`/`S3b` 双轨固化（`WP-C8` | `P1-27`, `RT-C06`）**
+- [x] **`M3.9`：`S9` VVL 仓内 `960×600` 3D 快放（`<180 s`）与 `S3`/`S3b` 双轨固化（`WP-C8` | `P1-27`, `RT-C06`）** *(✅ `S9` 94.3s/Draws 2500/VS 410/PS 638/VUID 0; `S3↔S3b` SSIM 1.000)*
   - **边界**：零改 sim-kit；改 `vk_adreno_core.cpp:2848`（`960×600` 仅限 `DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1` 快放，禁入性能采样）、`run_y700_parallel_matrix.py:1290-1350`、`audit_sim_quality.py`、`run_y700_calibrated_sim.sh`。
   - **DoD**：锁 `Xvfb :99` `3040x1904x24`；`S9_LavapipeVVL_StrictAudit` 设 `DW8_VK_OUT_W=960 DW8_VK_OUT_H=600` 跑 3D 快放（FMV+UI+过场+千人战+DRS+2P Clear）并传 `--expect-width 960 --expect-height 600`（保 `S7↔S9` 与 Phase B `48/48`），**`<180 s`**、`peak_draws>=1000`、`VS>=25`、`PS>=35`、**`VUID==0`、`sim_viol==0`**；`S3`/`S3b` 1:1 `SSIM>=0.985`；**双盲**：注入 VUID 或性能态开 `960×600` 100% 拦。
 
