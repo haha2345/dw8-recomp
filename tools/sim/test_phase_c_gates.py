@@ -402,13 +402,143 @@ class TestVerdictSemantics(unittest.TestCase):
                 phase_a_verdict_path=Path(td) / "missing_a.json",
                 phase_b_verdict_path=Path(td) / "missing_b.json",
                 out_path=out_p,
-                milestones_requested=["M3.1"],
+                milestones_requested=["M3.99"],
                 skip_unittest=True,
-                mode="stage:M3.1",
+                mode="stage:M3.99",
             )
             self.assertFalse(v["overall_pass"])
-            self.assertEqual(v["milestones"]["M3.1"], "NOT_IMPLEMENTED")
+            self.assertEqual(v["milestones"]["M3.99"], "NOT_IMPLEMENTED")
             self.assertEqual(json.loads(out_p.read_text(encoding="utf-8"))["overall_pass"], False)
+
+
+class TestM312AndCatalogCoverageDoubleBlind(unittest.TestCase):
+    def test_catalog_stage_target_mode_drops_one_stage_fails(self) -> None:
+        import compute_coverage_ledger as ccl
+        canonical = json.loads((REPO_ROOT / "tests" / "fixtures" / "dw8_canonical_ids.json").read_text(encoding="utf-8"))
+        catalog_stages = sorted(ccl._load_catalog_stage_ids(REPO_ROOT / "tests" / "bot_scenes"))
+        self.assertEqual(len(catalog_stages), 135)
+        all_off = [int(o["officer_id"]) for o in canonical["officers"]]
+        all_wpn = [int(w["weapon_id"]) for w in canonical["weapons"]]
+        all_dlc = [int(d["res_id"]) for d in canonical["dlc"]]
+        all_fmv = [int(f["fmv_id"]) for f in canonical["fmv"]]
+        all_bgm = [int(b["bgm_id"]) for b in canonical["bgm"]]
+        offline_ok = {
+            "ok": True, "total_corrupt": 0,
+            "sections": {
+                "linkdata": {"ok": True, "nonempty_entries": 10144, "corrupt": 0},
+                "dpk": {"ok": True, "entries_total": 12137, "dlc_manifests_unique": 21, "overlay_316869e": {"ok": True}, "corrupt": 0},
+                "fmv": {"ok": True, "files_total": 125, "pts_dts_regressions_total": 0, "corrupt": 0},
+                "bgm": {"ok": True, "bgm_files": 110, "total_kovs_streams": 128, "corrupt": 0},
+            },
+        }
+
+        def _make_mat(stages):
+            scenes = []
+            for i in range(max(len(stages), len(all_off))):
+                scenes.append({
+                    "scene_id": f"s_{i}", "verdict": "PASS",
+                    "stage_id": stages[i % len(stages)],
+                    "officer_id": all_off[i % len(all_off)],
+                    "weapon_ids": [all_wpn[i % len(all_wpn)], all_wpn[(i + 1) % len(all_wpn)]],
+                    "dlc_ids_visible": all_dlc if i == 0 else [],
+                    "fmv_ids_played": all_fmv if i == 0 else [],
+                    "bgm_ids_played": all_bgm if i == 0 else [],
+                    "overlay_316869e_loaded": (i == 0),
+                    "asset_families_touched": ["mesh", "tex"],
+                })
+            return {"schema_version": "dw8-bot-matrix-results/v1", "asset_families_total": ["mesh", "tex"], "scenes": scenes}
+
+        # Positive control: 135/135 catalog stages -> PASS, records canonical_xl13_total=322
+        ok_l = ccl.compute_coverage_ledger(
+            canonical, offline_ok, _make_mat(catalog_stages),
+            target_stage_ids_override=set(catalog_stages), stage_target_mode="catalog", require_fmv_bgm_100=True,
+        )
+        self.assertTrue(ok_l["overall_pass"], ok_l["blocking_reasons"])
+        self.assertEqual(ok_l["runtime"]["stages"]["covered"], 135)
+        self.assertEqual(ok_l["runtime"]["stages"]["canonical_xl13_total"], 322)
+
+        # Fault injection: drop 1 catalog stage -> FAIL
+        bad_l = ccl.compute_coverage_ledger(
+            canonical, offline_ok, _make_mat(catalog_stages[:-1]),
+            target_stage_ids_override=set(catalog_stages), stage_target_mode="catalog", require_fmv_bgm_100=True,
+        )
+        self.assertFalse(bad_l["overall_pass"])
+        self.assertEqual(bad_l["runtime"]["stages"]["missing_ids"], [catalog_stages[-1]])
+
+    def test_m312_and_m311_validators_double_blind(self) -> None:
+        import struct
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            signoff = root / "signoff"
+            (signoff / "wave1_nightly").mkdir(parents=True)
+            (signoff / "wave2_warm").mkdir(parents=True)
+            (root / "build" / "android_arm64" / "prewarm").mkdir(parents=True)
+            (root / "tools" / "android").mkdir(parents=True)
+            cert = "a" * 64
+            (root / "tools" / "android" / "expected_signing_cert_sha256.txt").write_text(cert + "\n", encoding="utf-8")
+            (root / "build" / "android_arm64" / "prewarm" / "shaders_v1.dw8spv").write_bytes(
+                struct.pack("<4I", 0x56505338, 2, 0x8034A01F, 10)
+            )
+            pa_p = root / "phase_a.json"
+            pb_p = root / "phase_b.json"
+            pa_p.write_text(json.dumps({
+                "schema_version": "dw8-phase-a-gate-verdict/v1", "mode": "full",
+                "overall_pass": True, "blocking_reasons": [],
+                "checks": [{"status": "PASS"}] * 32,
+            }), encoding="utf-8")
+            pb_p.write_text(json.dumps({
+                "schema_version": "dw8-phase-b-gate-verdict/v1", "mode": "phase-b",
+                "overall_pass": True, "blocking_reasons": [],
+                "checks": [{"status": "PASS"}] * 48,
+            }), encoding="utf-8")
+
+            def _write_bundle(w2_misses=0, w1_nav=0, cov_ok=True, bad_cert=False):
+                w1_scenes = [{"scene_id": f"s{i}", "dxvk_ssim": 0.995 if i < 50 else None, "dxvk_psnr": 42.0 if i < 50 else None} for i in range(280)]
+                (signoff / "wave1_nightly" / "matrix_results.json").write_text(json.dumps({
+                    "verdict_counts": {"PASS": 280 - w1_nav, "FLAKY": 0, "NAV_FAIL": w1_nav, "FAIL": 0},
+                    "scenes": w1_scenes,
+                }), encoding="utf-8")
+                (signoff / "wave2_warm" / "matrix_results.json").write_text(json.dumps({
+                    "verdict_counts": {"PASS": 280, "FLAKY": 0, "NAV_FAIL": 0, "FAIL": 0},
+                    "wave2_pso_misses": w2_misses, "max_vuid": 0, "max_sim_viol": 0,
+                }), encoding="utf-8")
+                (signoff / "m312_signoff_summary.json").write_text(json.dumps({
+                    "overall_pass": True, "spirv_val_errors": 0, "m164b_pass": True,
+                    "release_apk_cert_sha256": ("b" * 64) if bad_cert else cert,
+                    "debug_repro_apk_cert_sha256": cert,
+                    "forbidden_test_symbols": 0,
+                }), encoding="utf-8")
+                (signoff / "coverage_ledger.json").write_text(json.dumps({
+                    "overall_pass": cov_ok, "blocking_reasons": [] if cov_ok else ["missing officer"],
+                    "runtime": {
+                        "officers": {"covered": 82}, "weapons": {"covered": 82},
+                        "dlc": {"covered": 21}, "overlay_316869e": {"loaded": True},
+                        "asset_families": {"coverage_pct": 100.0},
+                    },
+                }), encoding="utf-8")
+                (signoff / "nightly_report.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
+
+            ctx = {"repo_root": root, "signoff_dir": signoff, "phase_a_verdict": pa_p, "phase_b_verdict": pb_p}
+            # Positive control
+            _write_bundle()
+            self.assertTrue(all(c["status"] == "PASS" for c in pc._run_m3_12_checks(ctx)))
+            self.assertTrue(all(c["status"] == "PASS" for c in pc._run_m3_11_checks(ctx)))
+
+            # Fault 1: wave2_pso_misses=1 -> FAIL
+            _write_bundle(w2_misses=1)
+            self.assertFalse(all(c["status"] == "PASS" for c in pc._run_m3_12_checks(ctx)))
+
+            # Fault 2: NAV_FAIL=1 -> FAIL
+            _write_bundle(w1_nav=1)
+            self.assertFalse(all(c["status"] == "PASS" for c in pc._run_m3_12_checks(ctx)))
+
+            # Fault 3: bad APK cert fingerprint -> FAIL
+            _write_bundle(bad_cert=True)
+            self.assertFalse(all(c["status"] == "PASS" for c in pc._run_m3_12_checks(ctx)))
+
+            # Fault 4: coverage_ledger overall_pass=False -> FAIL
+            _write_bundle(cov_ok=False)
+            self.assertFalse(all(c["status"] == "PASS" for c in pc._run_m3_11_checks(ctx)))
 
 
 if __name__ == "__main__":

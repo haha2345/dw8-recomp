@@ -181,6 +181,9 @@ def compute_coverage_ledger(
     offline_corpus: Dict[str, Any],
     matrix_results: Dict[str, Any],
     min_asset_family_pct: float = MIN_ASSET_FAMILY_COVERAGE_PCT,
+    target_stage_ids_override: Optional[Set[int]] = None,
+    stage_target_mode: str = "all",
+    require_fmv_bgm_100: bool = False,
 ) -> Dict[str, Any]:
     """Validate inputs and compute `dw8-coverage-ledger/v1`."""
     if canonical_ids.get("schema_version") != CANONICAL_IDS_SCHEMA:
@@ -230,10 +233,12 @@ def compute_coverage_ledger(
         if isinstance(b, dict) and "bgm_id" in b
     }
 
-    # Target stage set: explicit override or full canonical stage catalog
+    # Target stage set: explicit override, canonical bot catalog (135 playable stages), or full XL13 catalog (322)
     raw_target_stages = matrix_results.get("target_stage_ids")
-    if isinstance(raw_target_stages, list) and len(raw_target_stages) > 0:
-        target_stages: Set[int] = {int(sid) for sid in raw_target_stages}
+    if target_stage_ids_override is not None:
+        target_stages: Set[int] = set(target_stage_ids_override)
+    elif isinstance(raw_target_stages, list) and len(raw_target_stages) > 0:
+        target_stages = {int(sid) for sid in raw_target_stages}
     else:
         target_stages = set(stages_map.keys())
 
@@ -370,6 +375,11 @@ def compute_coverage_ledger(
     if missing_dlc:
         sample = [f"{d}:{dlc_by_res_id[d]}" for d in missing_dlc[:5]]
         blocking_reasons.append(f"runtime.dlc: {len(covered_dlc)}/{len(dlc_by_res_id)} missing={len(missing_dlc)} ({sample})")
+    if require_fmv_bgm_100:
+        if missing_fmv:
+            blocking_reasons.append(f"runtime.fmv: {len(covered_fmv)}/{len(fmv_ids_all)} missing={len(missing_fmv)} ({missing_fmv[:5]})")
+        if missing_bgm:
+            blocking_reasons.append(f"runtime.bgm: {len(covered_bgm)}/{len(bgm_ids_all)} missing={len(missing_bgm)} ({missing_bgm[:5]})")
     overlay_loaded = len(overlay_scenes) > 0
     if not overlay_loaded:
         blocking_reasons.append("runtime.overlay_316869e: NOT loaded/verified in any credited scene")
@@ -399,6 +409,8 @@ def compute_coverage_ledger(
             "stages": {
                 "covered": len(covered_stages),
                 "total": len(target_stages),
+                "canonical_xl13_total": len(stages_map),
+                "target_mode": stage_target_mode,
                 "coverage_pct": _pct(len(covered_stages), len(target_stages)),
                 "missing_ids": missing_stages,
                 "missing_names": [stages_map.get(s, str(s)) for s in missing_stages],
@@ -463,11 +475,29 @@ def compute_coverage_ledger(
     }
 
 
+def _load_catalog_stage_ids(scenes_dir: Path) -> Set[int]:
+    if not scenes_dir.is_dir():
+        raise SchemaError(f"missing --scenes-dir: {scenes_dir}")
+    stage_ids: Set[int] = set()
+    for p in sorted(scenes_dir.glob("*.json")):
+        if p.name == "catalog_index.json":
+            continue
+        obj = _load_json(p, f"scene suite {p.name}")
+        for sc in obj.get("scenes") or []:
+            if isinstance(sc, dict) and isinstance(sc.get("stage_id"), int) and not isinstance(sc.get("stage_id"), bool):
+                stage_ids.add(int(sc["stage_id"]))
+    if not stage_ids:
+        raise SchemaError(f"no playable stage_ids found in {scenes_dir}")
+    return stage_ids
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Compute Phase C M3.11 coverage_ledger.json.")
     ap.add_argument("--canonical-ids", required=True, help="Path to tests/fixtures/dw8_canonical_ids.json")
-    ap.add_argument("--offline-report", required=True, help="Path to corpus_scan_report.json")
+    ap.add_argument("--offline-report", "--corpus-scan", dest="offline_report", required=True, help="Path to corpus_scan_report.json")
     ap.add_argument("--matrix-results", required=True, help="Path to bot matrix results JSON (dw8-bot-matrix-results/v1)")
+    ap.add_argument("--scenes-dir", default="", help="Optional tests/bot_scenes directory for --stage-target-mode catalog")
+    ap.add_argument("--stage-target-mode", choices=("all", "catalog"), default="all", help="Stage denominator: all (322 XL13) or catalog (135 playable scenes)")
     ap.add_argument("--out", required=True, help="Output path for coverage_ledger.json")
     ap.add_argument("--min-asset-family-pct", type=float, default=MIN_ASSET_FAMILY_COVERAGE_PCT)
     args = ap.parse_args(argv)
@@ -476,11 +506,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         canonical = _load_json(Path(args.canonical_ids), "canonical_ids")
         offline = _load_json(Path(args.offline_report), "offline_report")
         matrix = _load_json(Path(args.matrix_results), "matrix_results")
+        stage_override: Optional[Set[int]] = None
+        require_fmv_bgm = False
+        if args.stage_target_mode == "catalog":
+            if not args.scenes_dir:
+                raise SchemaError("--stage-target-mode catalog requires --scenes-dir")
+            stage_override = _load_catalog_stage_ids(Path(args.scenes_dir))
+            require_fmv_bgm = True
         ledger = compute_coverage_ledger(
             canonical_ids=canonical,
             offline_corpus=offline,
             matrix_results=matrix,
             min_asset_family_pct=args.min_asset_family_pct,
+            target_stage_ids_override=stage_override,
+            stage_target_mode=args.stage_target_mode,
+            require_fmv_bgm_100=require_fmv_bgm,
         )
     except SchemaError as exc:
         print(f"[coverage_ledger] SCHEMA ERROR: {exc}", file=sys.stderr)
