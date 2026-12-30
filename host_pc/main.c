@@ -450,6 +450,8 @@ int main(int argc, char **argv) {
         } else if (strncmp(argv[i], "--nav-difficulty=", 17) == 0) {
             cli_nav_cfg.prep.has_difficulty = 1;
             cli_nav_cfg.prep.difficulty = (uint32_t)strtoul(argv[i] + 17, NULL, 0);
+        } else if (strcmp(argv[i], "--nav-2p") == 0) {
+            cli_nav_cfg.prep.two_player_split = 1;
         } else if (strcmp(argv[i], "--nav-timeout") == 0 && i + 1 < argc) {
             cli_nav_cfg.nav_timeout_frames = (uint32_t)strtoul(argv[++i], NULL, 0);
         } else if (strncmp(argv[i], "--nav-timeout=", 14) == 0) {
@@ -491,6 +493,10 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--combat-bot") == 0) {
             cli_combat_requested = 1;
             cli_combat_cfg.enabled = 1;
+        } else if (strcmp(argv[i], "--camp-tour") == 0) {
+            cli_combat_requested = 1;
+            cli_combat_cfg.enabled = 1;
+            cli_combat_cfg.skip_force_victory = 1;
         } else if (strncmp(argv[i], "--combat-bot=", 13) == 0) {
             cli_combat_requested = 1;
             cli_combat_cfg.enabled =
@@ -660,6 +666,16 @@ int main(int argc, char **argv) {
         }
     }
     if (cli_combat_requested && cli_combat_cfg.enabled) {
+        for (int di = 0; di < num_dumps; ++di) {
+            uint32_t eff_df = dumps[di].frame ? dumps[di].frame : default_dump_frame;
+            if (eff_df > cli_combat_cfg.min_exit_frame) {
+                cli_combat_cfg.min_exit_frame = eff_df;
+            }
+        }
+        if (cli_nav_cfg.goal == DW8_NAV_GOAL_AMBITION_BATTLE &&
+            (!cli_nav_cfg.prep.has_stage_id || cli_nav_cfg.prep.stage_id == 0u)) {
+            cli_combat_cfg.skip_force_victory = 1;
+        }
         cli_combat_cfg.symbols_json_path = cli_nav_cfg.symbols_json_path;
         cli_combat_cfg.strict_exit_on_fail = cli_nav_cfg.strict_exit_on_fail;
         cli_combat_cfg.per_battle_nav_timeout = cli_nav_cfg.nav_timeout_frames;
@@ -764,6 +780,10 @@ int main(int argc, char **argv) {
         if (dw8_cheat_init_from_env_and_cli(cli_bot_cheats, cli_has_fv_frame, cli_fv_frame) != 0) {
             return 2;
         }
+    }
+    if (num_dumps > 0 && dw8_cheat_set_oracle_dump_frame) {
+        uint32_t eff_df0 = dumps[0].frame ? dumps[0].frame : default_dump_frame;
+        dw8_cheat_set_oracle_dump_frame(eff_df0);
     }
 #endif
 

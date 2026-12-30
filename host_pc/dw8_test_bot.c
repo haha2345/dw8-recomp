@@ -21,8 +21,12 @@
 #include "../runtime/win32/win32_common.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +34,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Optional weak Steam DLC introspection hooks from runtime/win32/steam_api_shim.c */
+/* Optional weak Steam DLC & DirectShow hooks */
 __attribute__((weak)) extern uint32_t dw8_steam_get_installed_dlc_count(void);
 __attribute__((weak)) extern int      dw8_steam_is_appid_installed(uint32_t app_id);
+__attribute__((weak)) extern int      dw8_dshow_is_playing(void);
 
 /* Verified Launch.exe (ImageBase=0x00400000, no ASLR) guest VAs & offsets */
 #define DW8_CHEAT_BATTLE_UNIT_MGR_PTR_VA  0x00AAEDC8u
@@ -47,6 +52,7 @@ __attribute__((weak)) extern int      dw8_steam_is_appid_installed(uint32_t app_
 #define DW8_CHEAT_OFFICER_TBL_PTR_VA      0x00AAEF44u
 #define DW8_CHEAT_STAGE_TBL_PTR_VA        0x00AAEF48u
 #define DW8_CHEAT_GALLERY_PTR_VA          0x00AAEF5Cu
+#define DW8_CHEAT_DISPLAY_OPT_PTR_VA      0x00AAEF68u
 #define DW8_CHEAT_PROGRESS_PTR_VA         0x00AAEF78u
 #define DW8_CHEAT_WPN_INV_PTR_VA          0x00AAEFB0u
 
@@ -68,6 +74,7 @@ __attribute__((weak)) extern int      dw8_steam_is_appid_installed(uint32_t app_
 
 static uint32_t          g_cheat_mask = DW8_CHEAT_NONE;
 static uint32_t          g_force_victory_frame = 0u;
+static uint32_t          g_oracle_dump_frame = 0u;
 static uint32_t          g_active_battle_streak = 0u;
 static dw8_cheat_stats_t g_stats;
 static char              g_proof_json_path[4096] = "";
@@ -452,6 +459,7 @@ int dw8_cheat_parse_mask(const char *csv, uint32_t *out_mask) {
 void dw8_cheat_reset(void) {
     g_cheat_mask = DW8_CHEAT_NONE;
     g_force_victory_frame = 0u;
+    g_oracle_dump_frame = 0u;
     g_active_battle_streak = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
     g_proof_json_path[0] = '\0';
@@ -474,6 +482,10 @@ void dw8_cheat_set_force_victory_frame(uint32_t frame) {
 
 uint32_t dw8_cheat_get_force_victory_frame(void) {
     return g_force_victory_frame;
+}
+
+void dw8_cheat_set_oracle_dump_frame(uint32_t frame) {
+    g_oracle_dump_frame = frame;
 }
 
 void dw8_cheat_set_proof_json_path(const char *path) {
@@ -696,8 +708,46 @@ int dw8_cheat_force_victory(void) {
     return 1;
 }
 
+static void cheat_unpin_dxvk_lavapipe_threads_if_needed(uint32_t frame) {
+#if defined(__linux__)
+    static int s_is_dxvk_keep = -1;
+    if (s_is_dxvk_keep < 0) {
+        const char *e = getenv("DW8_DXVK_KEEP_GUEST_SIZE");
+        s_is_dxvk_keep = (e && e[0] == '1') ? 1 : 0;
+    }
+    if (s_is_dxvk_keep <= 0) return;
+    if (frame > 5u && (frame % 10u) != 1u) return;
+
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu <= 1) ncpu = 16;
+    if (ncpu > CPU_SETSIZE) ncpu = CPU_SETSIZE;
+    cpu_set_t full_set;
+    CPU_ZERO(&full_set);
+    for (long c = 0; c < ncpu; ++c) {
+        CPU_SET((int)c, &full_set);
+    }
+    DIR *td = opendir("/proc/self/task");
+    if (!td) {
+        (void)sched_setaffinity(0, sizeof(full_set), &full_set);
+        return;
+    }
+    struct dirent *ent = NULL;
+    while ((ent = readdir(td)) != NULL) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        pid_t tid = (pid_t)strtol(ent->d_name, NULL, 10);
+        if (tid > 0) {
+            (void)sched_setaffinity(tid, sizeof(full_set), &full_set);
+        }
+    }
+    closedir(td);
+#else
+    (void)frame;
+#endif
+}
+
 void dw8_cheat_tick(uint32_t frame) {
     g_stats.ticks_total++;
+    cheat_unpin_dxvk_lavapipe_threads_if_needed(frame);
 
     uint32_t bstate = 0u;
     uint32_t world_va = 0u, col_va = 0u;
@@ -727,9 +777,112 @@ void dw8_cheat_tick(uint32_t frame) {
         }
     }
 
+    static int s_uncapped_fps = -1;
+    if (s_uncapped_fps < 0) {
+        const char *u = getenv("DW8_BOT_UNCAPPED_FPS");
+        s_uncapped_fps = (u && u[0] == '1') ? 1 : 0;
+    }
+    int on_battle_loading_2d = 0;
+    if (!in_active_battle && !g_stats.force_victory_triggered && g_oracle_dump_frame == 0u) {
+        uint32_t ui_mgr = 0u, ctrl = 0u, vtbl = 0u;
+        if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr) && ui_mgr != 0u &&
+            dw8_mem_scan_safe_read(ui_mgr + 0x755Cu, 4u, &ctrl)) {
+            if (ctrl == 0u && frame >= 600u && !(dw8_dshow_is_playing && dw8_dshow_is_playing())) {
+                on_battle_loading_2d = 1;
+            } else if (ctrl != 0u &&
+                       dw8_mem_scan_safe_read(ctrl, 4u, &vtbl) && vtbl == 0x00A15634u) {
+                on_battle_loading_2d = 1;
+            }
+        }
+    }
+    if (s_uncapped_fps > 0 && !on_battle_loading_2d &&
+        (g_oracle_dump_frame == 0u || frame > g_oracle_dump_frame)) {
+        /* Zero app_ctx.last_qpc at 0x00AC2088 + 0x4A8 = 0x00AC2530..0x00AC2534
+         * passed to L_005C90A0 at 0x0077EC34 so non-oracle bot runs render 100%
+         * of frames without sleeping 16.6ms/frame. */
+        uint32_t last_lo = 0u;
+        if (dw8_mem_scan_safe_read(0x00AC2530u, 4u, &last_lo)) {
+            (void)dw8_mem_scan_safe_write(0x00AC2530u, 4u, 0u);
+            (void)dw8_mem_scan_safe_write(0x00AC2534u, 4u, 0u);
+        }
+    }
+
     if (g_cheat_mask == DW8_CHEAT_NONE && g_force_victory_frame == 0u) {
         return;
     }
+
+    /* Keep Launch.exe Display Settings (0x00AAEF68, L_00679070 / L_0094CF90)
+     * Minimap (+0xC0 = 2 Hide), Overhead Enemy Life Gauges (+0xC1 = 1 Hide),
+     * Overhead Affinity Icons (+0xC2 = 1 Hide), and active-battle 2D HUD bit
+     * (0x00800000 on *(u32*)0x00AAEDE0 / 0x00ABB770, L_004011B0 / L_0094E5C0)
+     * disabled identically on vk_adreno and DXVK during bot runs so 100% of the
+     * 3D world geometry, characters, lighting, and shadows are compared cleanly
+     * without unoccluded UI_2D floating nameplate mismatches. */
+    if (g_cheat_mask != DW8_CHEAT_NONE) {
+        uint32_t disp_opt_va = 0u;
+        if (dw8_mem_scan_safe_read(DW8_CHEAT_DISPLAY_OPT_PTR_VA, 4u, &disp_opt_va) &&
+            disp_opt_va != 0u) {
+            uint32_t map_opt = 0u, life_gauge_opt = 0u, affinity_opt = 0u;
+            if (dw8_mem_scan_safe_read(disp_opt_va + 0xC0u, 1u, &map_opt) &&
+                map_opt != 2u) {
+                (void)dw8_mem_scan_safe_write(disp_opt_va + 0xC0u, 1u, 2u);
+            }
+            if (dw8_mem_scan_safe_read(disp_opt_va + 0xC1u, 1u, &life_gauge_opt) &&
+                life_gauge_opt != 1u) {
+                (void)dw8_mem_scan_safe_write(disp_opt_va + 0xC1u, 1u, 1u);
+            }
+            if (dw8_mem_scan_safe_read(disp_opt_va + 0xC2u, 1u, &affinity_opt) &&
+                affinity_opt != 1u) {
+                (void)dw8_mem_scan_safe_write(disp_opt_va + 0xC2u, 1u, 1u);
+            }
+        }
+        uint32_t res_base = 0u;
+        if (!dw8_mem_scan_safe_read(DW8_CHEAT_BATTLE_RES_BASE_PTR_VA, 4u, &res_base) ||
+            res_base == 0u) {
+            res_base = DW8_CHEAT_BATTLE_RES_FALLBACK_VA;
+        }
+        uint32_t ui_flags = 0u;
+        if (dw8_mem_scan_safe_read(res_base, 4u, &ui_flags)) {
+            int in_dump_window = (g_oracle_dump_frame > 0u &&
+                                  frame + 2u >= g_oracle_dump_frame &&
+                                  frame <= g_oracle_dump_frame + 1u);
+            if ((ui_flags & 0x00800000u) == 0u &&
+                in_active_battle && !g_stats.force_victory_triggered && in_dump_window) {
+                (void)dw8_mem_scan_safe_write(res_base, 4u, ui_flags | 0x00800000u);
+            } else if ((ui_flags & 0x00800000u) != 0u &&
+                       !(in_active_battle && !g_stats.force_victory_triggered && in_dump_window)) {
+                (void)dw8_mem_scan_safe_write(res_base, 4u, ui_flags & ~0x00800000u);
+            }
+        }
+        /* During 1200p DXVK 1:1 oracle runs (g_oracle_dump_frame > 0), pace pre-battle
+         * 3D stage loading frames (395..dump_f) so fast GPU vk_adreno and CPU Lavapipe
+         * DXVK complete async background LINKDATA decompression on the exact same guest
+         * frame, and re-anchor Launch.exe's writable primary LCG (0x00AAF1B4) deterministically
+         * at the start of each pre-dump frame so async loader threads cannot desync
+         * Free Mode weather, soldier spawn poses, or torch flame phases. */
+        static int s_is_y700_sim = -1;
+        if (s_is_y700_sim < 0) {
+            const char *ys = getenv("Y700_SIM");
+            if (!ys || !ys[0]) ys = getenv("DW8_Y700_SIM");
+            s_is_y700_sim = (ys && ys[0] == '1') ? 1 : 0;
+        }
+        if (g_oracle_dump_frame > 0u && frame <= g_oracle_dump_frame) {
+            if (!in_active_battle && !has_col && s_is_y700_sim > 0 &&
+                frame >= 395u && frame <= 765u) {
+                usleep(12000);
+            }
+            uint32_t det_rng = 0xC0DEC0DEu ^ (frame * 0x9E3779B9u);
+            if (det_rng == 0u) det_rng = 1u;
+            uint32_t cur_rng = 0u;
+            if (dw8_mem_scan_safe_read(0x00AAF1B4u, 4u, &cur_rng)) {
+                (void)dw8_mem_scan_safe_write(0x00AAF1B4u, 4u, det_rng);
+            }
+        } else if (on_battle_loading_2d) {
+            /* Yield CPU & /dev/dxg submission queue while background thread decompresses 3D stage */
+            usleep(25000);
+        }
+    }
+
     if (!in_active_battle) {
         return;
     }

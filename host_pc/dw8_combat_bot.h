@@ -57,6 +57,8 @@ extern "C" {
 #define DW8_COMBAT_DIK_JUMP            0x32u /* 'M' Jump / UI Confirm */
 #define DW8_COMBAT_DIK_RAGE            0x34u /* '.' Rage Awakening (R2 / 觉醒) */
 #define DW8_COMBAT_DIK_SPACE           0x39u /* Space (Skip FMV / Cutscene) */
+#define DW8_COMBAT_DIK_F1              0x3Bu /* F1 (UI Start / Skip 3D Cutscene Prompt) */
+#define DW8_COMBAT_DIK_UI_LEFT         0xCBu /* Left Arrow (UI Select Yes on Skip Prompt) */
 
 /* Verified Battle Results UI controller vtable VA (`战斗结果`, ImageBase=0x00400000) */
 #define DW8_COMBAT_SCREEN_RESULTS      0x00A154C0u
@@ -192,6 +194,8 @@ typedef struct dw8_combat_config {
     uint32_t                   results_cooldown_frames;  /* clamped >= 6 */
     uint32_t                   results_hold_frames;      /* default 4 */
     int                        strict_exit_on_fail;
+    int                        skip_force_victory;       /* 1 for 3D Ambition Camp facility tours */
+    uint32_t                   min_exit_frame;           /* never exit before scheduled --dump-frame */
     int                        has_initial_override;
     dw8_combat_roster_entry_t  initial_override;
     const char                *symbols_json_path;
@@ -244,6 +248,7 @@ typedef struct dw8_combat_bot {
     uint32_t                    dialog_persist_frames;
     uint32_t                    prep_return_stable_frames;
     int                         soak_file_truncated;
+    uint8_t                     intro_pause_detected;
 
     dw8_combat_soak_record_t    records[DW8_COMBAT_MAX_SOAK_BATTLES];
     size_t                      record_count;

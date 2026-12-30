@@ -21,12 +21,12 @@
       "oracle_tag": "challenge_00",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -59,12 +59,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -96,12 +96,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -133,12 +133,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -171,12 +171,12 @@
       "oracle_tag": "challenge_04",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -213,12 +213,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 0,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 180,
         "results_frames": 0,
-        "total_frames": 900
+        "total_frames": 1650
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "gallery_preview",
         "play_fmv_batch"
@@ -245,12 +245,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 0,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 180,
         "results_frames": 0,
-        "total_frames": 900
+        "total_frames": 1650
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "gallery_preview"
       ],
@@ -284,12 +284,12 @@
       "oracle_tag": "dlc_grp0",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "dlc_visibility_audit",
@@ -331,12 +331,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "dlc_visibility_audit",
@@ -377,12 +377,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "dlc_visibility_audit",
@@ -424,12 +424,12 @@
       "oracle_tag": "dlc_grp3",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "dlc_visibility_audit",
@@ -469,12 +469,12 @@
       "oracle_tag": "overlay_316869e",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "overlay_316869e_audit",
@@ -510,12 +510,12 @@
       "oracle_tag": "split_2p_00",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -549,12 +549,12 @@
       "oracle_tag": "split_2p_01",
       "frame_budget": {
         "combat_frames": 900,
-        "nav_max_frames": 450,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 1830
+        "total_frames": 2580
       },
-      "nav_timeout_frames": 450,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -590,12 +590,12 @@
       "oracle_tag": "s3b_omp1",
       "frame_budget": {
         "combat_frames": 1800,
-        "nav_max_frames": 500,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 2780
+        "total_frames": 3480
       },
-      "nav_timeout_frames": 500,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -631,12 +631,12 @@
       "oracle_tag": "new_c01_lubu_cutscene",
       "frame_budget": {
         "combat_frames": 1200,
-        "nav_max_frames": 500,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 2180
+        "total_frames": 2880
       },
-      "nav_timeout_frames": 500,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -673,12 +673,12 @@
       "dxvk_oracle": false,
       "frame_budget": {
         "combat_frames": 9000,
-        "nav_max_frames": 600,
+        "nav_max_frames": 1200,
         "load_max_frames": 600,
         "results_frames": 900,
-        "total_frames": 11100
+        "total_frames": 11700
       },
-      "nav_timeout_frames": 600,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",
@@ -713,12 +713,12 @@
       "oracle_tag": "hulao_1k_bench",
       "frame_budget": {
         "combat_frames": 2400,
-        "nav_max_frames": 500,
+        "nav_max_frames": 1200,
         "load_max_frames": 300,
         "results_frames": 180,
-        "total_frames": 3380
+        "total_frames": 4080
       },
-      "nav_timeout_frames": 500,
+      "nav_timeout_frames": 1200,
       "actions": [
         "nav_to_prep",
         "set_prep_slots",

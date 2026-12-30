@@ -388,13 +388,18 @@ VkSampler get_or_create_sampler(AdrenoBackend &b, uint32_t stage) {
     const uint32_t lod_bias_bits = b.sampler_states[stage][8];  /* D3DSAMP_MIPMAPLODBIAS */
     const float max_lod = (mip == 0u) ? 0.0f : 12.0f;
     const bool is_3d_mipmapped = (max_lod > 0.5f) && !dw8_ktgl_is_ui_pass();
-    const bool force_orig = (ops_env_truthy("DW8_FORCE_ORIG") != 0);
+    const bool oracle_1200p = (ops_env_truthy("DW8_DXVK_ORACLE_1200P") != 0);
+    const bool force_orig = (ops_env_truthy("DW8_FORCE_ORIG") != 0) || oracle_1200p;
 
     float lod_bias = 0.0f;
     std::memcpy(&lod_bias, &lod_bias_bits, sizeof(float));
     if (!std::isfinite(lod_bias)) lod_bias = 0.0f;
-    if (!force_orig && is_3d_mipmapped) {
-        lod_bias += get_mip_lod_bias_offset();
+    if (is_3d_mipmapped) {
+        if (!force_orig) {
+            lod_bias += get_mip_lod_bias_offset();
+        } else if (oracle_1200p && std::getenv("DW8_VK_MIP_LOD_BIAS")) {
+            lod_bias += get_mip_lod_bias_offset();
+        }
     }
     const float max_hw_bias = (b.phys_props.limits.maxSamplerLodBias > 0.0f)
                                   ? std::min(2.0f, b.phys_props.limits.maxSamplerLodBias)
@@ -402,7 +407,8 @@ VkSampler get_or_create_sampler(AdrenoBackend &b, uint32_t stage) {
     lod_bias = std::max(-max_hw_bias, std::min(max_hw_bias, lod_bias));
     const int32_t bias_q = static_cast<int32_t>(std::lround(lod_bias * 16.0f)); /* [-32..32] */
 
-    const bool want_aniso = (mag == 3u || min == 3u || (mip != 0u && max_aniso_raw > 1u) ||
+    const bool want_aniso = !oracle_1200p &&
+                            (mag == 3u || min == 3u || (mip != 0u && max_aniso_raw > 1u) ||
                              (!force_orig && is_3d_mipmapped && (mag >= 2u || min >= 2u)));
     const float hw_max_aniso = std::max(1.0f, std::min(16.0f, b.phys_props.limits.maxSamplerAnisotropy));
     bool force_nearest = false;

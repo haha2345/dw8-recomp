@@ -100,6 +100,7 @@ DW8_CHEAT_API void     dw8_cheat_set_mask(uint32_t mask);
 DW8_CHEAT_API uint32_t dw8_cheat_get_mask(void);
 DW8_CHEAT_API void     dw8_cheat_set_force_victory_frame(uint32_t frame);
 DW8_CHEAT_API uint32_t dw8_cheat_get_force_victory_frame(void);
+DW8_CHEAT_API void     dw8_cheat_set_oracle_dump_frame(uint32_t frame);
 DW8_CHEAT_API void     dw8_cheat_set_proof_json_path(const char *path);
 DW8_CHEAT_API int      dw8_cheat_init_from_env_and_cli(const char *cli_cheats_csv,
                                                        int cli_has_fv_frame,

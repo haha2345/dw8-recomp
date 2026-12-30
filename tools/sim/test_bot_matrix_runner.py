@@ -257,9 +257,16 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
         sc = self.quick_scenes[0]
         out = _make_clean_outcome(sc)
         out.oracle_result = {"verdict": "RESOLUTION_MISMATCH", "ssim": None, "psnr_db": None}
-        v, fc, reason = bm.classify_attempt(sc, out, wave=1)
+        v, fc, reason = bm.classify_attempt(sc, out, wave=1, require_oracle=True)
         self.assertEqual((v, fc), ("FAIL", "VISUAL_ARTIFACT_FAIL"))
         self.assertIn("RESOLUTION_MISMATCH", reason)
+
+        # Missing oracle result when dxvk_oracle=True MUST also fail-closed!
+        out_missing = _make_clean_outcome(sc)
+        out_missing.oracle_result = {}
+        vm, fcm, rm = bm.classify_attempt(sc, out_missing, wave=1, require_oracle=True)
+        self.assertEqual((vm, fcm), ("FAIL", "VISUAL_ARTIFACT_FAIL"))
+        self.assertIn("missing", rm)
 
     def test_real_env_vars_and_live_log_regexes(self) -> None:
         sc = self.quick_scenes[0]
@@ -280,8 +287,12 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
                 "DW8_PREWARM_DIR",
                 "DW8_VK_PREWARM_DIR",
                 "DW8_VK_CACHE_DIR",
+                "DW8_VK_MIP_LOD_BIAS",
                 "Y700_SIM",
                 "Y700_SIM_TOPO",
+                "Y700_SIM_TIER",
+                "Y700_SIM_WORKER_SLOT",
+                "Y700_SIM_TOTAL_WORKERS",
                 "Y700_SIM_ALLOWLIST",
                 "DW8_Y700_SIM_ALLOWLIST",
                 "LD_LIBRARY_PATH",
@@ -291,6 +302,9 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
                 "SDL_AUDIODRIVER",
             ):
                 self.assertIn(req_key, env, f"missing env {req_key}")
+            self.assertEqual(env["Y700_SIM_TIER"], "throughput")
+            self.assertEqual(env["DW8_VK_MIP_LOD_BIAS"], "0")
+            self.assertFalse((Path(env["DW8_PREWARM_DIR"]) / "shaders_v1.dw8spv").exists())
             for dead_key in ("DW8_SHADER_CACHE_DIR", "DW8_PIPELINE_CACHE_DIR", "DW8_PREWARM_WAVE"):
                 self.assertNotIn(dead_key, env, f"dead env still set: {dead_key}")
 
@@ -304,7 +318,7 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
                 '[faudio] Mastering: enabled=1 blocks=100 peak_pre_limiter=0.5000 peak_post_limiter=0.5000 limiter_active_blocks=0 clipped_samples=4\n'
                 '[file] CreateFile("Z:\\DW8\\RES\\316869E.bin" -> "/data/DW8_Canonical/RES/316869E.bin")\n'
                 '[steam_api] BIsDlcInstalled(316869 -> 316869) -> 1 (payload=1, manifest=1)\n'
-                '[steam_api] BIsDlcInstalled(316440 -> 316440) -> 1 (payload=1, manifest=1)\n'
+                '[steam_api] BIsDlcInstalled(349930 -> 316440) -> 1 (payload=1, manifest=1)\n'
             ),
         )
         v, fc, reason = bm.classify_attempt(sc, out, wave=1)
@@ -314,6 +328,44 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
         self.assertTrue(out.overlay_316869e_loaded)
         self.assertEqual(out.dlc_ids_visible, [316440, 316869])
         self.assertIn("clipped=4", reason)
+
+        # Verify 2P, S3b, and Ambition Camp flags are wired cleanly
+        sc_2p = next(s for s in self.quick_scenes if s["mode"] == "2p")
+        cmd_2p = bm.build_host_cmd(
+            scene=sc_2p,
+            host_bin=Path("/bin/dw8_host_y700"),
+            game_dir=Path("/data/DW8_Canonical"),
+            scene_dir=Path("/tmp/sc2p"),
+            save_fixture=Path("/data/unlocked.dat"),
+            guest_symbols=Path("/data/syms.json"),
+        )
+        self.assertIn("--nav-2p", cmd_2p)
+
+        sc_amb = next(s for s in self.quick_scenes if s["mode"] == "ambition")
+        cmd_amb = bm.build_host_cmd(
+            scene=sc_amb,
+            host_bin=Path("/bin/dw8_host_y700"),
+            game_dir=Path("/data/DW8_Canonical"),
+            scene_dir=Path("/tmp/scamb"),
+            save_fixture=Path("/data/unlocked.dat"),
+            guest_symbols=Path("/data/syms.json"),
+        )
+        self.assertIn("--camp-tour", cmd_amb)
+
+        sc_s3b = next(s for s in self.quick_scenes if s["mode"] == "s3b")
+        with tempfile.TemporaryDirectory() as td2:
+            env_s3b = bm._build_worker_env(
+                scene=sc_s3b,
+                display=":99",
+                dzn_icd=None,
+                cache_dir=Path(td2) / "c",
+                rng_seed="0xC0DEC0DE",
+                oracle_1200p=True,
+                is_dxvk=False,
+                wave=1,
+            )
+            self.assertEqual(env_s3b["DW8_KTGL_FORCE_OMP"], "1")
+            self.assertEqual(env_s3b["OMP_NUM_THREADS"], "1")
 
 
 if __name__ == "__main__":

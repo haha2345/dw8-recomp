@@ -202,11 +202,10 @@ static void faudio_set_engine_duck_targets(int ducked) { (void)ducked; }
 static void faudio_apply_pause_state(void) {}
 #endif
 
-#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include <string.h>
 
 /* 12-tap 4x oversampled polyphase FIR sub-phases (tau = 0.25, 0.50, 0.75; Kaiser beta=7.0, unity DC) */
-static const float k_combat_tp_fir_3x12[3][12] = {
+static const float k_master_tp_fir_3x12[3][12] = {
     { -0.00170944f,  0.00811923f, -0.02485237f,  0.06244740f, -0.15623118f,  0.89531153f,
        0.28525633f, -0.09709858f,  0.03996562f, -0.01471901f,  0.00403962f, -0.00052914f },
     { -0.00142435f,  0.00822614f, -0.02724661f,  0.07080788f, -0.17279580f,  0.62243273f,
@@ -214,6 +213,8 @@ static const float k_combat_tp_fir_3x12[3][12] = {
     { -0.00052914f,  0.00403962f, -0.01471901f,  0.03996562f, -0.09709858f,  0.28525633f,
        0.89531153f, -0.15623118f,  0.06244740f, -0.02485237f,  0.00811923f, -0.00170944f }
 };
+
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 
 static uint32_t g_combat_audio_tp_bits = 0u;
 static uint64_t g_combat_audio_clipped = 0ULL;
@@ -258,7 +259,7 @@ float dw8_combat_audio_eval_true_peak_block(float hist[][12],
             float a0 = fabsf(s);
             if (a0 > max_tp) max_tp = a0;
             for (int p = 0; p < 3; ++p) {
-                const float *taps = k_combat_tp_fir_3x12[p];
+                const float *taps = k_master_tp_fir_3x12[p];
                 float acc = taps[0]  * hc[0]  + taps[1]  * hc[1]  + taps[2]  * hc[2]  +
                             taps[3]  * hc[3]  + taps[4]  * hc[4]  + taps[5]  * hc[5]  +
                             taps[6]  * hc[6]  + taps[7]  * hc[7]  + taps[8]  * hc[8]  +
@@ -356,8 +357,8 @@ void dw8_combat_audio_get_battle_stats(float *out_true_peak_dbtp,
 
 #define DW8_MASTER_MAX_CH        8u
 #define DW8_MASTER_DC_R          0.997f
-#define DW8_MASTER_LIM_THRESHOLD 0.82f
-#define DW8_MASTER_LIM_CEILING   0.985f
+#define DW8_MASTER_LIM_THRESHOLD 0.66f  /* -3.61 dBFS soft-knee onset */
+#define DW8_MASTER_LIM_CEILING   0.815f /* -1.78 dBFS ceiling (<= -1.20 dBTP 4x inter-sample true-peak) */
 #define DW8_MASTER_LIM_HEADROOM  (DW8_MASTER_LIM_CEILING - DW8_MASTER_LIM_THRESHOLD)
 #define DW8_MASTER_ATTACK_SEC    0.0005f
 #define DW8_MASTER_RELEASE_SEC   0.060f
@@ -412,6 +413,7 @@ typedef struct {
     uint32_t duck_pos;
     uint32_t duck_target;
     uint32_t blocks_seen;
+    float    lim_tp_hist[DW8_MASTER_MAX_CH][12];
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
     float    tp_hist[DW8_MASTER_MAX_CH][12];
 #endif
@@ -674,11 +676,28 @@ static void faudio_master_process_block(faudio_master_dsp_t *dsp, float *out) {
 #endif
         if (frame_peak > block_pre_peak) block_pre_peak = frame_peak;
 
-        /* 2. Multi-channel-linked lookahead-free soft-knee limiter (0.5 ms atk / 60 ms rel) */
-        float coeff = (frame_peak > env) ? atk : rel;
-        env = frame_peak + coeff * (env - frame_peak);
+        /* 1b. 4x oversampled polyphase FIR true-peak detector across proc_ch */
+        float tp_peak = frame_peak;
+        for (uint32_t c = 0u; c < proc_ch; ++c) {
+            float *hc = dsp->lim_tp_hist[c];
+            memmove(&hc[0], &hc[1], 11u * sizeof(float));
+            hc[11] = fp[c];
+            for (int p = 0; p < 3; ++p) {
+                const float *taps = k_master_tp_fir_3x12[p];
+                float acc = taps[0]  * hc[0]  + taps[1]  * hc[1]  + taps[2]  * hc[2]  +
+                            taps[3]  * hc[3]  + taps[4]  * hc[4]  + taps[5]  * hc[5]  +
+                            taps[6]  * hc[6]  + taps[7]  * hc[7]  + taps[8]  * hc[8]  +
+                            taps[9]  * hc[9]  + taps[10] * hc[10] + taps[11] * hc[11];
+                float ap = fabsf(acc);
+                if (ap > tp_peak) tp_peak = ap;
+            }
+        }
+
+        /* 2. Multi-channel-linked true-peak soft-knee limiter (0.5 ms atk / 60 ms rel) */
+        float coeff = (tp_peak > env) ? atk : rel;
+        env = tp_peak + coeff * (env - tp_peak);
         float g_env  = faudio_soft_knee_gain(env);
-        float g_inst = faudio_soft_knee_gain(frame_peak);
+        float g_inst = faudio_soft_knee_gain(tp_peak);
         float g      = (g_env < g_inst) ? g_env : g_inst;
         if (g < 0.9999f) block_lim_active = 1;
 

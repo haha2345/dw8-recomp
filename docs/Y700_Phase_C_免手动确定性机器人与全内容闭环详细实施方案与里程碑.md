@@ -77,7 +77,7 @@
   - **边界**：零改 sim-kit；改 `vk_adreno_core.cpp:2848`（`960×600` 仅限 `DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1` 快放，禁入性能采样）、`run_y700_parallel_matrix.py:1290-1350`、`audit_sim_quality.py`、`run_y700_calibrated_sim.sh`。
   - **DoD**：锁 `Xvfb :99` `3040x1904x24`；`S9_LavapipeVVL_StrictAudit` 设 `DW8_VK_OUT_W=960 DW8_VK_OUT_H=600` 跑 3D 快放（FMV+UI+过场+千人战+DRS+2P Clear）并传 `--expect-width 960 --expect-height 600`（保 `S7↔S9` 与 Phase B `48/48`），**`<180 s`**、`peak_draws>=1000`、`VS>=25`、`PS>=35`、**`VUID==0`、`sim_viol==0`**；`S3`/`S3b` 1:1 `SSIM>=0.985`；**双盲**：注入 VUID 或性能态开 `960×600` 100% 拦。
 
-- [ ] **`M3.10`：`~280` 场景分层 DSL、DXVK 分层对拍与 `<6 h` 调度器（`WP-C9` | `P0-06b` §8.6–8.7, `D-21`, `RT-C09/11`）**
+- [x] **`M3.10`：`~280` 场景分层 DSL、DXVK 分层对拍与 `<6 h` 调度器（`WP-C9` | `P0-06b` §8.6–8.7, `D-21`, `RT-C09/11`）** *(✅ `quick 24/24` 0 跳绘/24 独立帧 `SSIM 0.9954..0.9998`, VVL 0, 活体 `NAV_FAIL`)*
   - **边界**：新 `tools/sim/{bot_dsl_schema,run_y700_bot_matrix}.py`、`tests/bot_scenes/*.json`（`82` 武将+`20` 易武+`~130` 关×天气+`18` 故事/IF/47 FMV+`12` 将星+`18` 挑战/鉴赏/21 DLC/`316869E.bin`/2P/`S3b` = `~280` 场景）。
   - **DoD**：DSL 强验 `dw8_canonical_ids.json`（非法 `exit(2)`）；`quick`（`24` 场景 `<15 min` 全对拍 DXVK）与 `nightly`（`~280` 场景分层帧长+`~40–60` 代表集 DXVK 1:1 对拍，6 并发 **`<6 h`**）；严分 `NAV_FAIL`、7 类产品 `FAIL` 与 `FLAKY`；`quick` 24 全绿；**双盲**：不可达态 100% 归 `NAV_FAIL`。
 

@@ -70,7 +70,9 @@ int dw8_nav_parse_goal(const char *s, dw8_nav_goal_t *out_goal) {
         strcasecmp(s, "story") == 0)            { *out_goal = DW8_NAV_GOAL_STORY_BATTLE; return 1; }
     if (strcasecmp(s, "free_prep") == 0)        { *out_goal = DW8_NAV_GOAL_FREE_PREP; return 1; }
     if (strcasecmp(s, "free_battle") == 0 ||
-        strcasecmp(s, "free") == 0)             { *out_goal = DW8_NAV_GOAL_FREE_BATTLE; return 1; }
+        strcasecmp(s, "free") == 0 ||
+        strcasecmp(s, "2p_battle") == 0 ||
+        strcasecmp(s, "2p") == 0)               { *out_goal = DW8_NAV_GOAL_FREE_BATTLE; return 1; }
     if (strcasecmp(s, "ambition_prep") == 0)    { *out_goal = DW8_NAV_GOAL_AMBITION_PREP; return 1; }
     if (strcasecmp(s, "ambition_battle") == 0 ||
         strcasecmp(s, "ambition") == 0)         { *out_goal = DW8_NAV_GOAL_AMBITION_BATTLE; return 1; }
@@ -118,6 +120,13 @@ static int write_named_sym_verified(const dw8_mem_scan_symbol_table_t *symtab,
     return ((rd & mask) == masked) ? 1 : 0;
 }
 
+static int write_va_u8_verified(uint32_t va, uint8_t val) {
+    if (!dw8_mem_scan_safe_write(va, 1u, (uint32_t)val)) return 0;
+    uint32_t rd = 0u;
+    if (!dw8_mem_scan_safe_read(va, 1u, &rd)) return 0;
+    return ((uint8_t)(rd & 0xFFu) == val) ? 1 : 0;
+}
+
 static int write_va_u16_verified(uint32_t va, uint16_t val) {
     if (!dw8_mem_scan_safe_write(va, 2u, (uint32_t)val)) return 0;
     uint32_t rd = 0u;
@@ -142,6 +151,9 @@ static int default_live_observe(void *user_data,
             out_obs->world_3d_ready = 1;
         }
     }
+    if (dw8_probe_safe_rd32(0x00ABB7B0u, &out_obs->battle_result_state)) {
+        out_obs->battle_state_ok = 1;
+    }
 
     if (symtab && symtab->count > 0u) {
         out_obs->ui_screen_ok = read_named_sym(symtab, "ui_screen_id", &out_obs->ui_screen_id);
@@ -158,6 +170,20 @@ static int default_live_observe(void *user_data,
         } else if (out_obs->ui_screen_ok && out_obs->ui_screen_id == DW8_NAV_SCREEN_MAIN_MENU) {
             out_obs->menu_cursor_ok = read_named_sym(symtab, "menu_cursor", &out_obs->menu_cursor);
             out_obs->substate_ok = read_named_sym(symtab, "main_menu_substate", &out_obs->screen_substate);
+        } else if (out_obs->ui_screen_ok && out_obs->ui_screen_id == DW8_NAV_SCREEN_STORY_MENU) {
+            uint32_t ui_mgr = 0u, ctrl = 0u, wptr = 0u;
+            if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr) && ui_mgr != 0u &&
+                dw8_mem_scan_safe_read(ui_mgr + 0x755Cu, 4u, &ctrl) && ctrl != 0u) {
+                out_obs->substate_ok    = dw8_mem_scan_safe_read(ctrl + 0x18u, 4u, &out_obs->screen_substate);
+                out_obs->story_level_ok = dw8_mem_scan_safe_read(ctrl + 0x14u, 4u, &out_obs->story_level);
+                if (dw8_mem_scan_safe_read(ctrl + 0x10u, 4u, &wptr) && wptr != 0u) {
+                    out_obs->story_faction_ok = dw8_mem_scan_safe_read(wptr + 0x0Cu, 4u, &out_obs->story_faction_cursor);
+                    out_obs->menu_cursor_ok   = dw8_mem_scan_safe_read(wptr + 0x14u, 4u, &out_obs->menu_cursor);
+                }
+            }
+            if (!out_obs->menu_cursor_ok) {
+                out_obs->menu_cursor_ok = read_named_sym(symtab, "menu_cursor", &out_obs->menu_cursor);
+            }
         } else {
             out_obs->menu_cursor_ok = read_named_sym(symtab, "menu_cursor", &out_obs->menu_cursor);
         }
@@ -213,6 +239,43 @@ static int write_officer_weapon_slot(const dw8_mem_scan_symbol_table_t *symtab,
     return write_named_sym_verified(symtab, sname, canonical_weapon_id);
 }
 
+static int apply_free_prep_2p_split_state(const dw8_mem_scan_symbol_table_t *symtab,
+                                          const dw8_nav_prep_targets_t *targets,
+                                          uint32_t p1_officer) {
+    if (!targets) return 1;
+    if (!targets->two_player_split) {
+        /* Best-effort ensure 1P state when live Launch.exe globals are mapped */
+        uint32_t cur_2p = 0u;
+        if (dw8_mem_scan_safe_read(0x00AAD310u, 1u, &cur_2p) && cur_2p != 0u) {
+            (void)dw8_mem_scan_safe_write(0x00AAD310u, 1u, 0u);
+            (void)dw8_mem_scan_safe_write(0x00C39530u, 2u, 1u);
+            (void)dw8_mem_scan_safe_write(0x00C39534u, 2u, 0xFFFFu);
+        }
+        return 1;
+    }
+
+    /* Authentic Launch.exe Free Mode 2P Split-Screen setup (L_0078AB10 & L_006B1144):
+     *   0x00AAD310 (u8)  = 1 (2P joined on Free Mode Battle Prep)
+     *   0x00C39530 (u16) = 2 (2 active players -> horizontal split-screen viewports)
+     *   0x00C39534 (u16) = distinct P2 officer_id in 0..81
+     *   *(u8*)(ctrl + 0x172E) = 1 (P2 Ready latch on Free Prep controller) */
+    uint32_t p2_off = (p1_officer == 10u) ? 11u : ((p1_officer + 1u) % DW8_NAV_MAX_CANONICAL_OFFICER);
+    if (!write_va_u8_verified(0x00AAD310u, 1u)) return 0;
+    if (!write_va_u16_verified(0x00C39530u, 2u)) return 0;
+    if (!write_va_u16_verified(0x00C39534u, (uint16_t)p2_off)) return 0;
+    if (symtab && targets->has_weapon_1) {
+        (void)write_officer_weapon_slot(symtab, p2_off, 0, targets->weapon_id_1);
+    }
+
+    uint32_t ui_mgr = 0u, ctrl = 0u, vtbl = 0u;
+    if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr) && ui_mgr != 0u &&
+        dw8_mem_scan_safe_read(ui_mgr + 0x755Cu, 4u, &ctrl) && ctrl != 0u &&
+        dw8_mem_scan_safe_read(ctrl, 4u, &vtbl) && vtbl == DW8_NAV_SCREEN_FREE_PREP) {
+        if (!write_va_u8_verified(ctrl + 0x172Eu, 1u)) return 0;
+    }
+    return 1;
+}
+
 static int default_live_write_prep_slots(void *user_data,
                                          const dw8_mem_scan_symbol_table_t *symtab,
                                          const dw8_nav_prep_targets_t *targets) {
@@ -252,6 +315,17 @@ static int default_live_write_prep_slots(void *user_data,
             return 0;
         }
         (void)write_named_sym_verified(symtab, "free_prep_difficulty", targets->difficulty);
+    }
+    if (!apply_free_prep_2p_split_state(symtab, targets, eff_officer)) {
+        return 0;
+    }
+    const char *fast_prep = getenv("DW8_FAST_PREP_CURSOR");
+    if (fast_prep && fast_prep[0] == '1') {
+        uint32_t scr_id = 0u;
+        if (read_named_sym(symtab, "ui_screen_id", &scr_id) &&
+            scr_id == DW8_NAV_SCREEN_FREE_PREP) {
+            (void)write_named_sym_verified(symtab, "prep_menu_cursor", DW8_NAV_FREE_PREP_START_SLOT);
+        }
     }
     return 1;
 }
@@ -310,6 +384,21 @@ int dw8_nav_bot_init(dw8_nav_bot_t *bot,
     if (!bot || !cfg) return -1;
     memset(bot, 0, sizeof(*bot));
     bot->cfg = *cfg;
+
+    const char *env_cd = getenv("DW8_NAV_COOLDOWN_FRAMES");
+    if (env_cd && env_cd[0]) {
+        unsigned long v = strtoul(env_cd, NULL, 10);
+        if (v >= DW8_NAV_MIN_COOLDOWN_FRAMES && v <= 120u) {
+            bot->cfg.cooldown_frames = (uint32_t)v;
+        }
+    }
+    const char *env_hf = getenv("DW8_NAV_HOLD_FRAMES");
+    if (env_hf && env_hf[0]) {
+        unsigned long v = strtoul(env_hf, NULL, 10);
+        if (v >= 2u && v <= 60u) {
+            bot->cfg.hold_frames = (uint32_t)v;
+        }
+    }
 
     /* Enforce >= 6-frame key cooldown iron rule */
     if (bot->cfg.cooldown_frames < DW8_NAV_MIN_COOLDOWN_FRAMES) {
@@ -503,8 +592,16 @@ static int is_goal_reached(const dw8_nav_bot_t *bot, const dw8_nav_observation_t
         case DW8_NAV_GOAL_CHALLENGE_BATTLE:
             if (is_prep_screen_for_goal(bot, obs)) return 0;
             if (obs->ui_screen_ok && obs->ui_screen_id != 0u) return 0;
-            return (!obs->dshow_playing && obs->world_3d_ready &&
-                    obs->last_draws >= bot->cfg.combat_min_draws);
+            if (obs->dshow_playing || !obs->world_3d_ready) return 0;
+            /* Gate live battle NAV_PASS on deterministic guest active-gameplay state
+             * (*(u32*)0x00ABB7B0 == 6) so vk_adreno and DXVK always reach NAV_PASS
+             * on the exact same guest frame regardless of backend draw batching. */
+            if (obs->battle_state_ok &&
+                !(bot->cfg.goal == DW8_NAV_GOAL_AMBITION_BATTLE &&
+                  bot->cfg.prep.has_stage_id && bot->cfg.prep.stage_id == 0u)) {
+                return (obs->battle_result_state == 6u && obs->last_draws >= 100u);
+            }
+            return (obs->last_draws >= bot->cfg.combat_min_draws);
         default:
             return 0;
     }
@@ -513,7 +610,38 @@ static int is_goal_reached(const dw8_nav_bot_t *bot, const dw8_nav_observation_t
 static int goal_needs_prep_writes(const dw8_nav_bot_t *bot) {
     const dw8_nav_prep_targets_t *p = &bot->cfg.prep;
     return (p->has_stage_id || p->has_officer_id ||
-            p->has_weapon_0 || p->has_weapon_1 || p->has_difficulty) ? 1 : 0;
+            p->has_weapon_0 || p->has_weapon_1 ||
+            p->has_difficulty || p->two_player_split) ? 1 : 0;
+}
+
+/* Map target Story officer_id / stage_id to Launch.exe Story Faction menu slot
+ * (L_007091D0 / L_00460F50 jump table at 0x00460F7C):
+ *   0=Wei (魏), 1=Wu (吴), 2=Shu (蜀), 3=Jin (晋),
+ *   4=Other (他), 5=Tutorial (教程), 6=Lu Bu (吕布传) */
+static uint32_t target_story_faction_for_prep(const dw8_nav_prep_targets_t *p) {
+    if (!p) return 0u;
+    if (p->has_stage_id) {
+        uint32_t st = p->stage_id;
+        if ((st >= 230u && st <= 239u) || st == 277u) return 6u; /* Lu Bu XL */
+        if (st == 52u) return 3u;                                /* Jin */
+    }
+    if (p->has_officer_id) {
+        uint32_t o = p->officer_id;
+        if (o == 16u || o == 26u || o == 80u || o == 81u) return 6u; /* Lu Bu */
+        if ((o >= 46u && o <= 57u) || (o >= 73u && o <= 75u)) return 3u; /* Jin */
+        if (o == 25u || o == 27u || o == 35u || o == 37u || o == 45u) return 4u; /* Other */
+        if ((o >= 5u && o <= 8u) || o == 14u || o == 18u || o == 20u || o == 21u ||
+            o == 28u || o == 29u || o == 32u || o == 33u || o == 41u || o == 58u ||
+            o == 59u || o == 66u || o == 67u || o == 78u) {
+            return 1u; /* Wu */
+        }
+        if ((o >= 10u && o <= 13u) || o == 17u || o == 19u || o == 24u || o == 30u ||
+            o == 31u || o == 36u || o == 40u || o == 42u || (o >= 60u && o <= 64u) ||
+            (o >= 68u && o <= 71u) || o == 79u) {
+            return 2u; /* Shu */
+        }
+    }
+    return 0u; /* Wei */
 }
 
 static void mark_nav_fail(dw8_nav_bot_t *bot, const dw8_nav_observation_t *obs, const char *why) {
@@ -603,7 +731,48 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
     }
     if (bot->status.verdict == DW8_NAV_VERDICT_PASS) {
         int combat_owns_inputs = (dw8_combat_global_is_active && dw8_combat_global_is_active()) ? 1 : 0;
-        if (!combat_owns_inputs && bot->cfg.post_battle_patrol && obs.world_3d_ready && !obs.dshow_playing) {
+        if (!combat_owns_inputs && bot->cfg.io.observe == default_live_observe &&
+            obs.world_3d_ready && !obs.dshow_playing &&
+            (bot->cfg.goal == DW8_NAV_GOAL_FREE_BATTLE ||
+             bot->cfg.goal == DW8_NAV_GOAL_STORY_BATTLE)) {
+            static int s_keep_cutscene = -1;
+            if (s_keep_cutscene < 0) {
+                const char *kc = getenv("DW8_BOT_KEEP_3D_CUTSCENE");
+                s_keep_cutscene = (kc && kc[0] == '1') ? 1 : 0;
+            }
+            if (!s_keep_cutscene &&
+                !(bot->cfg.prep.has_stage_id && bot->cfg.prep.stage_id == 12u) &&
+                bot->opening_cutscene_skip_step < 4u) {
+                uint32_t dt = frame - bot->status.reached_frame;
+                if (bot->opening_cutscene_skip_step == 0u && dt >= 36u) {
+                    if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_F1, obs.ui_screen_id,
+                                                obs.menu_cursor, "skip_3d_cutscene_open_f1")) {
+                        bot->opening_cutscene_skip_step = 1u;
+                    }
+                } else if (bot->opening_cutscene_skip_step == 1u && dt >= 56u) {
+                    if (obs.ui_screen_ok && obs.ui_screen_id != 0u) {
+                        /* Stage had no 3D cutscene so F1 opened Pause (0x00A1A95C); close Pause with ESCAPE! */
+                        if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_ESCAPE, obs.ui_screen_id,
+                                                    obs.menu_cursor, "close_accidental_pause_esc")) {
+                            bot->opening_cutscene_skip_step = 4u;
+                        }
+                    } else if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_1, obs.ui_screen_id,
+                                                       obs.menu_cursor, "skip_3d_cutscene_select_yes_1")) {
+                        bot->opening_cutscene_skip_step = 2u;
+                    }
+                } else if (bot->opening_cutscene_skip_step == 2u && dt >= 76u) {
+                    if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_L, obs.ui_screen_id,
+                                                obs.menu_cursor, "skip_3d_cutscene_confirm_yes_l")) {
+                        bot->opening_cutscene_skip_step = 4u;
+                    }
+                }
+                return DW8_NAV_VERDICT_PASS;
+            }
+        }
+        if (!combat_owns_inputs && bot->cfg.post_battle_patrol &&
+            obs.world_3d_ready && !obs.dshow_playing &&
+            (bot->cfg.io.observe != default_live_observe ||
+             (frame - bot->status.reached_frame) >= 240u)) {
             uint8_t act = ((frame / 30u) % 2u == 0u) ? DW8_NAV_DIK_W : DW8_NAV_DIK_J;
             (void)dw8_nav_bot_request_key(bot, frame, act, obs.ui_screen_id, obs.menu_cursor, "combat_keepalive");
         } else if (bot->cfg.goal == DW8_NAV_GOAL_S6_TOUR &&
@@ -702,6 +871,13 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
                 return DW8_NAV_VERDICT_NAV_FAIL;
             }
             bot->status.prep_slots_written = 1;
+            if (obs.ui_screen_ok && obs.ui_screen_id == DW8_NAV_SCREEN_FREE_PREP) {
+                uint32_t refreshed_cur = 0u;
+                if (read_named_sym(&bot->symtab, "prep_menu_cursor", &refreshed_cur)) {
+                    obs.menu_cursor = refreshed_cur;
+                    obs.menu_cursor_ok = 1;
+                }
+            }
             fprintf(stderr,
                     "[nav-bot] PREP_SLOTS_WRITTEN frame=%u stage=%u(set=%d) officer=%u(set=%d) "
                     "wpn0=%u(set=%d) wpn1=%u(set=%d) diff=%u(set=%d)\n",
@@ -711,6 +887,12 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
                     bot->cfg.prep.weapon_id_0, bot->cfg.prep.has_weapon_0,
                     bot->cfg.prep.weapon_id_1, bot->cfg.prep.has_weapon_1,
                     bot->cfg.prep.difficulty, bot->cfg.prep.has_difficulty);
+        }
+
+        /* Keep P2 Ready byte latched on Free Prep before confirming Start Battle in 2P mode */
+        if (bot->cfg.prep.two_player_split && bot->cfg.io.write_prep_slots == default_live_write_prep_slots) {
+            uint32_t eff_off = bot->cfg.prep.has_officer_id ? bot->cfg.prep.officer_id : 0u;
+            (void)apply_free_prep_2p_split_state(&bot->symtab, &bot->cfg.prep, eff_off);
         }
 
         /* On prep screen, align cursor to prep_start_slot (6 = "开始战斗" on Free Prep) then Confirm */
@@ -735,7 +917,8 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
          * (and != 0x0D Exit Game) for >= 24 stable frames, dismiss it with RETURN. */
         if (obs.substate_ok && obs.ui_screen_id == DW8_NAV_SCREEN_MAIN_MENU &&
             obs.screen_substate != 3u) {
-            if (obs.screen_substate != 0x0Du && bot->screen_stable_frames >= 24u) {
+            uint32_t notice_wait = (bot->cfg.cooldown_frames <= 9u) ? 8u : 24u;
+            if (obs.screen_substate != 0x0Du && bot->screen_stable_frames >= notice_wait) {
                 (void)dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
                                               obs.ui_screen_id, obs.menu_cursor,
                                               "main_menu_dismiss_notice");
@@ -770,7 +953,30 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
         return DW8_NAV_VERDICT_IN_PROGRESS;
     }
 
-    /* Priority 6: 3D Camp / Pre-Battle 3D Briefing / Cutscene (< combat_min_draws) */
+    /* Priority 6: 2D Battle Loading screen "Start Battle" prompt (0x00A15634) &
+     * 3D Camp / Pre-Battle 3D Briefing / Cutscene (< combat_min_draws).
+     * On 0x00A15634, background LINKDATA decompression sets world_3d_ready=1 and waits
+     * for RETURN ("开始战斗"); under DW8_DETERMINISTIC=1 we quantize that confirm press
+     * to a 32-frame grid (frame >= 526, frame % 32 == 14 -> 526, 558, ...) so GPU vk_adreno
+     * and CPU Lavapipe DXVK always enter 3D battle on the exact same guest frame. */
+    if (obs.ui_screen_ok && obs.ui_screen_id == 0x00A15634u) {
+        if (!obs.world_3d_ready) {
+            return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
+        static int s_det_nav = -1;
+        if (s_det_nav < 0) {
+            const char *de = getenv("DW8_DETERMINISTIC");
+            s_det_nav = (de && de[0] == '1') ? 1 : 0;
+        }
+        if (s_det_nav > 0 && (bot->screen_stable_frames < 110u || (frame % 32u) != 14u)) {
+            return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
+        if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                    obs.ui_screen_id, obs.menu_cursor, "loading_start_battle")) {
+            bot->confirm_fires_on_screen++;
+        }
+        return DW8_NAV_VERDICT_IN_PROGRESS;
+    }
     if (obs.world_3d_ready) {
         uint8_t k = (bot->confirm_fires_on_screen % 2u == 0u) ? DW8_NAV_DIK_SPACE : DW8_NAV_DIK_RETURN;
         if (dw8_nav_bot_request_key(bot, frame, k,
@@ -789,6 +995,44 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
             bot->confirm_fires_on_screen++;
         }
         return DW8_NAV_VERDICT_IN_PROGRESS;
+    }
+
+    /* Priority 7b: Story Mode Faction & Start-From-Beginning selector (0x00A15358, L_00747370) */
+    if (obs.ui_screen_ok && obs.ui_screen_id == DW8_NAV_SCREEN_STORY_MENU &&
+        (bot->cfg.goal == DW8_NAV_GOAL_STORY_BATTLE || bot->cfg.goal == DW8_NAV_GOAL_STORY_PREP)) {
+        if (obs.substate_ok && (obs.screen_substate == 1u || obs.screen_substate == 2u)) {
+            return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
+        if (obs.story_level_ok && obs.story_level == 2u &&
+            obs.story_faction_ok && obs.story_faction_cursor <= 6u) {
+            uint32_t target_faction = target_story_faction_for_prep(&bot->cfg.prep);
+            if (obs.story_faction_cursor != target_faction) {
+                uint8_t dir = (obs.story_faction_cursor < target_faction)
+                                  ? DW8_NAV_DIK_DOWN : DW8_NAV_DIK_UP;
+                if (dw8_nav_bot_request_key(bot, frame, dir,
+                                            obs.ui_screen_id, obs.story_faction_cursor,
+                                            "story_faction_align")) {
+                    bot->status.cursor_corrections++;
+                }
+                return DW8_NAV_VERDICT_IN_PROGRESS;
+            }
+            if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                        obs.ui_screen_id, obs.story_faction_cursor,
+                                        "story_faction_confirm")) {
+                bot->confirm_fires_on_screen++;
+            }
+            return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
+        if (obs.story_level_ok && obs.story_level == 3u &&
+            obs.menu_cursor_ok && obs.menu_cursor > 0u && obs.menu_cursor <= 2u) {
+            /* Align from "Continue" (slot 1) to "Start from Beginning" (slot 0) so opening FMV plays */
+            if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_UP,
+                                        obs.ui_screen_id, obs.menu_cursor,
+                                        "story_start_from_beginning_align")) {
+                bot->status.cursor_corrections++;
+            }
+            return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
     }
 
     /* Priority 8: Known intermediate mode sub-menus (Story Faction/Stage/Officer/Camp 2D menus, etc.) */
@@ -941,6 +1185,7 @@ int dw8_nav_global_configure_from_env(void) {
     if (env_parse_u32("DW8_NAV_WEAPON_0", &tmp) == 1)      { cfg.prep.has_weapon_0 = 1; cfg.prep.weapon_id_0 = tmp; }
     if (env_parse_u32("DW8_NAV_WEAPON_1", &tmp) == 1)      { cfg.prep.has_weapon_1 = 1; cfg.prep.weapon_id_1 = tmp; }
     if (env_parse_u32("DW8_NAV_DIFFICULTY", &tmp) == 1)    { cfg.prep.has_difficulty = 1; cfg.prep.difficulty = tmp; }
+    if (env_parse_u32("DW8_NAV_2P", &tmp) == 1)            { cfg.prep.two_player_split = (tmp != 0u) ? 1 : 0; }
     if (env_parse_u32("DW8_NAV_STRICT_EXIT", &tmp) == 1)   { cfg.strict_exit_on_fail = (tmp != 0u) ? 1 : 0; }
 
     return dw8_nav_global_configure(&cfg);
@@ -990,9 +1235,10 @@ int dw8_nav_global_rearm_next_battle(const dw8_nav_prep_targets_t *next_prep,
     g_nav_bot.next_allowed_press_frame = current_frame + g_nav_bot.cfg.cooldown_frames;
     g_nav_bot.prev_screen_id           = 0xFFFFFFFFu;
     g_nav_bot.screen_stable_frames     = 0u;
-    g_nav_bot.confirm_fires_on_screen  = 0u;
-    g_nav_bot.entered_mode_from_main   = 1;
-    g_nav_finalized                    = 0;
+    g_nav_bot.confirm_fires_on_screen    = 0u;
+    g_nav_bot.entered_mode_from_main     = 1;
+    g_nav_bot.opening_cutscene_skip_step = 0u;
+    g_nav_finalized                      = 0;
     return 0;
 }
 

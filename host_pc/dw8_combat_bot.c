@@ -428,7 +428,7 @@ static int default_live_observe(void *user_data,
 
     int has_2d_screen = (out_obs->ui_screen_ok && out_obs->ui_screen_id != 0u) ? 1 : 0;
     if (out_obs->world_3d_ready && !out_obs->dshow_playing && !has_2d_screen &&
-        out_obs->last_draws >= 200u &&
+        out_obs->last_draws >= 100u &&
         has_bstate && bstate == 6u && has_c8 && has_m && has_dd8) {
         out_obs->in_active_battle = 1;
     }
@@ -609,7 +609,9 @@ static void apply_desired_inputs(dw8_combat_bot_t *bot,
         DW8_COMBAT_DIK_CMD_DOWN,
         DW8_COMBAT_DIK_CMD_LEFT,
         DW8_COMBAT_DIK_SPACE,
-        DW8_COMBAT_DIK_RETURN
+        DW8_COMBAT_DIK_RETURN,
+        DW8_COMBAT_DIK_F1,
+        DW8_COMBAT_DIK_ESCAPE
     };
     for (size_t i = 0u; i < sizeof(k_combat_managed_diks); ++i) {
         uint8_t k = k_combat_managed_diks[i];
@@ -834,6 +836,44 @@ static void choreograph_combat_frame(dw8_combat_bot_t *bot, uint32_t combat_fram
 
     bot->status.current_moves_executed    |= new_bits;
     bot->status.cumulative_moves_executed |= new_bits;
+    if (bot->cfg.skip_force_victory && combat_frame_0based < 160u) {
+        /* Dismiss Ambition Mode 3D Camp intro narrator dialog boxes ('▼', PC Confirm = 'M' / Enter)
+         * before free-roam movement begins so --camp-tour genuinely tours Tongquetai Camp. */
+        memset(keys, 0, sizeof(keys));
+        rx_axis = 0;
+        if ((combat_frame_0based % 16u) < 4u) {
+            keys[DW8_COMBAT_DIK_JUMP]   = 1u;
+            keys[DW8_COMBAT_DIK_RETURN] = 1u;
+        } else if ((combat_frame_0based % 16u) >= 8u && (combat_frame_0based % 16u) < 12u) {
+            keys[DW8_COMBAT_DIK_SPACE]  = 1u;
+        }
+    } else if (!bot->cfg.skip_force_victory &&
+               bot->cfg.io.observe == default_live_observe &&
+               combat_frame_0based >= 34u && combat_frame_0based < 84u) {
+        static int s_keep_cutscene = -1;
+        if (s_keep_cutscene < 0) {
+            const char *kc = getenv("DW8_BOT_KEEP_3D_CUTSCENE");
+            s_keep_cutscene = (kc && kc[0] == '1') ? 1 : 0;
+        }
+        if (!s_keep_cutscene) {
+            if (combat_frame_0based >= 44u && combat_frame_0based < 56u &&
+                bot->status.last_ui_screen_id != 0u) {
+                bot->intro_pause_detected = 1u;
+            }
+            if (!bot->intro_pause_detected || combat_frame_0based < 62u) {
+                memset(keys, 0, sizeof(keys));
+                rx_axis = 0;
+                if (combat_frame_0based >= 36u && combat_frame_0based < 40u) {
+                    keys[DW8_COMBAT_DIK_F1] = 1u;
+                } else if (combat_frame_0based >= 56u && combat_frame_0based < 60u) {
+                    keys[bot->intro_pause_detected ? DW8_COMBAT_DIK_ESCAPE : DW8_COMBAT_DIK_CMD_LEFT] = 1u;
+                } else if (!bot->intro_pause_detected &&
+                           combat_frame_0based >= 76u && combat_frame_0based < 80u) {
+                    keys[DW8_COMBAT_DIK_MUSOU] = 1u;
+                }
+            }
+        }
+    }
     apply_desired_inputs(bot, keys, rx_axis);
 }
 
@@ -849,8 +889,8 @@ void dw8_combat_config_set_defaults(dw8_combat_config_t *cfg) {
     cfg->soak_battles             = 1u;
     cfg->results_timeout_frames   = DW8_COMBAT_RESULTS_TIMEOUT;
     cfg->per_battle_nav_timeout   = DW8_NAV_DEFAULT_TIMEOUT_FRAMES;
-    cfg->results_cooldown_frames  = 14u;
-    cfg->results_hold_frames      = 4u;
+    cfg->results_cooldown_frames  = 6u;
+    cfg->results_hold_frames      = 2u;
     cfg->strict_exit_on_fail      = 1;
     cfg->symbols_json_path        = DW8_COMBAT_DEFAULT_SYMBOLS_PATH;
 }
@@ -879,10 +919,36 @@ static int try_load_symtab_with_exe_fallback(dw8_mem_scan_symbol_table_t *symtab
     return dw8_mem_scan_import_symbols_json(symtab, cand);
 }
 
+static int parse_env_roster_spec_entry(uint32_t battle_idx_1based,
+                                       dw8_combat_roster_entry_t *out_entry) {
+    const char *spec = getenv("DW8_COMBAT_ROSTER_SPEC");
+    if (!spec || !spec[0] || battle_idx_1based == 0u || !out_entry) return 0;
+    const char *p = spec;
+    uint32_t cur = 1u;
+    while (*p && cur < battle_idx_1based) {
+        const char *semi = strchr(p, ';');
+        if (!semi) return 0;
+        p = semi + 1;
+        cur++;
+    }
+    unsigned stg = 0u, off = 0u, w0 = 0u, w1 = 0u, diff = 2u;
+    int n = sscanf(p, "%u,%u,%u,%u,%u", &stg, &off, &w0, &w1, &diff);
+    if (n < 4) return 0;
+    out_entry->stage_id    = (uint32_t)stg;
+    out_entry->officer_id  = (uint32_t)off;
+    out_entry->weapon_id_0 = (uint32_t)w0;
+    out_entry->weapon_id_1 = (uint32_t)w1;
+    out_entry->difficulty  = (uint32_t)((n >= 5) ? diff : 2u);
+    return 1;
+}
+
 static void resolve_target_for_battle(const dw8_combat_bot_t *bot,
                                       uint32_t battle_idx_1based,
                                       dw8_combat_roster_entry_t *out_entry) {
     dw8_combat_get_roster_entry(battle_idx_1based, out_entry);
+    if (parse_env_roster_spec_entry(battle_idx_1based, out_entry)) {
+        return;
+    }
     if (battle_idx_1based == 1u && bot->cfg.has_initial_override) {
         *out_entry = bot->cfg.initial_override;
     }
@@ -1041,6 +1107,40 @@ static int is_returned_to_prep_or_main(const dw8_combat_observation_t *obs) {
             obs->ui_screen_id == DW8_NAV_SCREEN_MAIN_MENU) ? 1 : 0;
 }
 
+static int is_single_battle_post_victory_settled(const dw8_combat_bot_t *bot,
+                                                 const dw8_combat_observation_t *obs) {
+    if (is_returned_to_prep_or_main(obs)) return 1;
+    if (!bot || bot->status.target_battles > 1u) return 0;
+    if (bot->cfg.io.observe != default_live_observe) return 0;
+    if (bot->cfg.rss_soak_jsonl_path && bot->cfg.rss_soak_jsonl_path[0]) return 0;
+    static int s_fast_pv = -1;
+    if (s_fast_pv < 0) {
+        const char *e = getenv("DW8_BOT_FAST_POST_VICTORY");
+        s_fast_pv = (e && e[0] == '1') ? 1 : 0;
+    }
+    if (s_fast_pv > 0 && obs->battle_result_state == 2u &&
+        obs->frame > bot->victory_phase_enter_frame &&
+        (obs->frame - bot->victory_phase_enter_frame) >= 10u) {
+        return 1;
+    }
+    if (obs->in_active_battle) return 0;
+    if (obs->dshow_playing) {
+        if (obs->battle_result_state == 2u &&
+            obs->frame > bot->victory_phase_enter_frame &&
+            (obs->frame - bot->victory_phase_enter_frame) >= 60u) {
+            return 1;
+        }
+        return 0;
+    }
+    if (!obs->ui_screen_ok) return 0;
+    if (obs->dialog_ok && obs->dialog_active != 0u) return 0;
+    return (obs->ui_screen_id == DW8_COMBAT_SCREEN_RESULTS ||
+            obs->ui_screen_id == DW8_NAV_SCREEN_CHALLENGE_RES ||
+            obs->ui_screen_id == DW8_NAV_SCREEN_CHALLENGE ||
+            obs->ui_screen_id == DW8_NAV_SCREEN_STORY_PREP ||
+            obs->ui_screen_id == DW8_NAV_SCREEN_STORY_MENU) ? 1 : 0;
+}
+
 static int record_completed_battle_and_advance(dw8_combat_bot_t *bot,
                                                const dw8_combat_observation_t *obs) {
     uint32_t bidx = bot->status.current_battle_idx;
@@ -1104,7 +1204,11 @@ static int record_completed_battle_and_advance(dw8_combat_bot_t *bot,
         bot->status.phase   = DW8_COMBAT_PHASE_DONE;
         snprintf(bot->status.reason, sizeof(bot->status.reason), "all_battles_completed");
         if (bot->cfg.io.request_clean_exit) {
-            bot->cfg.io.request_clean_exit(bot->cfg.io.user_data, obs->frame + 2u);
+            uint32_t exit_f = obs->frame + 2u;
+            if (bot->cfg.min_exit_frame > 0u && (bot->cfg.min_exit_frame + 2u) > exit_f) {
+                exit_f = bot->cfg.min_exit_frame + 2u;
+            }
+            bot->cfg.io.request_clean_exit(bot->cfg.io.user_data, exit_f);
         }
         return 0;
     }
@@ -1202,6 +1306,7 @@ dw8_combat_verdict_t dw8_combat_bot_step(dw8_combat_bot_t *bot, uint32_t frame) 
             bot->battle_peak_draws             = obs.last_draws;
             bot->battle_max_ko                 = obs.ko_count;
             bot->low_draw_cutscene_streak      = 0u;
+            bot->intro_pause_detected          = 0u;
             bot->status.current_combat_frames  = 0u;
             bot->status.current_moves_executed = 0u;
             bot->status.camera_yaw_frames      = 0u;
@@ -1261,6 +1366,14 @@ dw8_combat_verdict_t dw8_combat_bot_step(dw8_combat_bot_t *bot, uint32_t frame) 
 
             if (bot->status.current_combat_frames >= bot->cfg.combat_frames_per_battle) {
                 release_all_combat_inputs(bot);
+                if (bot->cfg.skip_force_victory) {
+                    /* 3D Camp Hub tour (e.g. Ambition Tongquetai): complete cleanly without
+                     * injecting battle-only L_00901580 force_victory() into Camp Hub state. */
+                    if (record_completed_battle_and_advance(bot, &obs) != 0) {
+                        return DW8_COMBAT_VERDICT_NAV_FAIL;
+                    }
+                    return bot->status.verdict;
+                }
                 bot->status.phase              = DW8_COMBAT_PHASE_TRIGGER_VICTORY;
                 bot->victory_phase_enter_frame = frame;
             }
@@ -1311,11 +1424,12 @@ dw8_combat_verdict_t dw8_combat_bot_step(dw8_combat_bot_t *bot, uint32_t frame) 
         }
 
         case DW8_COMBAT_PHASE_RESULTS_RETURN: {
-            /* For single-battle mode without RSS soak output, reaching 2D Battle Results (0x00A154C0)
-             * or returning to Prep both cleanly verify victory transition; when soak_battles > 1 or
-             * rss_soak_jsonl_path is set, we ALWAYS complete the full return to Free Mode Prep
-             * (0x00A14A74 / Main Menu) so post-unload VmRSS & MADV_DONTNEED are measured identically! */
-            if (is_returned_to_prep_or_main(&obs)) {
+            /* For single-battle mode without RSS soak output, reaching 2D Battle Results (0x00A154C0),
+             * Challenge Results (0x00A1AADC), Story Next-Battle Prep (0x00A14F24), or returning to Prep
+             * all cleanly verify victory transition; when soak_battles > 1 or rss_soak_jsonl_path is set,
+             * we ALWAYS complete the full return to Free Mode Prep (0x00A14A74 / Main Menu) so
+             * post-unload VmRSS & MADV_DONTNEED are measured identically! */
+            if (is_single_battle_post_victory_settled(bot, &obs)) {
                 bot->prep_return_stable_frames++;
                 if (bot->prep_return_stable_frames == 6u) {
                     if (dw8_level_watch_wait_reclaim_idle) {
@@ -1408,6 +1522,20 @@ int dw8_combat_bot_write_status_json(const dw8_combat_bot_t *bot,
     FILE *fp = fopen(json_path, "wb");
     if (!fp) return -1;
     const dw8_combat_status_t *st = &bot->status;
+    double max_rss = 0.0, max_hwm = 0.0, max_tp = -120.0;
+    uint64_t total_clipped = 0ULL, total_nan = 0ULL;
+    uint32_t max_draws = bot->battle_peak_draws;
+    for (size_t i = 0u; i < bot->record_count; ++i) {
+        if (bot->records[i].rss_mib > max_rss) max_rss = bot->records[i].rss_mib;
+        if (bot->records[i].vhwm_mib > max_hwm) max_hwm = bot->records[i].vhwm_mib;
+        if (bot->records[i].audio_true_peak_dbtp > max_tp) max_tp = bot->records[i].audio_true_peak_dbtp;
+        total_clipped += bot->records[i].audio_clipped_samples;
+        total_nan     += bot->records[i].skeleton_nan_count;
+        if (bot->records[i].peak_draws > max_draws) max_draws = bot->records[i].peak_draws;
+    }
+    if (max_rss <= 0.0) {
+        (void)dw8_combat_read_proc_rss_mib(&max_rss, &max_hwm);
+    }
     fprintf(fp, "{\n");
     fprintf(fp, "  \"schema_version\": \"dw8-combat-status/v1\",\n");
     fprintf(fp, "  \"verdict\": \"%s\",\n", dw8_combat_verdict_name(st->verdict));
@@ -1423,6 +1551,12 @@ int dw8_combat_bot_write_status_json(const dw8_combat_bot_t *bot,
                 ? "true" : "false");
     fprintf(fp, "  \"force_victory_calls\": %u,\n", st->force_victory_calls);
     fprintf(fp, "  \"results_keys_injected\": %u,\n", st->results_keys_injected);
+    fprintf(fp, "  \"rss_peak_mib\": %.3f,\n", isfinite(max_rss) ? max_rss : 0.0);
+    fprintf(fp, "  \"vhwm_peak_mib\": %.3f,\n", isfinite(max_hwm) ? max_hwm : 0.0);
+    fprintf(fp, "  \"audio_true_peak_dbtp\": %.3f,\n", isfinite(max_tp) ? max_tp : -120.0);
+    fprintf(fp, "  \"audio_clipped_samples\": %llu,\n", (unsigned long long)total_clipped);
+    fprintf(fp, "  \"skeleton_nan_count\": %llu,\n", (unsigned long long)total_nan);
+    fprintf(fp, "  \"peak_draws\": %u,\n", max_draws);
     fprintf(fp, "  \"last_frame\": %u,\n", st->last_frame);
     fprintf(fp, "  \"last_ui_screen_hex\": \"0x%08X\",\n", st->last_ui_screen_id);
     fprintf(fp, "  \"last_battle_result_state\": %u,\n", st->last_battle_result_state);

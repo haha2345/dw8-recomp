@@ -55,14 +55,18 @@ extern "C" {
 
 /* Empirically verified Launch.exe (ImageBase=0x00400000, no ASLR) UI screen vtables & slots */
 #define DW8_NAV_SCREEN_MAIN_MENU         0x00A15324u
+#define DW8_NAV_SCREEN_STORY_MENU        0x00A15358u
+#define DW8_NAV_SCREEN_STORY_PREP        0x00A14F24u
 #define DW8_NAV_SCREEN_FREE_PREP         0x00A14A74u
 #define DW8_NAV_SCREEN_CHALLENGE         0x00A19ADCu
+#define DW8_NAV_SCREEN_CHALLENGE_RES     0x00A1AADCu
 #define DW8_NAV_SCREEN_GALLERY           0x00A175BCu
 #define DW8_NAV_MAIN_MENU_EXIT_SLOT      8u
 #define DW8_NAV_FREE_PREP_START_SLOT     6u
 
 /* Standard DirectInput DIK_* scancodes used by DW8 PC menu & battle UI */
 #define DW8_NAV_DIK_ESCAPE               0x01u
+#define DW8_NAV_DIK_1                    0x02u /* Default P1 D-Pad Left (0x00AAF660) */
 #define DW8_NAV_DIK_RETURN               0x1Cu
 #define DW8_NAV_DIK_W                    0x11u
 #define DW8_NAV_DIK_A                    0x1Eu
@@ -72,7 +76,9 @@ extern "C" {
 #define DW8_NAV_DIK_J                    0x24u
 #define DW8_NAV_DIK_K                    0x25u
 #define DW8_NAV_DIK_L                    0x26u
+#define DW8_NAV_DIK_M                    0x32u /* Default P1 CONFIRM / JUMP (0x00AAF390) */
 #define DW8_NAV_DIK_SPACE                0x39u
+#define DW8_NAV_DIK_F1                   0x3Bu /* Default P1 START (Skip 3D Event Cutscene / Pause) */
 #define DW8_NAV_DIK_UP                   0xC8u
 #define DW8_NAV_DIK_LEFT                 0xCBu
 #define DW8_NAV_DIK_RIGHT                0xCDu
@@ -111,6 +117,7 @@ typedef struct dw8_nav_prep_targets {
     uint32_t weapon_id_1;
     int      has_difficulty;
     uint32_t difficulty;
+    int      two_player_split;
 } dw8_nav_prep_targets_t;
 
 typedef struct dw8_nav_observation {
@@ -130,6 +137,12 @@ typedef struct dw8_nav_observation {
     int      dshow_playing;
     int      world_3d_ready;
     uint32_t last_draws;
+    int      story_level_ok;
+    uint32_t story_level;
+    int      story_faction_ok;
+    uint32_t story_faction_cursor;
+    int      battle_state_ok;
+    uint32_t battle_result_state;
 } dw8_nav_observation_t;
 
 /* Optional pluggable I/O hooks (NULL fields fall back to live guest runtime) */
@@ -205,6 +218,7 @@ typedef struct dw8_nav_bot {
     uint32_t substep_enter_frame;
     uint32_t confirm_fires_on_screen;
     int      entered_mode_from_main;
+    uint32_t opening_cutscene_skip_step;
 } dw8_nav_bot_t;
 
 /* Goal name parsing & formatting */
