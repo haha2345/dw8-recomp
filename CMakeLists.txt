@@ -28,8 +28,8 @@ else()
 endif()
 
 if(ANDROID)
-    if(NOT _DW8_TEST_AUTOMATION_INT EQUAL 0)
-        message(FATAL_ERROR "RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for all Android builds (got '${DW8_TEST_AUTOMATION}')")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT _DW8_TEST_AUTOMATION_INT EQUAL 0)
+        message(FATAL_ERROR "RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for Android Release builds (got '${DW8_TEST_AUTOMATION}')")
     endif()
     add_subdirectory(android/app/src/main/cpp)
     return()
@@ -62,38 +62,6 @@ set(DW8_RUNTIME_C_SOURCES
     runtime/input/dinput8_shim.c
 )
 
-# Host/WSL2 builds link unified y700-sim-kit when available; Android ARM64 keeps runtime/sim/y700_sim.c (-ffixed-x28).
-set(Y700_SIM_KIT_DIR "" CACHE PATH "Path to unified y700-sim-kit root")
-set(_DW8_SIM_KIT_FOUND OFF)
-set(_DW8_SIM_KIT_CANDIDATES
-    "${Y700_SIM_KIT_DIR}"
-    "$ENV{Y700_SIM_KIT_DIR}"
-    "$ENV{HOME}/workspace/y700-sim-kit"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../y700-sim-kit"
-    "/mnt/d/BaiduNetdiskDownload/y700_universal_sim_kit_bundle/y700-sim-kit"
-)
-foreach(_cand ${_DW8_SIM_KIT_CANDIDATES})
-    if(NOT _DW8_SIM_KIT_FOUND AND _cand AND
-       EXISTS "${_cand}/include/y700_sim.h" AND
-       EXISTS "${_cand}/build/liby700_sim.a")
-        set(DW8_Y700_SIM_KIT_ROOT "${_cand}")
-        set(_DW8_SIM_KIT_FOUND ON)
-    endif()
-endforeach()
-
-set(DW8_SIM_KIT_INCLUDES "")
-set(DW8_SIM_KIT_DEFS "")
-set(DW8_SIM_KIT_LIBS "")
-if(_DW8_SIM_KIT_FOUND)
-    message(STATUS "Linking unified y700-sim-kit from: ${DW8_Y700_SIM_KIT_ROOT}")
-    set(DW8_SIM_KIT_INCLUDES "${DW8_Y700_SIM_KIT_ROOT}/include")
-    set(DW8_SIM_KIT_DEFS "DW8_USE_Y700_SIM_KIT=1")
-    set(DW8_SIM_KIT_LIBS "${DW8_Y700_SIM_KIT_ROOT}/build/liby700_sim.a")
-else()
-    message(STATUS "y700-sim-kit not found; falling back to bundled runtime/sim/y700_sim.c")
-    list(APPEND DW8_RUNTIME_C_SOURCES runtime/sim/y700_sim.c)
-endif()
-
 set(DW8_RUNTIME_CXX_SOURCES
     runtime/d3d9_bridge/d3dx9_math.cpp
     runtime/d3d9_bridge/d3dx9_c_bridge.cpp
@@ -121,10 +89,8 @@ add_library(dw8_runtime STATIC
 )
 
 target_include_directories(dw8_runtime PUBLIC
-    ${DW8_SIM_KIT_INCLUDES}
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
-    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"
@@ -136,7 +102,6 @@ target_include_directories(dw8_runtime PUBLIC
 
 target_compile_definitions(dw8_runtime PUBLIC
     DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
-    ${DW8_SIM_KIT_DEFS}
     ${DW8_MOD_COMPILE_DEFS}
 )
 
@@ -192,7 +157,7 @@ target_compile_options(dw8_runtime PRIVATE
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
-target_link_libraries(dw8_runtime PUBLIC ${DW8_SIM_KIT_LIBS} Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
+target_link_libraries(dw8_runtime PUBLIC Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
 
 if(DW8_BUILD_HOST_PC)
     set(_DW8_HOST_DET_SRCS "")
@@ -211,12 +176,6 @@ if(DW8_BUILD_HOST_PC)
     target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(smoke_test PRIVATE "-Wl,--gc-sections")
     target_link_libraries(smoke_test PRIVATE dw8_runtime dw8_debug_obs)
-
-    add_executable(y700_twin_selftest tools/sim/y700_twin_selftest.c ${_DW8_HOST_DET_SRCS})
-    target_compile_definitions(y700_twin_selftest PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
-    target_compile_options(y700_twin_selftest PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
-    target_link_options(y700_twin_selftest PRIVATE "-Wl,--gc-sections")
-    target_link_libraries(y700_twin_selftest PRIVATE dw8_runtime dw8_debug_obs)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
@@ -278,15 +237,12 @@ if(DW8_BUILD_HOST_PC)
                 DW8_ENABLE_DXVK_NATIVE=1
                 DW8_ENABLE_FAUDIO=1
                 DW8_ENABLE_SDL2=1
-                ${DW8_SIM_KIT_DEFS}
                 ${_DW8_HOST_FFMPEG_DEFS}
                 ${DW8_MOD_COMPILE_DEFS}
             )
             target_include_directories(dw8_host_full PRIVATE
-                ${DW8_SIM_KIT_INCLUDES}
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
-                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"

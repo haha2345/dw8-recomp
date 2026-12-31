@@ -10,7 +10,6 @@
 
 #include "archive_vfs.h"
 #include "../core/mem.h"
-#include "../sim/y700_sim.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1514,9 +1513,9 @@ static ssize_t archive_pread_entry_direct(const dw8_archive_t *arc, uint32_t ent
  * ============================================================================ */
 
 int dw8_archive_mount(const char *archive_path, char *err_buf, size_t err_cap) {
-    /* Verify Y700 policy: zero io_uring usage; handle EACCES fault-injection cleanly */
-    if (dw8_y700_sim_fault_io_uring() == -1 && errno == EACCES) {
-        fprintf(stderr, "[archive_vfs] io_uring DENIED (EACCES); using lock-free pread64 + mmap\n");
+    if (getenv("DW8_TEST_DISABLE_IO_URING")) {
+        errno = EACCES;
+        fprintf(stderr, "[archive_vfs] io_uring disabled; using lock-free pread64 + mmap\n");
     }
     char local_err[512] = "";
     dw8_archive_t *arc = archive_open_and_index(archive_path, local_err, sizeof(local_err));

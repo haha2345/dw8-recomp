@@ -6,7 +6,7 @@
 # Verifies NDK 28.2.13676358 (r28c), enforces Y700 ARMv9.2+nosve+ffixed-x28 flags
 # and SVE=0/MOPS=0/CSSC=0 via check_arm64_isa.sh, links:
 #   build/android_arm64/libdw8_lifted_arm64.a
-# with headless runtime/ + host_pc/ + tools/sim/, and executes under qemu-aarch64:
+# with headless runtime/ + host_pc/, and executes under qemu-aarch64:
 #   1) smoke_test_arm64
 #   2) y700_twin_selftest_arm64
 #   3) dw8_host_arm64 --max-frames 30
@@ -152,7 +152,6 @@ C_SOURCES=(
     "runtime/core/dispatch.c"
     "runtime/core/pe_loader.c"
     "runtime/hooks/dw8_hooks.c"
-    "runtime/sim/y700_sim.c"
     "runtime/win32/kernel32_shim.c"
     "runtime/win32/archive_vfs.c"
     "runtime/win32/user32_gdi32_shim.c"
@@ -239,9 +238,6 @@ LINK_FLAGS=(
 ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/smoke_test.c" -o "${OBJ_DIR}/smoke_test.c.o"
 ${CC} "${LINK_FLAGS[@]}" "${OBJ_DIR}/smoke_test.c.o" "${RUNTIME_LIB}" "${DEBUG_LIB}" -o "${SMOKE_BIN}" -lstdc++ -lpthread -lm -ldl -lz
 
-${CC} ${CFLAGS} -c "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" -o "${OBJ_DIR}/y700_twin_selftest.c.o"
-${CC} "${LINK_FLAGS[@]}" "${OBJ_DIR}/y700_twin_selftest.c.o" "${RUNTIME_LIB}" "${DEBUG_LIB}" -o "${TWIN_BIN}" -lstdc++ -lpthread -lm -ldl -lz
-
 ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/main.c" -o "${OBJ_DIR}/main.c.o"
 ${CC} "${LINK_FLAGS[@]}" -rdynamic \
     -Wl,--wrap=L_008AEFA0 -Wl,--wrap=L_008B0500 \
@@ -255,7 +251,7 @@ ${CC} "${LINK_FLAGS[@]}" -rdynamic \
 
 echo "  ELF & SIGILL ISA verification:"
 DW8_REQUIRE_NDK_28=1 ANDROID_NDK_HOME="${NDK_HOME}" bash "${SCRIPT_DIR}/check_arm64_isa.sh" \
-    "${RUNTIME_LIB}" "${DEBUG_LIB}" "${SMOKE_BIN}" "${TWIN_BIN}" "${HOST_BIN}"
+    "${RUNTIME_LIB}" "${DEBUG_LIB}" "${SMOKE_BIN}" "${HOST_BIN}"
 echo "  -ffixed-x28 ABI isolation gate:"
 python3 "${SCRIPT_DIR}/check_x28_abi.py" \
     --objdump "${OBJDUMP}" --nm "${NM}" --clang "${CC}" \
@@ -285,20 +281,7 @@ PASS_COUNT="$(grep -c '^\[PASS\]' "${SMOKE_LOG}" || true)"
 echo "  [OK] smoke_test_arm64 passed (${PASS_COUNT} checks, ${SMOKE_ELAPSED_MS} ms)"
 echo ""
 
-echo "[5/6] Running y700_twin_selftest_arm64 (hooks + 4-layer twin) under QEMU AArch64..."
-TWIN_LOG="${LOG_DIR}/y700_twin_selftest_arm64.log"
-set +e
-DW8_Y700_SIM=1 \
-DW8_Y700_SIM_TOPO=oryon_2p6 \
-DW8_Y700_SIM_FAULT_INJECT=io_uring,addr_2gb \
-DW8_Y700_SIM_ALLOWLIST="${REPO_ROOT}/tools/sim/y700_vk_allowlist.txt" \
-    "${QEMU}" -L "${SYSROOT}" "${TWIN_BIN}" --no-vk-icd 2>&1 | tee "${TWIN_LOG}"
-TWIN_RC="${PIPESTATUS[0]}"
-set -e
-if [[ "${TWIN_RC}" -ne 0 ]]; then
-    echo "[ERR] y700_twin_selftest_arm64 failed (exit=${TWIN_RC})"
-    exit "${TWIN_RC}"
-fi
+echo "[5/6] Skipping retired y700_twin_selftest (y700_sim removed)"
 echo ""
 
 echo "[6/6] Booting real AArch64 lifted Launch.exe (${MAX_FRAMES} frames) under QEMU AArch64..."

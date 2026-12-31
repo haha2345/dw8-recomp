@@ -31,32 +31,6 @@ if [[ "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ]]; then
     ARCH_FLAGS="${ARCH_BASE_FLAGS} -ffixed-x28 -DDW8_USE_FIXED_X28=1"
 fi
 
-# Auto-detect unified y700-sim-kit for host/WSL2 builds
-SIM_KIT_DIR="${Y700_SIM_KIT_DIR:-}"
-if [[ -z "${SIM_KIT_DIR}" ]]; then
-    for cand in \
-        "${HOME}/workspace/y700-sim-kit" \
-        "${REPO_ROOT}/../y700-sim-kit" \
-        "/mnt/d/BaiduNetdiskDownload/y700_universal_sim_kit_bundle/y700-sim-kit"; do
-        if [[ -f "${cand}/include/y700_sim.h" && -f "${cand}/build/liby700_sim.a" ]]; then
-            SIM_KIT_DIR="${cand}"
-            break
-        fi
-    done
-fi
-
-SIM_KIT_CFLAGS=""
-SIM_KIT_LIBS=""
-USE_SIM_KIT=0
-if [[ -n "${SIM_KIT_DIR}" && -f "${SIM_KIT_DIR}/include/y700_sim.h" && -f "${SIM_KIT_DIR}/build/liby700_sim.a" ]]; then
-    USE_SIM_KIT=1
-    SIM_KIT_CFLAGS="-DDW8_USE_Y700_SIM_KIT=1 -I${SIM_KIT_DIR}/include"
-    SIM_KIT_LIBS="${SIM_KIT_DIR}/build/liby700_sim.a"
-    echo "[build_host] Linked unified y700-sim-kit: ${SIM_KIT_DIR}"
-else
-    echo "[build_host] y700-sim-kit not found; using bundled runtime/sim/y700_sim.c"
-fi
-
 # Single global test automation macro (RT-C08): Host defaults to 1, overridable via DW8_TEST_AUTOMATION=0.
 DW8_TEST_AUTOMATION="${DW8_TEST_AUTOMATION:-1}"
 if [[ "${DW8_TEST_AUTOMATION}" != "0" && "${DW8_TEST_AUTOMATION}" != "1" ]]; then
@@ -66,10 +40,10 @@ fi
 echo "[build_host] DW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION}"
 
 HOST_OPT="${DW8_HOST_OPT:--O3}"
-COMMON_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
-CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
-CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC}"
-CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${SIM_KIT_CFLAGS} ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
+COMMON_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
+CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC}"
+CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC}"
+CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 LDFLAGS_GC="-Wl,--gc-sections"
 
 C_SOURCES=(
@@ -90,9 +64,6 @@ C_SOURCES=(
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"
 )
-if [[ ${USE_SIM_KIT} -eq 0 ]]; then
-    C_SOURCES+=("runtime/sim/y700_sim.c")
-fi
 
 CXX_SOURCES=(
     "runtime/d3d9_bridge/d3dx9_math.cpp"
@@ -285,7 +256,6 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
             "${LIFTED_LIB}" \
             "${BUILD_DIR}/libdw8_runtime_full.a" \
             "${BUILD_DIR}/libdw8_debug_obs.a" \
-            ${SIM_KIT_LIBS} \
             "${FAUDIO_LIB}" \
             -L"${DXVK_DIR}/lib" -Wl,-rpath,"${DXVK_DIR}/lib" -ldxvk_d3d9 \
             ${SDL_LIBS} -lstdc++ \
@@ -330,7 +300,6 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime_y700.a" \
         "${BUILD_DIR}/libdw8_debug_obs.a" \
-        ${SIM_KIT_LIBS} \
         "${FAUDIO_LIB}" \
         ${SDL_LIBS} -lstdc++ \
         "${FFMPEG_DIR}/lib/libavformat.a" \

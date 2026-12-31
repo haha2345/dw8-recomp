@@ -8,7 +8,6 @@
  */
 #define _GNU_SOURCE
 #include "mem.h"
-#include "../sim/y700_sim.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -440,9 +439,6 @@ static void tlsf_arena_reset(dw8_tlsf_arena_t *a, uint32_t base_va, uint32_t end
 }
 
 int dw8_mem_check_guest_range(uint64_t va, uint64_t size) {
-    if (dw8_y700_sim_check_guest_addr(va, size) != 0) {
-        return -1;
-    }
     if (va >= (uint64_t)DW8_HEAP_END || size > (uint64_t)DW8_HEAP_END ||
         va + size > (uint64_t)DW8_HEAP_END) {
         errno = ENOMEM;

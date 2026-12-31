@@ -69,8 +69,7 @@ dw8_pacer_mode_t dw8_present_pacer_env_mode(void) {
 }
 
 int dw8_present_pacer_env_sim_mode(void) {
-    const char *s = getenv("DW8_Y700_SIM");
-    return (s && strcmp(s, "1") == 0) ? 1 : 0;
+    return 0;
 }
 
 const char *dw8_present_pacer_mode_name(dw8_pacer_mode_t mode) {

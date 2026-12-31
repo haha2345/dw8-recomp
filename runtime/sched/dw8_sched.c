@@ -9,11 +9,10 @@
  *       CPU 0 (0x01): ART / DW8_Rumble / DW8_Telemetry poller (200-500 ms)
  *   - Strict 3-thread ADPF APerformanceHintSession (DW8_Main, DW8_Render, DW8_VkEnc)
  *     with AWorkDuration v2 dlopen & 13,333,333 ns (120 Hz 2:1 -> 60 FPS) target
- *   - 10-frame Prime residency self-healing & DW8_Y700_SIM_TOPO=oryon_2p6 simulation hook
+ *   - 10-frame Prime residency self-healing
  */
 #define _GNU_SOURCE
 #include "dw8_sched.h"
-#include "../sim/y700_sim.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -258,24 +257,7 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static int use_sim_topology(void) {
-    const char *env = getenv("DW8_Y700_SIM_TOPO");
-    if (env && strcmp(env, "oryon_2p6") == 0) return 1;
-    return dw8_y700_sim_is_enabled();
-}
-
-#if defined(__linux__) || defined(__ANDROID__)
 static int read_sysfs_ulong(const char *path, unsigned long *out_val) {
-    if (use_sim_topology()) {
-        char buf[64];
-        if (dw8_y700_sim_read_sysfs(path, buf, sizeof(buf)) == 0) {
-            unsigned long val = 0ul;
-            if (sscanf(buf, "%lu", &val) == 1) {
-                if (out_val) *out_val = val;
-                return 1;
-            }
-        }
-    }
     FILE *fp = fopen(path, "r");
     if (!fp) return 0;
     unsigned long val = 0ul;
@@ -289,33 +271,6 @@ static int read_sysfs_ulong(const char *path, unsigned long *out_val) {
 static void probe_topology_once(void) {
     memset(&g_topo, 0, sizeof(g_topo));
     g_topo.probed = 1;
-
-    if (use_sim_topology()) {
-        dw8_y700_sim_topo_t st;
-        if (dw8_y700_sim_get_topology(&st) == 0 && st.online_cpus >= 8u) {
-            g_topo.simulated     = 1;
-            g_topo.heterogeneous = 1;
-            g_topo.total_online  = (int)st.online_cpus;
-            g_topo.prime_khz     = st.prime_max_khz;
-            g_topo.perf_khz      = st.perf_max_khz;
-            for (int c = 0; c < 32 && c < g_topo.total_online; ++c) {
-                uint32_t bit = 1u << (uint32_t)c;
-                if (st.prime_mask & bit) {
-                    g_topo.prime_cpus[g_topo.prime_count++] = c;
-                    g_topo.prime_mask |= bit;
-                } else if (st.perf_mask & bit) {
-                    g_topo.perf_cpus[g_topo.perf_count++] = c;
-                    g_topo.perf_mask |= bit;
-                }
-            }
-            fprintf(stderr,
-                    "[dw8_sched] Simulated Oryon 2+6 topology: online=%d Prime=%d(%luMHz,0x%02X) Perf=%d(%luMHz,0x%02X)\n",
-                    g_topo.total_online,
-                    g_topo.prime_count, g_topo.prime_khz / 1000ul, g_topo.prime_mask,
-                    g_topo.perf_count, g_topo.perf_khz / 1000ul, g_topo.perf_mask);
-            return;
-        }
-    }
 
 #if defined(__linux__) || defined(__ANDROID__)
     int online_ids[DW8_SCHED_MAX_CPUS];

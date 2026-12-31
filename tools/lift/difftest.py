@@ -1142,7 +1142,6 @@ def _compile_harness(harness_c, gen_c_files, exe, work, opt_flags=None, runtime_
         "-I" + core_inc,
         "-I" + os.path.join(REPO, "runtime", "core"),
         "-I" + os.path.join(REPO, "runtime", "hooks"),
-        "-I" + os.path.join(REPO, "runtime", "sim"),
         "-I" + os.path.join(REPO, "runtime", "win32"),
         "-I" + os.path.join(REPO, "runtime", "d3d9_bridge"),
         "-I" + work,
@@ -1152,7 +1151,6 @@ def _compile_harness(harness_c, gen_c_files, exe, work, opt_flags=None, runtime_
         os.path.join(REPO, "runtime", "core", "mem.c"),
         os.path.join(REPO, "runtime", "core", "dispatch.c"),
         os.path.join(REPO, "runtime", "hooks", "dw8_hooks.c"),
-        os.path.join(REPO, "runtime", "sim", "y700_sim.c"),
         os.path.join(REPO, "runtime", "win32", "seh_unwinder.c"),
         os.path.join(REPO, "runtime", "d3d9_bridge", "y700_glyphs.c"),
     ]

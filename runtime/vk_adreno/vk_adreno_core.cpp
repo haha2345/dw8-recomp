@@ -273,54 +273,38 @@ uint32_t env_u32(const char *name, uint32_t def) {
     return val > 0 ? static_cast<uint32_t>(val) : def;
 }
 
-void resolve_guarded_vk_out_dims(bool sim_mode, uint32_t &out_w, uint32_t &out_h) {
+void resolve_guarded_vk_out_dims(uint32_t &out_w, uint32_t &out_h) {
     uint32_t req_w = env_u32("DW8_VK_OUT_W", DW8_VK_NATIVE_WIDTH);
     uint32_t req_h = env_u32("DW8_VK_OUT_H", DW8_VK_NATIVE_HEIGHT);
-    const bool eff_sim = sim_mode || (env_truthy("DW8_Y700_SIM") != 0) || (env_truthy("Y700_SIM") != 0);
     const bool eff_val = (env_truthy("DW8_VK_VALIDATION") != 0);
     const bool eff_oracle = (env_truthy("DW8_DXVK_ORACLE_1200P") != 0);
+    const bool eff_custom = (env_truthy("DW8_VK_ALLOW_CUSTOM_RES") != 0);
     const bool perf_sampling_forced = (env_truthy("DW8_VK_PERF_SAMPLING") != 0);
     const char *mode_str = "native_3040x1904";
 
     if (req_w != DW8_VK_NATIVE_WIDTH || req_h != DW8_VK_NATIVE_HEIGHT) {
         const bool allow_oracle_1200p =
-            !perf_sampling_forced &&
-            eff_oracle &&
-            (req_w == 1920u && req_h == 1200u);
+            !perf_sampling_forced && eff_oracle && (req_w == 1920u && req_h == 1200u);
         const bool allow_vvl_fast_960x600 =
-            !perf_sampling_forced &&
-            eff_sim &&
-            eff_val &&
-            (req_w == 960u && req_h == 600u);
+            !perf_sampling_forced && eff_val && (req_w == 960u && req_h == 600u);
 
         if (allow_vvl_fast_960x600) {
             mode_str = "vvl_fast_replay_960x600";
-#if !defined(__ANDROID__) && !defined(_WIN32)
-            setenv("Y700_SIM_ALLOW_ANY_RES", "1", 1);
-            setenv("DW8_Y700_SIM_ALLOW_ANY_RES", "1", 1);
-#endif
         } else if (allow_oracle_1200p) {
             mode_str = "dxvk_oracle_1200p";
-#if !defined(__ANDROID__) && !defined(_WIN32)
-            setenv("Y700_SIM_ALLOW_ANY_RES", "1", 1);
-            setenv("DW8_Y700_SIM_ALLOW_ANY_RES", "1", 1);
-#endif
+        } else if (eff_custom) {
+            mode_str = "custom_res";
         } else {
             std::fprintf(stderr,
                          "[vk_adreno] Guard rejected non-3040x1904 DW8_VK_OUT_W/H=%ux%u "
-                         "(sim=%d validation=%d oracle_1200p=%d perf_sampling=%d; "
-                         "960x600 strictly requires DW8_Y700_SIM=1 && DW8_VK_VALIDATION=1, "
-                         "1920x1200 requires DW8_DXVK_ORACLE_1200P=1); clamping to 3040x1904\n",
+                         "(validation=%d oracle_1200p=%d custom=%d perf_sampling=%d); "
+                         "clamping to 3040x1904\n",
                          req_w, req_h,
-                         eff_sim ? 1 : 0, eff_val ? 1 : 0, eff_oracle ? 1 : 0,
+                         eff_val ? 1 : 0, eff_oracle ? 1 : 0, eff_custom ? 1 : 0,
                          perf_sampling_forced ? 1 : 0);
             req_w = DW8_VK_NATIVE_WIDTH;
             req_h = DW8_VK_NATIVE_HEIGHT;
-            mode_str = "perf_sampling_clamped_3040x1904";
-#if !defined(__ANDROID__) && !defined(_WIN32)
-            unsetenv("Y700_SIM_ALLOW_ANY_RES");
-            unsetenv("DW8_Y700_SIM_ALLOW_ANY_RES");
-#endif
+            mode_str = "clamped_3040x1904";
         }
     }
 
@@ -331,9 +315,9 @@ void resolve_guarded_vk_out_dims(bool sim_mode, uint32_t &out_w, uint32_t &out_h
         g_last_logged_out_h = req_h;
         std::snprintf(g_last_logged_out_mode, sizeof(g_last_logged_out_mode), "%s", mode_str);
         std::fprintf(stderr,
-                     "[vk_adreno] Output dims resolved: out=%ux%u mode=%s (sim=%d validation=%d oracle_1200p=%d)\n",
+                     "[vk_adreno] Output dims resolved: out=%ux%u mode=%s (validation=%d oracle_1200p=%d)\n",
                      req_w, req_h, mode_str,
-                     eff_sim ? 1 : 0, eff_val ? 1 : 0, eff_oracle ? 1 : 0);
+                     eff_val ? 1 : 0, eff_oracle ? 1 : 0);
     }
 
     out_w = req_w;
@@ -624,9 +608,6 @@ bool create_swapchain_only(AdrenoBackend &b) {
         h = std::clamp(ch, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     uint32_t img_cnt = std::max(caps.minImageCount, 2u);
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        img_cnt = std::max(img_cnt, DW8_Y700_SWAPCHAIN_MIN_IMAGES);
-    }
     if (caps.maxImageCount > 0 && img_cnt > caps.maxImageCount) img_cnt = caps.maxImageCount;
 
     VkImageUsageFlags want_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -701,19 +682,17 @@ bool create_render_targets(AdrenoBackend &b) {
      * scene_depth allocate on normal DEVICE_LOCAL DRAM and survive cross-pass blits/sampling. */
     const bool use_qcom_tile_heap = (b.has_tile_memory_qcom && env_truthy("DW8_VK_ENABLE_TILE_HEAP"));
 
-    /* 3D Scene RT: NEVER set MUTABLE_FORMAT_BIT with TILE_MEMORY_BIT_QCOM;
-     * when allocated in normal DEVICE_LOCAL DRAM (!use_qcom_tile_heap && !sim_mode),
-     * enable MUTABLE_FORMAT_BIT so D3DRS_SRGBWRITEENABLE uses hardware B8G8R8A8_SRGB
-     * (proper linear-space alpha blending instead of PS software sRGB encode before blend). */
+    /* 3D Scene RT: allocate in normal DEVICE_LOCAL DRAM by default (TILE_MEMORY_BIT_QCOM opt-in only).
+     * Enable MUTABLE_FORMAT_BIT when not using tile heap so D3DRS_SRGBWRITEENABLE can use B8G8R8A8_SRGB. */
     VkImageUsageFlags rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (b.has_local_read) rt_usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-    if (use_qcom_tile_heap || b.sim_mode) rt_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
+    if (use_qcom_tile_heap) rt_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
 
     const VkImageCreateFlags scene_rt_flags =
-        (use_qcom_tile_heap || b.sim_mode) ? 0u : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        use_qcom_tile_heap ? 0u : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     b.scene_rt.is_rt = 1;
     b.scene_rt.selected_mem_type = allocate_image_with_tile_fallback(
         b.scene_rt, scene_rt_flags, rt_usage, sw, sh, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -723,7 +702,7 @@ bool create_render_targets(AdrenoBackend &b) {
     /* Depth-stencil */
     VkImageUsageFlags ds_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (use_qcom_tile_heap || b.sim_mode) ds_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
+    if (use_qcom_tile_heap) ds_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
     b.scene_depth.is_depth = 1;
     allocate_image_with_tile_fallback(
         b.scene_depth, 0u, ds_usage, sw, sh, b.depth_vk_fmt,
@@ -862,12 +841,6 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
     plci.pushConstantRangeCount = 1;
     plci.pPushConstantRanges = &pcr;
     if (b.vk.pfn_vkCreatePipelineLayout(b.device, &plci, nullptr, &b.pipeline_layout) != VK_SUCCESS) return false;
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        /* Set 0..2 = 3 sets, push constants = 64 B, dyn UBOs = 2, max FS input = 19 vec4 (76 comps) */
-        if (dw8_y700_sim_check_pipeline_limits(3u, sizeof(dw8_vk_push_constants_t), 2u, 19u * 4u) != 0) {
-            b.telemetry.sim_violations++;
-        }
-    }
 
     VkDescriptorPoolSize pool_sizes[3] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192},
@@ -1518,12 +1491,6 @@ bool create_vulkan_device(AdrenoBackend &b) {
         if (std::strcmp(ext, "VK_KHR_maintenance5") == 0) b.has_maintenance5 = 1;
     }
 
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        int viol = dw8_y700_sim_check_device_extensions(
-            static_cast<uint32_t>(enabled_exts.size()), enabled_exts.data());
-        if (viol != 0) b.telemetry.sim_violations += (viol < 0 ? 1ULL : static_cast<uint64_t>(viol));
-    }
-
     float q_prio = 1.0f;
     VkDeviceQueueCreateInfo qcis[2]{};
     uint32_t qci_cnt = 1;
@@ -1899,15 +1866,6 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
         flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
 
-    uint32_t sim_bits = 0xFFFFFFFFu;
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        int rc = dw8_y700_sim_check_image_create(flags, usage, static_cast<uint32_t>(fmt), w, h, &sim_bits);
-        if (rc != 0) {
-            b.telemetry.sim_violations += (rc < 0 ? 1ULL : static_cast<uint64_t>(rc));
-            usage &= ~VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
-        }
-    }
-
     uint32_t max_mips = 1u;
     const uint32_t eff_d = depth ? depth : 1u;
     if (!tex.is_rt && !tex.is_depth &&
@@ -1982,7 +1940,7 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
         b.vk.pfn_vkGetImageMemoryRequirements(b.device, tex.image, &mr2.memoryRequirements);
     }
 
-    uint32_t eff_bits = mr2.memoryRequirements.memoryTypeBits & sim_bits;
+    uint32_t eff_bits = mr2.memoryRequirements.memoryTypeBits;
     if (eff_bits == 0) eff_bits = mr2.memoryRequirements.memoryTypeBits;
 
     /* P0-1: Only bind to TILE_MEMORY_QCOM when image explicitly requested TILE_MEMORY_BIT_QCOM
@@ -2001,16 +1959,6 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
         chosen_type = find_memory_type_exact(eff_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b.mem_type_dev_local);
     }
 
-    if (b.sim_mode && dw8_y700_sim_is_enabled() && (usage & VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM)) {
-        uint32_t sim_mt = ((sim_bits >> 10) & 1u) ? 10u : (((sim_bits >> 9) & 1u) ? 9u : 0u);
-        dw8_y700_sim_tile_heap_alloc(static_cast<uint32_t>(mr2.memoryRequirements.size), sim_mt);
-    }
-
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        if (dw8_y700_sim_check_alloc_size(static_cast<uint64_t>(mr2.memoryRequirements.size)) != 0) {
-            b.telemetry.sim_violations++;
-        }
-    }
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = mr2.memoryRequirements.size;
     mai.memoryTypeIndex = chosen_type;
@@ -2051,15 +1999,6 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
                            VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE};
     }
     ivci.subresourceRange = {aspect, 0, eff_mips, 0, array_layers ? array_layers : 1u};
-    if (b.sim_mode && dw8_y700_sim_is_enabled() &&
-        (ivci.subresourceRange.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
-        if (dw8_y700_sim_check_depth_view_swizzle(
-                ivci.subresourceRange.aspectMask,
-                ivci.components.r, ivci.components.g,
-                ivci.components.b, ivci.components.a) != 0) {
-            b.telemetry.sim_violations++;
-        }
-    }
     b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &tex.view);
 
     tex.sample_view = VK_NULL_HANDLE;
@@ -2070,14 +2009,6 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
             /* D3D9 INTZ / DF24 / DF16 / RAWZ broadcast depth across all RGBA channels */
             svci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
                                VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
-        }
-        if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-            if (dw8_y700_sim_check_depth_view_swizzle(
-                    svci.subresourceRange.aspectMask,
-                    svci.components.r, svci.components.g,
-                    svci.components.b, svci.components.a) != 0) {
-                b.telemetry.sim_violations++;
-            }
         }
         b.vk.pfn_vkCreateImageView(b.device, &svci, nullptr, &tex.sample_view);
     }
@@ -2131,13 +2062,7 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
     }
     case ENC_OP_IMG_BARRIER: {
         const auto *p = reinterpret_cast<const EncImgBarrierPayload *>(payload);
-        if (b.sim_mode && dw8_y700_sim_is_enabled() &&
-            p->src_qf != VK_QUEUE_FAMILY_IGNORED && p->dst_qf != VK_QUEUE_FAMILY_IGNORED) {
-            if (dw8_y700_sim_check_qfot_barrier(p->src_qf, p->dst_qf, p->src_stage, p->dst_stage) != 0) {
-                b.telemetry.sim_violations++;
-            }
-        }
-        VkImageMemoryBarrier2 imb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    VkImageMemoryBarrier2 imb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         imb.srcStageMask = p->src_stage;
         imb.srcAccessMask = p->src_access;
         imb.dstStageMask = p->dst_stage;
@@ -2269,7 +2194,6 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
                 g_vk_multi_rect_clears.fetch_add(1ULL, std::memory_order_relaxed);
                 b.vk.pfn_vkCmdClearAttachments(cmd, p->att_cnt, p->atts, rcnt, p->rects);
             } else if (rcnt == 1u &&
-                       b.sim_mode != 0 &&
                        env_truthy("DW8_VK_VALIDATION") != 0 &&
                        env_truthy("DW8_VK_VVL_SPLIT_CLEAR_RECTS") != 0 &&
                        p->rects[0].rect.extent.height >= 2u) {
@@ -2479,7 +2403,6 @@ static void *enc_worker_entry(void *arg) {
 #endif
     if (dw8_sched_register_vk_enc_thread) dw8_sched_register_vk_enc_thread();
     else if (dw8_sched_pin_vk_enc_thread) dw8_sched_pin_vk_enc_thread();
-    dw8_y700_sim_apply_thread_fp_env();
     dw8_x28_ensure_base();
 
     alignas(16) uint8_t pkt_buf[kEncMaxPacketBytes];
@@ -2507,10 +2430,7 @@ void start_enc_worker(AdrenoBackend &b) {
     b.enc_running.store(1, std::memory_order_release);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    size_t wstack = dw8_y700_sim_get_worker_stack_size();
-    if (wstack > 0u) {
-        (void)pthread_attr_setstacksize(&attr, wstack);
-    }
+    (void)pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
     if (pthread_create(&b.enc_thread, &attr, enc_worker_entry, &b) == 0) {
         b.enc_thread_started = 1;
     } else {
@@ -3072,16 +2992,11 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (b.initialized) return b.active;
 
-    if (env_truthy("DW8_HEADLESS") && !env_truthy("DW8_Y700_SIM")) {
+    if (env_truthy("DW8_VK_DISABLE") ||
+        (env_truthy("DW8_HEADLESS") && !env_truthy("DW8_VK_HEADLESS"))) {
         b.initialized = 1;
         b.active = 0;
         return 0;
-    }
-
-    b.sim_mode = env_truthy("DW8_Y700_SIM") || dw8_y700_sim_is_enabled();
-    if (b.sim_mode) {
-        const char *allow = std::getenv("DW8_Y700_ALLOWLIST");
-        dw8_y700_sim_init((allow && allow[0]) ? allow : "tools/sim/y700_vk_allowlist.txt");
     }
 
     if (!load_vulkan_loader(b.vk)) {
@@ -3090,7 +3005,7 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
         return 0;
     }
 
-    resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
+    resolve_guarded_vk_out_dims(b.out_width, b.out_height);
     b.bench_cpu_only = env_truthy("DW8_VK_BENCH_CPU_ONLY");
     b.fdm_requested = env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
 
@@ -3292,11 +3207,11 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
     std::unique_lock<std::recursive_mutex> lk(b.mtx);
     if (!b.active) return 0;
 
-    if (!b.sim_mode && width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
+    if (width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
         b.out_width = width;
         b.out_height = height;
     } else {
-        resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
+        resolve_guarded_vk_out_dims(b.out_width, b.out_height);
     }
     b.guest_bb_w = (width > 0u) ? width : 1920u;
     b.guest_bb_h = (height > 0u) ? height : 1200u;
@@ -3394,11 +3309,11 @@ int dw8_vk_d3d9_reset(uint32_t width, uint32_t height, uint32_t backbuf_fmt,
     }
     b.scene_touched_this_frame = 0;
     b.composite_touched_this_frame = 0;
-    if (!b.sim_mode && width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
+    if (width >= 640u && height >= 480u && env_truthy("DW8_VK_RESPECT_GUEST_SIZE")) {
         b.out_width = width;
         b.out_height = height;
     } else {
-        resolve_guarded_vk_out_dims(b.sim_mode != 0, b.out_width, b.out_height);
+        resolve_guarded_vk_out_dims(b.out_width, b.out_height);
     }
     compute_drs_dims(b.telemetry.drs_active ? b.drs_level : 0,
                      b.out_width, b.out_height, b.scene_width, b.scene_height);
@@ -3968,7 +3883,7 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
             dw8_spv_cache_header_t hdr{};
             std::memcpy(&hdr, raw.data(), sizeof(hdr));
             if (hdr.version == DW8_SPV_CACHE_VERSION &&
-                (hdr.driver_version == drv_ver || (b.sim_mode && hdr.driver_version == DW8_VK_DRIVER_VERSION))) {
+                (hdr.driver_version == drv_ver || hdr.driver_version == DW8_VK_DRIVER_VERSION)) {
                 size_t tbl_end = sizeof(hdr) + hdr.entry_count * sizeof(dw8_spv_cache_entry_t);
                 if (tbl_end <= sz) {
                     const auto *tbl = reinterpret_cast<const dw8_spv_cache_entry_t *>(raw.data() + sizeof(hdr));
@@ -4043,7 +3958,7 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
     char pso_name[64];
     std::snprintf(pso_name, sizeof(pso_name), "pso_manifest_0x%08X.dw8vk", drv_ver);
     fs::path pso_path = dir / pso_name;
-    if (!fs::is_regular_file(pso_path) && b.sim_mode) {
+    if (!fs::is_regular_file(pso_path)) {
         pso_path = dir / "pso_manifest_0x8034A01F.dw8vk";
     }
     if (fs::is_regular_file(pso_path)) {
@@ -4056,7 +3971,7 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
             if (check_magic(pso_raw.data(), pso_raw.size(), kPrewarmMagicDw8Vk)) {
                 uint32_t hdr[3] = {};
                 std::memcpy(hdr, pso_raw.data(), sizeof(hdr));
-                if (hdr[1] == drv_ver || (b.sim_mode && hdr[1] == DW8_VK_DRIVER_VERSION)) {
+                if (hdr[1] == drv_ver || hdr[1] == DW8_VK_DRIVER_VERSION) {
                     uint32_t cnt = hdr[2];
                     size_t pos = 12u;
                     if (pos + cnt * sizeof(PsoKey) <= sz) {
@@ -4088,7 +4003,7 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                         }
                         for (uint32_t k = 0; k < cnt; ++k) {
                             PsoKey pk = manifest_keys[k];
-                            if (b.sim_mode && hdr[1] == DW8_VK_DRIVER_VERSION && drv_ver != DW8_VK_DRIVER_VERSION &&
+                            if (hdr[1] == DW8_VK_DRIVER_VERSION && drv_ver != DW8_VK_DRIVER_VERSION &&
                                 pk.depth_format == static_cast<uint32_t>(VK_FORMAT_D24_UNORM_S8_UINT) &&
                                 b.depth_vk_fmt != VK_FORMAT_D24_UNORM_S8_UINT) {
                                 pk.depth_format = static_cast<uint32_t>(b.depth_vk_fmt);
@@ -4180,7 +4095,7 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
         }
         std::sort(keys.begin(), keys.end());
         if (!keys.empty()) {
-            const uint32_t spv_drv_ver = b.sim_mode ? DW8_VK_DRIVER_VERSION : drv_ver;
+            const uint32_t spv_drv_ver = drv_ver;
             dw8_spv_cache_header_t hdr{};
             hdr.magic = DW8_SPV_CACHE_MAGIC;
             hdr.version = DW8_SPV_CACHE_VERSION;
@@ -4277,17 +4192,6 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
     };
 
     write_manifest(drv_ver, merged_attrs);
-    if (b.sim_mode && drv_ver != DW8_VK_DRIVER_VERSION && !merged_attrs.empty()) {
-        std::unordered_map<PsoKey, std::vector<VertexAttrDesc>, PsoKeyHash> adreno_attrs;
-        for (const auto &kv : merged_attrs) {
-            PsoKey ak = kv.first;
-            if (ak.depth_format == static_cast<uint32_t>(b.depth_vk_fmt)) {
-                ak.depth_format = static_cast<uint32_t>(VK_FORMAT_D24_UNORM_S8_UINT);
-            }
-            adreno_attrs[ak] = kv.second;
-        }
-        write_manifest(DW8_VK_DRIVER_VERSION, adreno_attrs);
-    }
     return 1;
 }
 

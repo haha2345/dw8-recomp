@@ -33,7 +33,6 @@ extern int dw8_input_load_state_script(const char *path_or_inline) __attribute__
 #if defined(DW8_ENABLE_VK_ADRENO) && !defined(DW8_ENABLE_DXVK_NATIVE)
 #include "../runtime/vk_adreno/vk_adreno_backend.h"
 #endif
-#include "../runtime/sim/y700_sim.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "dw8_det_runtime.h"
 #include "dw8_mem_scan.h"
@@ -217,11 +216,7 @@ static void dw8_print_host_metrics(void) {
     }
 
     double rss_mb = dw8_get_peak_rss_mb();
-    if (dw8_y700_sim_is_enabled()) {
-        (void)dw8_y700_sim_check_rss_budget(rss_mb);
-    }
-    uint32_t total_sim_viol = dw8_y700_sim_get_violation_count();
-    if (vk_sim_viol > (uint64_t)total_sim_viol) total_sim_viol = (uint32_t)vk_sim_viol;
+    uint32_t total_sim_viol = (uint32_t)vk_sim_viol;
 
     /* Real-Y700 (TB323FU / Adreno 840) calibrated GPU ms & Board Watts estimate */
     double gpu_w[4], watts_w[4];
@@ -252,7 +247,7 @@ static void dw8_print_host_metrics(void) {
             "sim_viol=%u vuid=%llu depth_fmt=%u swap_imgs=%u ftz=%d cal_gpu_ms=%.2f cal_watts=%.2f\n",
             frames, rss_mb, avg_ms, p99_ms,
             total_sim_viol, (unsigned long long)vk_vuid,
-            depth_fmt, swap_imgs, dw8_y700_sim_is_ftz_enabled(),
+            depth_fmt, swap_imgs, 0,
             cal_gpu_ms, cal_watts);
     fflush(stderr);
 }
@@ -795,22 +790,18 @@ int main(int argc, char **argv) {
             dumps[i].path = dump_abs_paths[i];
         }
     }
-    const char *env_dump_frame = getenv("Y700_SIM_DUMP_FRAME");
-    if (!env_dump_frame || !env_dump_frame[0]) {
-        env_dump_frame = getenv("DW8_Y700_SIM_DUMP_FRAME");
-    }
+    const char *env_dump_frame = getenv("DW8_DUMP_FRAME");
     if (env_dump_frame && env_dump_frame[0] && env_dump_frame[0] != '/' && startup_cwd[0] != '\0') {
         snprintf(env_dump_abs, sizeof(env_dump_abs), "%s/%s", startup_cwd, env_dump_frame);
-        setenv("DW8_Y700_SIM_DUMP_FRAME", env_dump_abs, 1);
-        env_dump_frame = getenv("DW8_Y700_SIM_DUMP_FRAME");
+        setenv("DW8_DUMP_FRAME", env_dump_abs, 1);
+        env_dump_frame = getenv("DW8_DUMP_FRAME");
     }
     if (env_dump_frame && env_dump_frame[0] && num_dumps == 0) {
         dumps[num_dumps].frame = default_dump_frame;
         dumps[num_dumps].path  = env_dump_frame;
         num_dumps++;
     } else if (num_dumps > 0 && (!env_dump_frame || !env_dump_frame[0])) {
-        /* Propagate CLI --dump-frame path to vk_adreno when DW8_Y700_SIM_DUMP_FRAME is unset */
-        setenv("DW8_Y700_SIM_DUMP_FRAME", dumps[num_dumps - 1].path, 1);
+        setenv("DW8_DUMP_FRAME", dumps[num_dumps - 1].path, 1);
     }
 
     /* Single-threaded startup: cleanup orphan .tmp/.staging_* dirs & init observability */
@@ -844,15 +835,6 @@ int main(int argc, char **argv) {
     dw8_install_profiler_if_enabled();
     /* Registered before vk_adreno's atexit(dw8_vk_shutdown) so metrics print cleanly even on exit(0) */
     atexit(dw8_print_host_metrics);
-
-    const char *sim_on = getenv("Y700_SIM");
-    if (!sim_on || !sim_on[0]) sim_on = getenv("DW8_Y700_SIM");
-    if (sim_on && strcmp(sim_on, "0") != 0) {
-        const char *allow_p = getenv("Y700_SIM_ALLOWLIST");
-        if (!allow_p || !allow_p[0]) allow_p = getenv("DW8_Y700_SIM_ALLOWLIST");
-        dw8_y700_sim_init(allow_p);
-        dw8_y700_sim_apply_thread_fp_env();
-    }
 
     if (dw8_mem_init() != 0) {
         fprintf(stderr, "[host] Failed to initialize 4 GiB guest memory window\n");

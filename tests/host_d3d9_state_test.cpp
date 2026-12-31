@@ -419,7 +419,6 @@ int main(int argc, char **argv) {
 
     std::printf("=== M2.6b (WP-B5b): D3D9 StateBlock/Gamma/Reset, 2P Clear, Two-Sided Stencil & RT Snapshot Test ===\n");
 
-    setenv("DW8_Y700_SIM", "1", 1);
     setenv("DW8_VK_VALIDATION", "1", 1);
     setenv("DW8_VK_GAMMA_LUT", "1", 1);
     setenv("DW8_VK_RT_SNAPSHOT", "1", 1);
@@ -1839,7 +1838,7 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(vuids),
                 static_cast<unsigned long long>(tel.sim_violations));
     CHECK_M26B(vuids == 0ULL, "Khronos VVL VUID == 0");
-    CHECK_M26B(tel.sim_violations == 0ULL, "Y700_SIM VIOLATION == 0");
+    CHECK_M26B(tel.sim_violations == 0ULL, "Zero Vulkan guard violations");
     CHECK_M26B(dw8_d3d9_get_glyph_tagged_count() == 0u, "Frozen 32B COM header zero glyph collisions");
     CHECK_M26B(cpu.esp == esp0, "Exact guest ESP balance preserved");
 

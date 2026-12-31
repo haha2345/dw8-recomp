@@ -26,17 +26,6 @@
 /* Stub for mem.h global referenced by y700_glyphs.c */
 uint8_t *g_dw8_mem_base = NULL;
 
-/* Minimal sim-kit stubs so ASan/TSan instrument 100% of linked code */
-int dw8_y700_sim_is_enabled(void) { return 0; }
-int dw8_y700_sim_get_topology(int *p, int *c, uint32_t *pm, uint32_t *cm, unsigned long *pf, unsigned long *cf) {
-    (void)p; (void)c; (void)pm; (void)cm; (void)pf; (void)cf;
-    return -1;
-}
-int dw8_y700_sim_read_sysfs(const char *path, char *out, size_t cap) {
-    (void)path; (void)out; (void)cap;
-    return -1;
-}
-
 static int32_t rd_i32_le(const uint8_t *p) {
     int32_t v = 0;
     memcpy(&v, p, sizeof(v));

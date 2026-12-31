@@ -696,13 +696,6 @@ static bool ensure_depth_snapshot_ready(AdrenoBackend &b, TextureObj &ds) {
                                VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
         }
         ivci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-            int viol = dw8_y700_sim_check_depth_view_swizzle(
-                ivci.subresourceRange.aspectMask,
-                ivci.components.r, ivci.components.g,
-                ivci.components.b, ivci.components.a);
-            if (viol != 0) b.telemetry.sim_violations++;
-        }
         if (b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &ds.depth_copy_view) != VK_SUCCESS) {
             b.vk.pfn_vkDestroyImage(b.device, ds.depth_copy_img, nullptr);
             b.vk.pfn_vkFreeMemory(b.device, ds.depth_copy_mem, nullptr);
@@ -836,11 +829,6 @@ static bool ensure_color_rt_snapshot_ready(AdrenoBackend &b, TextureObj &rt) {
         }
         VkMemoryRequirements mr{};
         b.vk.pfn_vkGetImageMemoryRequirements(b.device, rt.color_copy_img, &mr);
-        if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-            if (dw8_y700_sim_check_alloc_size(static_cast<uint64_t>(mr.size)) != 0) {
-                b.telemetry.sim_violations++;
-            }
-        }
         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         mai.allocationSize = mr.size;
         mai.memoryTypeIndex = find_memory_type_exact(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b.mem_type_dev_local);
@@ -2554,15 +2542,9 @@ void end_rendering_if_active(AdrenoBackend &b) {
 
 uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t bytes, VkBuffer *out_buf) {
     FrameSync &fs = b.frames[b.cur_frame];
-    const VkDeviceSize min_sim_align = b.sim_mode ? DW8_Y700_MIN_UBO_OFFSET_ALIGN : 64u;
     const uint32_t align = static_cast<uint32_t>(
-        std::max<VkDeviceSize>(min_sim_align, b.phys_props.limits.minUniformBufferOffsetAlignment));
+        std::max<VkDeviceSize>(64u, b.phys_props.limits.minUniformBufferOffsetAlignment));
     uint32_t off = (fs.dyn_ubo_cursor + align - 1u) & ~(align - 1u);
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        if (dw8_y700_sim_check_ubo_slice(off, bytes) != 0) {
-            b.telemetry.sim_violations++;
-        }
-    }
     if (off + bytes <= fs.dyn_ubo_cap && fs.dyn_ubo_ptr && fs.dyn_ubo_buf != VK_NULL_HANDLE) {
         if (data && bytes > 0) std::memcpy(fs.dyn_ubo_ptr + off, data, bytes);
         fs.dyn_ubo_cursor = off + bytes;
@@ -3466,7 +3448,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         }
     }
     if (b.dump_frames.empty()) {
-        const char *env_dump = std::getenv("DW8_Y700_SIM_DUMP_FRAME");
+        const char *env_dump = std::getenv("DW8_DUMP_FRAME");
         if (env_dump && env_dump[0]) {
             dump_paths.emplace_back(env_dump);
         }
@@ -3708,7 +3690,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
 
     if (dump_buf != VK_NULL_HANDLE) {
         const uint32_t max_dump_waits =
-            (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || b.sim_mode) ? 15u : 2u;
+            (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? 15u : 2u;
         VkResult dump_wr = VK_TIMEOUT;
         for (uint32_t wi = 0; wi < max_dump_waits && dump_wr == VK_TIMEOUT; ++wi) {
             dump_wr = b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
@@ -3732,7 +3714,17 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
                     rgba[i * 4 + 3] = bgra[i * 4 + 3];
                 }
                 for (const auto &dp : dump_paths) {
-                    dw8_y700_sim_dump_ppm(dp.c_str(), src_img->width, src_img->height, rgba.data(), src_img->width * 4u);
+                    if (FILE *fp = std::fopen(dp.c_str(), "wb")) {
+                        std::fprintf(fp, "P6\n%u %u\n255\n", src_img->width, src_img->height);
+                        std::vector<uint8_t> rgb(px_cnt * 3u);
+                        for (size_t i = 0; i < px_cnt; ++i) {
+                            rgb[i * 3 + 0] = rgba[i * 4 + 0];
+                            rgb[i * 3 + 1] = rgba[i * 4 + 1];
+                            rgb[i * 3 + 2] = rgba[i * 4 + 2];
+                        }
+                        std::fwrite(rgb.data(), 1, rgb.size(), fp);
+                        std::fclose(fp);
+                    }
                 }
                 std::fprintf(stderr,
                              "[vk_adreno] Frame #%u telemetry: rt=%ux%u rt3d=%ux%u drs=%d pso_hits=%llu pso_misses=%llu prewarm_pso=%llu rs194=%u depth_dc=%llu dram_saved_mb=%.2f fdm=%d cpu_only=%d vuid=%llu sim_viol=%llu\n",
@@ -3778,7 +3770,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         }
     }
     if (!b.pacer_inited || b.pacer.has_display_timing != static_cast<uint8_t>(b.has_display_timing ? 1u : 0u)) {
-        dw8_present_pacer_init(&b.pacer, refresh_ns, 2u, b.has_display_timing, b.sim_mode);
+        dw8_present_pacer_init(&b.pacer, refresh_ns, 2u, b.has_display_timing, 0);
         b.pacer_inited = true;
     } else if (refresh_ns > 0ULL) {
         b.pacer.refresh_ns = refresh_ns;
@@ -4284,7 +4276,7 @@ int dw8_vk_get_render_target_data(uint32_t rt_surf_id, void *dst_pixels,
         VkResult wait_rc = VK_ERROR_DEVICE_LOST;
         if (sub_rc == VK_SUCCESS) {
             const uint32_t max_rb_waits =
-                (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || b.sim_mode) ? 15u : 2u;
+                (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? 15u : 2u;
             wait_rc = VK_TIMEOUT;
             for (uint32_t wi = 0; wi < max_rb_waits && wait_rc == VK_TIMEOUT; ++wi) {
                 wait_rc = b.vk.pfn_vkWaitForFences(b.device, 1, &fs.in_flight, VK_TRUE, kFenceTimeoutNs);
@@ -4336,7 +4328,7 @@ int dw8_vk_get_render_target_data(uint32_t rt_surf_id, void *dst_pixels,
         if (rt->rb_latest_completed_slot != rt->rb_latest_submitted_slot) {
             FrameSync &sfs = b.frames[sub_slot];
             const uint32_t max_rb_waits =
-                (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || b.sim_mode) ? 15u : 2u;
+                (b.phys_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? 15u : 2u;
             VkResult wr = VK_TIMEOUT;
             for (uint32_t wi = 0; wi < max_rb_waits && wr == VK_TIMEOUT; ++wi) {
                 wr = b.vk.pfn_vkWaitForFences(b.device, 1, &sfs.in_flight, VK_TRUE, kFenceTimeoutNs);
@@ -5005,10 +4997,6 @@ int dw8_vk_upload_texture_level(uint32_t tex_id, uint32_t level, const void *pix
                                     static_cast<uint32_t>(copies.size()), copies.data());
 
     /* QFOT release barrier: strictly VK_PIPELINE_STAGE_2_TRANSFER_BIT, zero Graphics bits */
-    if (b.sim_mode && dw8_y700_sim_is_enabled()) {
-        int viol = dw8_y700_sim_check_qfot_barrier(1u, 0u, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0u);
-        if (viol != 0) b.telemetry.sim_violations += (viol < 0 ? 1ULL : static_cast<uint64_t>(viol));
-    }
     VkImageMemoryBarrier2 rel{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     rel.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     rel.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;

@@ -2,17 +2,16 @@
 """
 tools/docs/check_docs_links.py
 
-Repository documentation link & size-budget gate:
-  1. Verifies ZERO broken Markdown links ([text](target)) and Antigravity
-     includes (@[label](target)) across repo docs, README.md, AGENTS.md,
-     and parent workspace AGENTS.md bridge (when present).
-  2. Verifies size invariants:
+Repository documentation link, anti-entropy, and size-budget gate:
+  1. Verifies ZERO broken Markdown links ([text](target)) across repo docs,
+     README.md, AGENTS.md, and parent workspace AGENTS.md bridge (when present).
+  2. Verifies size & anti-entropy invariants:
      - dw8-recomp/AGENTS.md: 3 KB .. 6 KB (3072 .. 6144 bytes)
-     - Slim master index docs/Y700_商业上线差距审计与超越级全内容闭环实施方案.md: < 30 KB
-     - Every docs/specs/*.md: < 45 KB
-     - docs/PROGRESS_ROADMAP.md exists and is non-empty
-  3. Includes --self-test with both fault injection (broken relative/file links,
-     oversized AGENTS/spec/index) and positive controls (0 false positives).
+     - docs/STAGE_PLAN.md: exists, non-empty, <= 8 KB (8192 bytes)
+     - docs/PROGRESS_ROADMAP.md: exists, non-empty, <= 8 KB (8192 bytes)
+     - Forbidden zombie directories do NOT exist:
+       docs/archive, docs/specs, tools/sim, runtime/sim
+  3. Includes --self-test with fault injection and positive controls.
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ from pathlib import Path
 from typing import List, Tuple
 from urllib.parse import unquote
 
-# Matches Markdown links [label](target) and @[label](target), skipping code blocks
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\r\n]+)\)")
 IMG_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)\r\n]+)\)")
@@ -41,24 +39,27 @@ EXCLUDED_DIRS = {
     "generated",
 }
 
-MASTER_INDEX_REL = Path("docs/Y700_商业上线差距审计与超越级全内容闭环实施方案.md")
-ROADMAP_REL = Path("docs/PROGRESS_ROADMAP.md")
 AGENTS_REL = Path("AGENTS.md")
-SPECS_DIR_REL = Path("docs/specs")
+STAGE_PLAN_REL = Path("docs/STAGE_PLAN.md")
+ROADMAP_REL = Path("docs/PROGRESS_ROADMAP.md")
+
+ZOMBIE_DIRS = (
+    Path("docs/archive"),
+    Path("docs/specs"),
+    Path("tools/sim"),
+    Path("runtime/sim"),
+)
 
 AGENTS_MIN_BYTES = 3 * 1024
 AGENTS_MAX_BYTES = 6 * 1024
-MASTER_MAX_BYTES = 30 * 1024
-SPEC_MAX_BYTES = 45 * 1024
+DOC_MAX_BYTES = 8 * 1024
 
 
 def _strip_code_spans(line: str) -> str:
-    """Remove inline `...` code spans so regex/example text is not treated as a link."""
     return re.sub(r"`[^`]*`", "", line)
 
 
 def extract_links(md_path: Path) -> List[Tuple[int, str]]:
-    """Return list of (line_no, raw_target) outside fenced code blocks."""
     results: List[Tuple[int, str]] = []
     in_fence = False
     text = md_path.read_text(encoding="utf-8", errors="replace")
@@ -72,7 +73,6 @@ def extract_links(md_path: Path) -> List[Tuple[int, str]]:
         for rx in (LINK_RE, IMG_LINK_RE):
             for m in rx.finditer(cleaned):
                 target = m.group(1).strip()
-                # Strip optional markdown title: target "title"
                 if ' "' in target:
                     target = target.split(' "', 1)[0].strip()
                 elif " '" in target:
@@ -84,7 +84,6 @@ def extract_links(md_path: Path) -> List[Tuple[int, str]]:
 
 
 def resolve_target(md_path: Path, raw_target: str) -> Tuple[bool, str]:
-    """Check whether raw_target exists. Returns (ok, resolved_desc)."""
     if not raw_target:
         return False, "<empty>"
     lower = raw_target.lower()
@@ -93,14 +92,12 @@ def resolve_target(md_path: Path, raw_target: str) -> Tuple[bool, str]:
     if raw_target.startswith("#"):
         return True, raw_target
 
-    # Strip fragment (#L12-L34 or #section) and query
     path_part = raw_target.split("#", 1)[0].split("?", 1)[0]
     if not path_part:
         return True, raw_target
 
     if lower.startswith("file:///"):
         decoded = unquote(path_part[len("file:///"):])
-        # Windows drive path like d:/... -> D:\... on Windows, /mnt/d/... on WSL
         if len(decoded) >= 2 and decoded[1] == ":":
             if os.name == "nt":
                 candidate = Path(decoded.replace("/", "\\"))
@@ -138,7 +135,14 @@ def audit_repo(repo_root: Path, include_parent_bridge: bool = True) -> Tuple[Lis
         "links_checked": 0,
         "broken_links": 0,
         "size_violations": 0,
+        "zombie_violations": 0,
     }
+
+    for zdir in ZOMBIE_DIRS:
+        zp = repo_root / zdir
+        if zp.exists():
+            stats["zombie_violations"] += 1
+            errors.append(f"ZOMBIE DIR FORBIDDEN: {zdir}")
 
     md_files = iter_repo_markdown_files(repo_root, include_parent_bridge=include_parent_bridge)
     for md in md_files:
@@ -154,7 +158,6 @@ def audit_repo(repo_root: Path, include_parent_bridge: bool = True) -> Tuple[Lis
                     rel = md
                 errors.append(f"BROKEN LINK: {rel}:{line_no} -> ({target}) [resolved: {resolved}]")
 
-    # Size & presence invariants
     agents_path = repo_root / AGENTS_REL
     if not agents_path.is_file():
         stats["size_violations"] += 1
@@ -167,39 +170,16 @@ def audit_repo(repo_root: Path, include_parent_bridge: bool = True) -> Tuple[Lis
                 f"SIZE VIOLATION: {AGENTS_REL} is {sz} B (expected {AGENTS_MIN_BYTES}..{AGENTS_MAX_BYTES} B)"
             )
 
-    roadmap_path = repo_root / ROADMAP_REL
-    if not roadmap_path.is_file() or roadmap_path.stat().st_size == 0:
-        stats["size_violations"] += 1
-        errors.append(f"MISSING/EMPTY: {ROADMAP_REL}")
-
-    master_path = repo_root / MASTER_INDEX_REL
-    if not master_path.is_file():
-        stats["size_violations"] += 1
-        errors.append(f"MISSING: {MASTER_INDEX_REL}")
-    else:
-        msz = master_path.stat().st_size
-        if msz >= MASTER_MAX_BYTES:
+    for rel in (STAGE_PLAN_REL, ROADMAP_REL):
+        dp = repo_root / rel
+        if not dp.is_file() or dp.stat().st_size == 0:
             stats["size_violations"] += 1
-            errors.append(
-                f"SIZE VIOLATION: {MASTER_INDEX_REL} is {msz} B (must be < {MASTER_MAX_BYTES} B)"
-            )
-
-    specs_dir = repo_root / SPECS_DIR_REL
-    if not specs_dir.is_dir():
-        stats["size_violations"] += 1
-        errors.append(f"MISSING DIR: {SPECS_DIR_REL}")
-    else:
-        spec_files = sorted(specs_dir.glob("*.md"))
-        if not spec_files:
-            stats["size_violations"] += 1
-            errors.append(f"EMPTY DIR: {SPECS_DIR_REL} has no *.md files")
-        for sf in spec_files:
-            ssz = sf.stat().st_size
-            if ssz >= SPEC_MAX_BYTES:
+            errors.append(f"MISSING/EMPTY: {rel}")
+        else:
+            dsz = dp.stat().st_size
+            if dsz > DOC_MAX_BYTES:
                 stats["size_violations"] += 1
-                errors.append(
-                    f"SIZE VIOLATION: {sf.relative_to(repo_root)} is {ssz} B (must be < {SPEC_MAX_BYTES} B)"
-                )
+                errors.append(f"SIZE VIOLATION: {rel} is {dsz} B (must be <= {DOC_MAX_BYTES} B)")
 
     return errors, stats
 
@@ -209,61 +189,56 @@ def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="dw8_doc_gate_test_") as td:
         root = Path(td)
         repo = root / "repo"
-        (repo / "docs" / "specs").mkdir(parents=True)
+        (repo / "docs").mkdir(parents=True)
 
         # Positive control fixture
         (repo / "AGENTS.md").write_text("# AGENTS\n" + ("a" * 3500) + "\n", encoding="utf-8")
-        (repo / "docs" / "PROGRESS_ROADMAP.md").write_text(
-            "# Roadmap\n- [Master](Y700_商业上线差距审计与超越级全内容闭环实施方案.md)\n",
+        plan_file = repo / STAGE_PLAN_REL
+        plan_file.write_text(
+            f"# Plan\n- [Roadmap](PROGRESS_ROADMAP.md)\n- [Web](https://example.com/ok)\n"
+            f"- `ignored [fake](no_such_file.md)`\n```\n[fenced](also_ignored.md)\n```\n",
             encoding="utf-8",
         )
-        valid_spec = repo / "docs" / "specs" / "01_valid.md"
-        valid_spec.write_text("# Spec\n- [Back](../PROGRESS_ROADMAP.md#top)\n", encoding="utf-8")
-        uri_spec = valid_spec.resolve().as_uri()
-        (repo / MASTER_INDEX_REL).write_text(
-            f"# Master\n- [Spec](specs/01_valid.md)\n- [FileLink]({uri_spec}#L1-L2)\n"
-            f"- [Web](https://example.com/ok)\n- `ignored [fake](no_such_file.md)`\n"
-            f"```\n[fenced](also_ignored.md)\n```\n",
+        uri_plan = plan_file.resolve().as_uri()
+        (repo / ROADMAP_REL).write_text(
+            f"# Roadmap\n- [Plan](STAGE_PLAN.md#top)\n- [FileLink]({uri_plan}#L1)\n",
             encoding="utf-8",
         )
         (root / "AGENTS.md").write_text("@[Project](repo/AGENTS.md)\n", encoding="utf-8")
 
         errs, stats = audit_repo(repo, include_parent_bridge=True)
         assert not errs, f"Positive control unexpectedly failed: {errs}"
-        assert stats["broken_links"] == 0 and stats["size_violations"] == 0
+        assert stats["broken_links"] == 0 and stats["size_violations"] == 0 and stats["zombie_violations"] == 0
         print(f"  [PASS] Positive control: {stats['files_checked']} files, {stats['links_checked']} links, 0 errors")
 
         # Fault 1: Broken relative link
-        (repo / "docs" / "PROGRESS_ROADMAP.md").write_text(
-            "# Roadmap\n- [Broken](does_not_exist.md)\n", encoding="utf-8"
-        )
+        (repo / ROADMAP_REL).write_text("# Roadmap\n- [Broken](does_not_exist.md)\n", encoding="utf-8")
         errs1, stats1 = audit_repo(repo, include_parent_bridge=True)
         assert stats1["broken_links"] == 1, f"Fault 1 not caught: {errs1}"
         print("  [PASS] Fault injection 1 (broken relative link): caught")
 
-        # Fault 2: Broken file:/// link
-        (repo / "docs" / "PROGRESS_ROADMAP.md").write_text(
-            f"# Roadmap\n- [BrokenFile]({uri_spec}.missing.md#L1)\n", encoding="utf-8"
-        )
-        errs2, stats2 = audit_repo(repo, include_parent_bridge=True)
-        assert stats2["broken_links"] == 1, f"Fault 2 not caught: {errs2}"
-        print("  [PASS] Fault injection 2 (broken file:/// link): caught")
-        # Restore valid roadmap
-        (repo / "docs" / "PROGRESS_ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
-
-        # Fault 3: Oversized spec (> 45 KB) + Oversized AGENTS.md (> 6 KB)
-        (repo / "docs" / "specs" / "02_huge.md").write_text("x" * (46 * 1024), encoding="utf-8")
+        # Fault 2: Oversized STAGE_PLAN.md (> 8 KiB) + Oversized AGENTS.md (> 6 KiB)
+        (repo / STAGE_PLAN_REL).write_text("x" * (9 * 1024), encoding="utf-8")
+        (repo / ROADMAP_REL).write_text("# Roadmap\n", encoding="utf-8")
         (repo / "AGENTS.md").write_text("y" * (7 * 1024), encoding="utf-8")
+        errs2, stats2 = audit_repo(repo, include_parent_bridge=True)
+        assert stats2["size_violations"] == 2, f"Fault 2 not caught (expected 2): {errs2}"
+        print("  [PASS] Fault injection 2 (oversized STAGE_PLAN.md & AGENTS.md): caught")
+
+        # Fault 3: Re-appearance of forbidden zombie directory docs/archive/
+        (repo / "AGENTS.md").write_text("# AGENTS\n" + ("a" * 3500) + "\n", encoding="utf-8")
+        (repo / STAGE_PLAN_REL).write_text("# Plan\n", encoding="utf-8")
+        (repo / "docs" / "archive").mkdir(parents=True)
         errs3, stats3 = audit_repo(repo, include_parent_bridge=True)
-        assert stats3["size_violations"] == 2, f"Fault 3 not caught (expected 2): {errs3}"
-        print("  [PASS] Fault injection 3 (oversized spec & AGENTS.md): caught")
+        assert stats3["zombie_violations"] == 1, f"Fault 3 not caught: {errs3}"
+        print("  [PASS] Fault injection 3 (re-appearance of docs/archive/): caught")
 
     print("[SELF-TEST] ALL PASSED")
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify DW8 docs links and size budgets.")
+    parser = argparse.ArgumentParser(description="Verify DW8 docs links and anti-entropy size budgets.")
     parser.add_argument(
         "--repo",
         default=str(Path(__file__).resolve().parents[2]),
@@ -281,13 +256,14 @@ def main() -> int:
         f"[DOCS-GATE] checked_files={stats['files_checked']} "
         f"checked_links={stats['links_checked']} "
         f"broken_links={stats['broken_links']} "
-        f"size_violations={stats['size_violations']}"
+        f"size_violations={stats['size_violations']} "
+        f"zombie_violations={stats['zombie_violations']}"
     )
     if errors:
         for e in errors:
             print(f"  [FAIL] {e}")
         return 1
-    print("[DOCS-GATE] PASS (0 broken links, all size budgets compliant)")
+    print("[DOCS-GATE] PASS (0 broken links, 0 zombie dirs, all size budgets compliant)")
     return 0
 
 

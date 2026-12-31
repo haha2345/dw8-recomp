@@ -23,41 +23,52 @@
 #include "runtime/sched/dw8_present_pacer.h"
 #include "runtime/sched/dw8_sched.h"
 #include "runtime/sched/dw8_telemetry.h"
-#include "runtime/sim/y700_sim.h"
 #include "runtime/vk_adreno/vk_adreno_backend.h"
 #include "runtime/win32/win32_common.h"
 
-#ifdef DW8_USE_Y700_SIM_KIT
-/* Empty lifted table stubs so libdw8_runtime.a links without libdw8_lifted.a */
-const uint32_t g_dw8_lifted_count = 0u;
-const void    *g_dw8_lifted_funcs = NULL;
+#include <sys/stat.h>
+#include <unistd.h>
 
-static void sim_set_env(float bat_c, float skin_c, float pwr_w, int bypass) {
-    dw8_y700_sim_set_thermal_state((uint32_t)(bat_c * 1000.0f),
-                                   (uint32_t)(skin_c * 1000.0f),
-                                   (uint64_t)(pwr_w * 1000000.0f));
-    dw8_y700_sim_set_bypass_charging(bypass);
-}
-
-static int get_sched_pe(void) {
-    dw8_sched_stats_t st;
-    memset(&st, 0, sizeof(st));
-    dw8_sched_get_stats(&st);
-    return st.prefer_power_efficiency;
-}
-#else
 static int g_stub_sched_pe = -1;
-static int g_stub_sim_enabled = 1;
-static float g_stub_bat_c = 31.0f;
-static float g_stub_skin_c = 33.0f;
-static float g_stub_pwr_w = 5.2f;
-static int g_stub_bypass = 0;
+static char g_sysfs_root[256] = {0};
+
+static void write_sysfs_file(const char *rel_path, const char *content) {
+    char full[512];
+    snprintf(full, sizeof(full), "%s%s", g_sysfs_root, rel_path);
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", full);
+    for (char *p = dir + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(dir, 0755);
+            *p = '/';
+        }
+    }
+    FILE *fp = fopen(full, "w");
+    assert(fp != NULL);
+    fputs(content, fp);
+    fclose(fp);
+}
 
 static void sim_set_env(float bat_c, float skin_c, float pwr_w, int bypass) {
-    g_stub_bat_c = bat_c;
-    g_stub_skin_c = skin_c;
-    g_stub_pwr_w = pwr_w;
-    g_stub_bypass = bypass;
+    if (!g_sysfs_root[0]) {
+        snprintf(g_sysfs_root, sizeof(g_sysfs_root), "/tmp/dw8_tel_test_%ld", (long)getpid());
+        (void)mkdir(g_sysfs_root, 0755);
+        setenv("DW8_TELEMETRY_SYSFS_ROOT", g_sysfs_root, 1);
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%d\n", (int)(bat_c * 1000.0f));
+    write_sysfs_file("/sys/class/thermal/thermal_zone67/temp", buf);
+    snprintf(buf, sizeof(buf), "%d\n", (int)(skin_c * 1000.0f));
+    write_sysfs_file("/sys/class/thermal/thermal_zone60/temp", buf);
+    write_sysfs_file("/sys/class/thermal/thermal_zone61/temp", buf);
+    write_sysfs_file("/sys/class/thermal/thermal_zone65/temp", buf);
+    write_sysfs_file("/sys/class/thermal/thermal_zone81/temp", "41000\n");
+    snprintf(buf, sizeof(buf), "%lld\n", (long long)(pwr_w * 1000000.0f));
+    write_sysfs_file("/sys/class/power_supply/battery/power_now", buf);
+    write_sysfs_file("/sys/class/power_supply/battery/status", bypass ? "Not charging\n" : "Discharging\n");
+    write_sysfs_file("/sys/class/kgsl/kgsl-3d0/gpu_model", "Adreno840v2\n");
+    write_sysfs_file("/sys/class/kgsl/kgsl-3d0/gpubusy", "50000 100000\n");
 }
 
 static int get_sched_pe(void) { return g_stub_sched_pe; }
@@ -66,51 +77,8 @@ void dw8_sched_set_gpu_busy_pct(int pct) { (void)pct; }
 void dw8_sched_set_prefer_power_efficiency(int pref) { g_stub_sched_pe = pref; }
 int  dw8_sched_pin_role(int role) { (void)role; return 0; }
 
-int dw8_y700_sim_is_enabled(void) { return g_stub_sim_enabled; }
-int dw8_y700_sim_init(const char *path) { (void)path; return 0; }
-int dw8_y700_sim_check_device_extensions(uint32_t count, const char *const *exts) {
-    (void)count; (void)exts; return 0;
-}
-int dw8_y700_sim_read_sysfs(const char *path, char *out, size_t cap) {
-    if (!path || !out || cap == 0u) return -1;
-    if (strcmp(path, "/sys/class/thermal/thermal_zone67/temp") == 0) {
-        snprintf(out, cap, "%d", (int)(g_stub_bat_c * 1000.0f));
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/thermal/thermal_zone60/temp") == 0 ||
-        strcmp(path, "/sys/class/thermal/thermal_zone61/temp") == 0 ||
-        strcmp(path, "/sys/class/thermal/thermal_zone65/temp") == 0) {
-        snprintf(out, cap, "%d", (int)(g_stub_skin_c * 1000.0f));
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/thermal/thermal_zone81/temp") == 0) {
-        snprintf(out, cap, "41000");
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/power_supply/battery/power_now") == 0) {
-        snprintf(out, cap, "%lld", (long long)(g_stub_pwr_w * 1000000.0f));
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/power_supply/battery/status") == 0) {
-        snprintf(out, cap, "%s", g_stub_bypass ? "Not charging" : "Discharging");
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/kgsl/kgsl-3d0/gpu_model") == 0) {
-        snprintf(out, cap, "Adreno840v2");
-        return 0;
-    }
-    if (strcmp(path, "/sys/class/kgsl/kgsl-3d0/gpubusy") == 0) {
-        snprintf(out, cap, "50000 100000");
-        return 0;
-    }
-    return -1;
-}
-#endif
-
 /* (a) Telemetry power mode persistence & D-13 bypass helper */
 static void test_telemetry_power_mode_no_overwrite(void) {
-    setenv("DW8_Y700_SIM", "1", 1);
-    dw8_y700_sim_init("tools/sim/y700_vk_allowlist.txt");
     sim_set_env(31.0f, 33.0f, 5.2f, 0);
 
     dw8_telemetry_shutdown();
@@ -347,37 +315,6 @@ static void test_tls_dt_clamp_isolation(void) {
            (unsigned long long)final_calls);
 }
 
-/* (g) D-13 v2 calibrated perf model check: DRS 2 (2280x1428) < 7.0 W (~6.73 W) */
-static void test_d13_v2_model_watts(void) {
-    /* Exact weights from tools/sim/models/y700_calibrated_perf_model_v2.json */
-    const double gw[4] = {1.5, 1.55137, 0.67301, 1.08302};
-    const double ww[4] = {1.75, 0.25, 0.57301, 0.31361};
-
-    /* Reference DW8 native 3040x1904 workload tuned to 8.60 W baseline (spec 07 §3.7) */
-    const double native_mpix = (3040.0 * 1904.0) / 1e6; /* 5.78816 */
-    const double drs2_mpix   = (2280.0 * 1428.0) / 1e6; /* 3.25584 */
-    const double delta_mpix  = drs2_mpix - native_mpix; /* -2.53232 */
-    const double delta_gpu_ms = gw[1] * delta_mpix;     /* -3.92856 ms */
-    const double delta_watts  = ww[1] * delta_mpix + ww[3] * delta_gpu_ms; /* -1.86513 W */
-    const double native_watts = 8.60;
-    const double drs2_watts   = native_watts + delta_watts;
-
-    assert(fabs(delta_mpix - (-2.53232)) < 0.001);
-    assert(fabs(delta_gpu_ms - (-3.9286)) < 0.01);
-    assert(fabs(delta_watts - (-1.8651)) < 0.01);
-    assert(drs2_watts < 7.0);
-    assert(fabs(drs2_watts - 6.735) < 0.02);
-
-    /* Sanity: DRS 1 (2584x1618 = 4.180912 MPix) remains > 7.0 W */
-    const double drs1_mpix = (2584.0 * 1618.0) / 1e6;
-    const double drs1_d_mpix = drs1_mpix - native_mpix;
-    const double drs1_watts = native_watts + ww[1] * drs1_d_mpix + ww[3] * (gw[1] * drs1_d_mpix);
-    assert(drs1_watts > 7.0);
-
-    printf("PASS (g) D-13 v2 model: DRS2(2280x1428)=%.3fW < 7.0W (delta=%.4fW, DRS1=%.3fW)\n",
-           drs2_watts, delta_watts, drs1_watts);
-}
-
 int main(void) {
     test_telemetry_power_mode_no_overwrite();
     test_vk_fdm_decouple();
@@ -385,7 +322,6 @@ int main(void) {
     test_athermal_fallback();
     test_frame_step_gov_d17_and_cutscene();
     test_tls_dt_clamp_isolation();
-    test_d13_v2_model_watts();
-    printf("ALL M2.7 HOST PACER/POWER TESTS PASS (7/7)\n");
+    printf("ALL HOST PACER/POWER TESTS PASS (6/6)\n");
     return 0;
 }

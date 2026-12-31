@@ -336,7 +336,8 @@ int run_test_uuid_flip_self_heal(const fs::path &base_tmp, uint32_t &out_drv_ver
     }
     CHECK_M24(write_synthetic_prewarm_dir(dir, shaders, keys, attrs), "seed t1 prewarm dir");
 
-    ::setenv("DW8_Y700_SIM", "1", 1);
+    ::setenv("DW8_VK_ENABLE_PREWARM", "1", 1);
+    ::setenv("DW8_PSO_USER_LEARNED", "1", 1);
     ::setenv("DW8_VK_VALIDATION", "1", 1);
     ::setenv("DW8_PSO_UUID_CHECK", "1", 1);
     ::setenv("DW8_PSO_PARALLEL_THREADS", "4", 1);
@@ -496,7 +497,8 @@ int run_test_parallel_speedup(const fs::path &base_tmp, double &out_ms1, double 
         clear_driver_cache_files();
         char tbuf[16];
         std::snprintf(tbuf, sizeof(tbuf), "%d", threads);
-        ::setenv("DW8_Y700_SIM", "1", 1);
+        ::setenv("DW8_VK_ENABLE_PREWARM", "1", 1);
+        ::setenv("DW8_PSO_USER_LEARNED", "1", 1);
         ::setenv("DW8_VK_VALIDATION", "1", 1);
         ::setenv("DW8_PSO_UUID_CHECK", "1", 1);
         ::setenv("DW8_PSO_PARALLEL_THREADS", tbuf, 1);
@@ -632,7 +634,8 @@ int run_test_user_learned_and_compaction(const fs::path &base_tmp,
     };
 
     /* Wave 1: Cold JIT learning into user_learned.dw8vk */
-    ::setenv("DW8_Y700_SIM", "1", 1);
+    ::setenv("DW8_VK_ENABLE_PREWARM", "1", 1);
+    ::setenv("DW8_PSO_USER_LEARNED", "1", 1);
     ::setenv("DW8_VK_VALIDATION", "1", 1);
     ::setenv("DW8_PSO_USER_LEARNED", "1", 1);
     ::setenv("DW8_PSO_PARALLEL_THREADS", "4", 1);

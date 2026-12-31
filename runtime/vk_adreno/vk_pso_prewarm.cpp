@@ -573,7 +573,7 @@ bool load_user_learned_psos(AdrenoBackend &b, const char *prewarm_dir,
             (ent.options_hash32 == 0u || ent.options_hash32 != expected_opt_hash32)) {
             continue;
         }
-        if (b.sim_mode && b.phys_props.driverVersion != DW8_VK_DRIVER_VERSION &&
+        if (b.phys_props.driverVersion != DW8_VK_DRIVER_VERSION &&
             (ent.key.depth_format == static_cast<uint32_t>(VK_FORMAT_D24_UNORM_S8_UINT) ||
              ent.key.depth_format == static_cast<uint32_t>(VK_FORMAT_D32_SFLOAT_S8_UINT)) &&
             ent.key.depth_format != static_cast<uint32_t>(b.depth_vk_fmt)) {
@@ -713,7 +713,6 @@ void *pso_spv_module_worker_entry(void *raw_arg) {
     (void)::pthread_setname_np(::pthread_self(), tname);
 #endif
     widen_worker_cpu_affinity_for_prewarm();
-    dw8_y700_sim_apply_thread_fp_env();
     dw8_x28_ensure_base();
 
     auto &items = *ctx.spv_items;
@@ -741,7 +740,6 @@ void *pso_compile_worker_entry(void *raw_arg) {
     (void)::pthread_setname_np(::pthread_self(), tname);
 #endif
     widen_worker_cpu_affinity_for_prewarm();
-    dw8_y700_sim_apply_thread_fp_env();
     dw8_x28_ensure_base();
 
     if (wi == 0u) {
@@ -909,8 +907,7 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
             std::vector<bool> started(spv_threads, false);
             pthread_attr_t attr;
             pthread_attr_init(&attr);
-            const size_t wstack = dw8_y700_sim_get_worker_stack_size();
-            if (wstack > 0u) (void)pthread_attr_setstacksize(&attr, wstack);
+            (void)pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
             for (uint32_t ti = 0u; ti < spv_threads; ++ti) {
                 args[ti] = PsoWorkerSlotArg{&spv_ctx, ti};
                 if (::pthread_create(&tids[ti], &attr, pso_spv_module_worker_entry, &args[ti]) == 0) {
@@ -1003,8 +1000,7 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
         std::vector<bool> started(eff_threads, false);
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        const size_t wstack = dw8_y700_sim_get_worker_stack_size();
-        if (wstack > 0u) (void)pthread_attr_setstacksize(&attr, wstack);
+        (void)pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
 
         for (uint32_t ti = 0u; ti < eff_threads; ++ti) {
             args[ti] = PsoWorkerSlotArg{&ctx, ti};

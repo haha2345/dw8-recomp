@@ -133,7 +133,7 @@ if(EXISTS "${DW8_REPO_ROOT}/tools/shader_lift/CMakeLists.txt")
 endif()
 
 # ---------------------------------------------------------------------------
-# 3. dw8-recomp runtime library (core, hooks, sim, Win32, vcomp, D3D9/vk_adreno, FAudio, video, SDL2 input)
+# 3. dw8-recomp runtime library (core, hooks, Win32, vcomp, D3D9/vk_adreno, FAudio, video, SDL2 input)
 #    ALL runtime TUs compile with -ffixed-x28 + ARMv9.2+nosve ISA flags.
 # ---------------------------------------------------------------------------
 if(DW8_LINK_RUNTIME)
@@ -142,7 +142,6 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/core/dispatch.c"
         "${DW8_RUNTIME_DIR}/core/pe_loader.c"
         "${DW8_RUNTIME_DIR}/hooks/dw8_hooks.c"
-        "${DW8_RUNTIME_DIR}/sim/y700_sim.c"
         "${DW8_RUNTIME_DIR}/win32/kernel32_shim.c"
         "${DW8_RUNTIME_DIR}/win32/archive_vfs.c"
         "${DW8_RUNTIME_DIR}/win32/user32_gdi32_shim.c"
@@ -171,7 +170,6 @@ if(DW8_LINK_RUNTIME)
     target_include_directories(dw8_runtime PUBLIC
         "${DW8_RUNTIME_DIR}/core"
         "${DW8_RUNTIME_DIR}/hooks"
-        "${DW8_RUNTIME_DIR}/sim"
         "${DW8_RUNTIME_DIR}/win32"
         "${DW8_RUNTIME_DIR}/d3d9_bridge"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/sal_compat"

@@ -11,7 +11,6 @@
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/hooks/dw8_hooks.h"
-#include "../runtime/sim/y700_sim.h"
 #include "../runtime/d3d9_bridge/ui_glyphs.h"
 #include "../runtime/win32/win32_common.h"
 #include "../runtime/win32/archive_vfs.h"

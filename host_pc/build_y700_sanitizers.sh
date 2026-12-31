@@ -104,30 +104,15 @@ ASAN_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sa
 build_and_archive "asan_ubsan" "${ASAN_FLAGS}"
 
 ASAN_CFLAGS="-std=c11 -O1 -g -fno-omit-frame-pointer -funsigned-char ${ASAN_FLAGS} ${BASE_INC} ${MOD_CFLAGS}"
-echo "[san:asan_ubsan] Compiling & linking y700_twin_selftest_asan_ubsan..."
-${CC} ${ASAN_CFLAGS} -c "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" -o "${SAN_ROOT}/asan_ubsan/obj/y700_twin_selftest.c.o"
-${CXX} ${ASAN_FLAGS} "${SAN_ROOT}/asan_ubsan/obj/y700_twin_selftest.c.o" \
-    "${SAN_ROOT}/asan_ubsan/libdw8_runtime_asan_ubsan.a" \
-    -o "${SAN_ROOT}/asan_ubsan/y700_twin_selftest_asan_ubsan" ${MOD_LIBS} -lpthread -lm -ldl -lz
-
 echo "[san:asan_ubsan] Compiling & linking smoke_test_asan_ubsan..."
 ${CC} ${ASAN_CFLAGS} -c "${REPO_ROOT}/host_pc/smoke_test.c" -o "${SAN_ROOT}/asan_ubsan/obj/smoke_test.c.o"
 ${CXX} ${ASAN_FLAGS} "${SAN_ROOT}/asan_ubsan/obj/smoke_test.c.o" \
     "${SAN_ROOT}/asan_ubsan/libdw8_runtime_asan_ubsan.a" \
     -o "${SAN_ROOT}/asan_ubsan/smoke_test_asan_ubsan" ${MOD_LIBS} -lpthread -lm -ldl -lz
 
-echo "[san:asan_ubsan] Running y700_twin_selftest_asan_ubsan..."
-ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:halt_on_error=1" \
-UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-DW8_Y700_SIM=1 \
-DW8_Y700_SIM_ALLOWLIST="${REPO_ROOT}/tools/sim/y700_vk_allowlist.txt" \
-    "${SAN_ROOT}/asan_ubsan/y700_twin_selftest_asan_ubsan" --no-vk-icd
-
 echo "[san:asan_ubsan] Running smoke_test_asan_ubsan..."
 ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:halt_on_error=1" \
 UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-DW8_Y700_SIM=1 \
-DW8_Y700_SIM_ALLOWLIST="${REPO_ROOT}/tools/sim/y700_vk_allowlist.txt" \
 DW8_VCOMP_THREADS=4 \
     "${SAN_ROOT}/asan_ubsan/smoke_test_asan_ubsan"
 
@@ -144,8 +129,6 @@ ${CXX} ${TSAN_FLAGS} "${SAN_ROOT}/tsan/obj/smoke_test.c.o" \
 
 echo "[san:tsan] Running smoke_test_tsan (4-thread VCOMP + SpscEncRing)..."
 TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:report_thread_leaks=0" \
-DW8_Y700_SIM=1 \
-DW8_Y700_SIM_ALLOWLIST="${REPO_ROOT}/tools/sim/y700_vk_allowlist.txt" \
 DW8_VCOMP_THREADS=4 \
     "${SAN_ROOT}/tsan/smoke_test_tsan"
 

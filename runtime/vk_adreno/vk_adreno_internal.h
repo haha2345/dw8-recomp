@@ -17,7 +17,6 @@
 #include "../ktgl_hook/ktgl_hook.h"
 #include "../sched/dw8_frame_step_gov.h"
 #include "../sched/dw8_present_pacer.h"
-#include "../sim/y700_sim.h"
 
 #include <atomic>
 #include <chrono>
@@ -771,7 +770,6 @@ struct AdrenoBackend {
     std::recursive_mutex mtx;
     int initialized = 0;
     int active = 0;
-    int sim_mode = 0;
     int headless_offscreen = 0;
 
     VkDispatch vk{};

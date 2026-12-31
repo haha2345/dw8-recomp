@@ -5,8 +5,7 @@
  * Compiled with NDK 28.2.13676358 aarch64-linux-android29-clang -static
  * -flto=thin -fprofile-generate=... using identical ARMv9.2-A+nosve +
  * -ffixed-x28 flags as libdw8recomp.so, and executed under /usr/bin/qemu-aarch64
- * with DW8_Y700_SIM=1 against DW8_RP6_Test/DW8 to emit .profraw ->
- * build/pgo/dw8_y700_sim.profdata.
+ * against DW8_Canonical to emit .profraw -> build/pgo/dw8_pgo.profdata.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -16,7 +15,6 @@
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/hooks/dw8_hooks.h"
-#include "../runtime/sim/y700_sim.h"
 #include "../runtime/win32/win32_common.h"
 #include "../runtime/win32/archive_vfs.h"
 #include "../runtime/win32/seh_unwinder.h"
@@ -302,12 +300,10 @@ int main(int argc, char **argv) {
         input_script = "40:SPACE:6,90:SPACE:6,140:RETURN:6,190:RETURN:6,225:RETURN:6";
     }
 
-    /* Enable Y700 digital twin in headless simulation mode (no desktop ICD needed under qemu-aarch64) */
-    setenv("DW8_Y700_SIM", "1", 0);
+    /* Pure headless CPU PGO harness (skip desktop Vulkan ICD under qemu-aarch64) */
     setenv("DW8_HEADLESS", "1", 0);
     setenv("DW8_SKIP_MOVIES", "1", 0);
     setenv("DW8_VCOMP_THREADS", "4", 0);
-    dw8_y700_sim_init(getenv("DW8_Y700_SIM_ALLOWLIST"));
 
     if (dw8_mem_init() != 0) {
         fprintf(stderr, "[pgo_harness] dw8_mem_init() failed\n");

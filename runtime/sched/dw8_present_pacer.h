@@ -58,7 +58,7 @@ dw8_pacer_mode_t dw8_present_pacer_parse_mode(const char *mode_str);
 dw8_pacer_mode_t dw8_present_pacer_env_mode(void);
 const char      *dw8_present_pacer_mode_name(dw8_pacer_mode_t mode);
 
-/* Read DW8_Y700_SIM ("1" -> 1, else 0). */
+/* Legacy stub (returns 0; y700_sim retired). */
 int dw8_present_pacer_env_sim_mode(void);
 
 /*

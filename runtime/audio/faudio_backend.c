@@ -1475,8 +1475,8 @@ uint32_t dw8_faudio_engine_initialize(uint32_t guest_obj, uint32_t flags, uint32
     if (!eng) return DW8_E_FAIL;
     if (already) return DW8_S_OK;
 
-    const int force_fast_audio = (getenv("DW8_Y700_SIM_FAST_AUDIO") &&
-                                  strcmp(getenv("DW8_Y700_SIM_FAST_AUDIO"), "0") != 0);
+    const int force_fast_audio = (getenv("DW8_FAST_AUDIO") &&
+                                  strcmp(getenv("DW8_FAST_AUDIO"), "0") != 0);
     if (force_fast_audio) {
         setenv("SDL_AUDIO_SAMPLES", "192", 1); /* Y700 AudioOut_D FastMixer 4.0ms quantum @ 48kHz */
     }
@@ -1632,13 +1632,16 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
     FAudio *eng = lookup_engine(guest_engine, 1);
     if (!eng) return DW8_E_FAIL;
 
-    /* Y700 AAudio native baseline: always default/pin to 48 kHz stereo under DW8_Y700_SIM=1 */
+    /* Y700 AAudio native baseline: default to 48 kHz stereo on Android */
     if (channels == 0u) channels = 2u;
-    if (sample_rate == 0u ||
+    if (sample_rate == 0u
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
-        faudio_det_active() ||
+        || faudio_det_active()
 #endif
-        (getenv("DW8_Y700_SIM") && strcmp(getenv("DW8_Y700_SIM"), "0") != 0)) {
+#ifdef __ANDROID__
+        || 1
+#endif
+    ) {
         sample_rate = 48000u;
     }
 

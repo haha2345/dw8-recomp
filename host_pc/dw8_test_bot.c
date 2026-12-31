@@ -894,15 +894,9 @@ void dw8_cheat_tick(uint32_t frame) {
          * frame, and re-anchor Launch.exe's writable primary LCG (0x00AAF1B4) deterministically
          * at the start of each pre-dump frame so async loader threads cannot desync
          * Free Mode weather, soldier spawn poses, or torch flame phases. */
-        static int s_is_y700_sim = -1;
-        if (s_is_y700_sim < 0) {
-            const char *ys = getenv("Y700_SIM");
-            if (!ys || !ys[0]) ys = getenv("DW8_Y700_SIM");
-            s_is_y700_sim = (ys && ys[0] == '1') ? 1 : 0;
-        }
         if (g_oracle_dump_frame > 0u && frame <= g_oracle_dump_frame) {
             if (((!in_active_battle && !has_col) || is_screen_a15634) &&
-                s_is_y700_sim > 0 && frame >= 315u && frame <= 765u) {
+                frame >= 315u && frame <= 765u) {
                 usleep(12000);
             }
             uint32_t det_rng = 0xC0DEC0DEu ^ (frame * 0x9E3779B9u);

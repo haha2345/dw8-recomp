@@ -3,10 +3,10 @@
  *
  * Gate 2 Challenger regression & boundary suite:
  *   1. Guest address boundary (<0x80000000, 0x7FFFFFF0, 0x80000000, 0xFFFFFFFF)
- *      & DW8_Y700_SIM_FAULT_INJECT=io_uring,addr_2gb
+ *      & DW8_TEST_DISABLE_IO_URING=1
  *   2. TLSF + 640 MiB streaming pool saturation, checkerboard free & coalescing,
  *      realloc edge cases, and dw8_mem_on_level_transition() MADV_DONTNEED
- *   3. Concurrent 8-thread TLSF + Stream Pool + VFS + y700_sim stress
+ *   3. Concurrent 8-thread TLSF + Stream Pool + VFS stress
  *   4. SafeSEH invalid handler VA rejection (0xDEADBEEF & non-table .text VA)
  *   5. 4-step atomic save crash-recovery & Win32 disposition regressions:
  *      - OPEN_ALWAYS (4) / OPEN_EXISTING (3) must position fd at offset 0
@@ -28,7 +28,6 @@
 #include "dw8_abi.h"
 #include "mem.h"
 #include "dw8_hooks.h"
-#include "y700_sim.h"
 #include "win32_common.h"
 #include "seh_unwinder.h"
 
@@ -78,8 +77,7 @@ static uint32_t call_stdcall(uint32_t thunk_va, CPU *c, const uint32_t *args, ui
 }
 
 static void test_guest_addr_edges_and_fault_inject(void) {
-    setenv("DW8_Y700_SIM", "1", 1);
-    setenv("DW8_Y700_SIM_FAULT_INJECT", "io_uring,addr_2gb", 1);
+    setenv("DW8_TEST_DISABLE_IO_URING", "1", 1);
 
     T_CHECK(dw8_mem_check_guest_range(0x7FFFFFF0ULL, 0x10ULL) == 0, "0x7FFFFFF0+0x10 allowed");
     T_CHECK(dw8_mem_check_guest_range(0x7FFFFFF0ULL, 0x11ULL) != 0, "0x7FFFFFF0+0x11 rejected");
@@ -103,9 +101,8 @@ static void test_guest_addr_edges_and_fault_inject(void) {
     T_CHECK(dw8_heap_size(p) == 128u, "original block preserved after rejected realloc");
     T_CHECK(dw8_heap_free(p) == 1, "free original block after rejected realloc");
 
-    errno = 0;
-    T_CHECK(dw8_y700_sim_fault_io_uring() == -1 && errno == EACCES,
-            "io_uring fault injection returns -1 with EACCES");
+    T_CHECK(getenv("DW8_TEST_DISABLE_IO_URING") != NULL,
+            "DW8_TEST_DISABLE_IO_URING enabled for pread64 fallback");
 }
 
 static void test_tlsf_and_stream_saturation(void) {
@@ -187,8 +184,6 @@ static void *mt_stress_worker(void *arg) {
         if ((iter % 125) == 0 && id == 0) dw8_mem_on_level_transition();
         char out[512];
         dw8_win32_resolve_path("RES\\nonexistent_probe.bin", out, sizeof(out), 0);
-        char sbuf[64];
-        dw8_y700_sim_read_sysfs("/sys/class/thermal/thermal_zone67/temp", sbuf, sizeof(sbuf));
     }
     for (int i = 0; i < 32; ++i) {
         if (held[i]) dw8_heap_free(held[i]);

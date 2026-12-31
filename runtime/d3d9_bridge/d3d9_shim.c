@@ -1712,13 +1712,13 @@ static void d3d9_get_active_bb_dims(uint32_t dev_va, uint32_t *out_w, uint32_t *
         uint32_t req_h = (vh > 0L) ? (uint32_t)vh : 1904u;
         if (req_w != 3040u || req_h != 1904u) {
             const char *ora = getenv("DW8_DXVK_ORACLE_1200P");
-            const char *sim = getenv("DW8_Y700_SIM");
             const char *val = getenv("DW8_VK_VALIDATION");
+            const char *custom = getenv("DW8_VK_ALLOW_CUSTOM_RES");
             int allow_ora = (ora && ora[0] && strcmp(ora, "0") != 0) &&
                             (req_w == 1920u && req_h == 1200u);
-            int allow_vvl = (sim && sim[0] && strcmp(sim, "0") != 0) &&
-                            (val && val[0] && strcmp(val, "0") != 0);
-            if (!allow_ora && !allow_vvl) {
+            int allow_vvl = (val && val[0] && strcmp(val, "0") != 0);
+            int allow_custom = (custom && custom[0] && strcmp(custom, "0") != 0);
+            if (!allow_ora && !allow_vvl && !allow_custom) {
                 req_w = 3040u;
                 req_h = 1904u;
             }

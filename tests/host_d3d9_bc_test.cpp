@@ -21,7 +21,7 @@
  *      - CPU shadow & GPU VkMemoryRequirements reduction >= 50%
  *      - CPU 2x2 box mip disabled for native BC
  *      - DEVICE_LOST shadow recreation restores native BC1-5 & 3D Volume mips
- *      - Khronos VVL VUID == 0 and Y700_SIM VIOLATION == 0.
+ *      - Khronos VVL VUID == 0.
  */
 #include "../runtime/d3d9_bridge/d3d9_fmt_table.h"
 #include "../runtime/vk_adreno/vk_adreno_backend.h"
@@ -481,7 +481,6 @@ int main(int argc, char **argv) {
     /* ------------------------------------------------------------------------
      * 2. Boot Guest Memory + Dispatcher + D3D9 Shim + Lavapipe + Khronos VVL
      * ------------------------------------------------------------------------ */
-    setenv("DW8_Y700_SIM", "1", 1);
     setenv("DW8_VK_VALIDATION", "1", 1);
     setenv("DW8_VK_NATIVE_BC", "1", 1);
 
@@ -983,7 +982,7 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(tel.sim_violations),
                 static_cast<unsigned long long>(tel.device_lost_recoveries));
     CHECK_M26A(vuids == 0ULL, "Khronos VVL VUID == 0");
-    CHECK_M26A(tel.sim_violations == 0ULL, "Y700_SIM VIOLATION == 0");
+    CHECK_M26A(tel.sim_violations == 0ULL, "Zero Vulkan guard violations");
 
     /* Clean COM release & verify g_subres_parent count returns to 0 */
     call_vtbl(&cpu, vol_lv2, 2u, {});

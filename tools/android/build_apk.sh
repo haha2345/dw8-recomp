@@ -304,7 +304,7 @@ echo "ThinLTO/BOLT: ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT (mode=$EFFECTIVE_
 echo ""
 
 # D-01 Option B asset preflight check
-ASSET_CHECKER="$REPO_ROOT/tools/sim/check_dw8_assets.py"
+ASSET_CHECKER="$REPO_ROOT/tools/asset_check/check_dw8_assets.py"
 if [[ -f "$ASSET_CHECKER" ]]; then
     mkdir -p "$BUILD_ROOT"
     python3 "$ASSET_CHECKER" "$GAME_DIR" "$BUILD_ROOT/preflight_assets.json"
@@ -332,7 +332,7 @@ fi
 # ---------------------------------------------------------------------------
 # 2. Stage 1 PGO collection via dw8_pgo_harness_arm64 under qemu-aarch64
 # ---------------------------------------------------------------------------
-PROFDATA_PATH="${DW8_PGO_PROFDATA:-$PGO_DIR/dw8_y700_sim.profdata}"
+PROFDATA_PATH="${DW8_PGO_PROFDATA:-$PGO_DIR/dw8_pgo.profdata}"
 mkdir -p "$PGO_DIR" "$PGO_RAW_DIR"
 
 if [[ "$REGEN_PGO" != "1" && "${DW8_SKIP_PGO_COLLECT:-0}" == "1" && -s "$PROFDATA_PATH" ]]; then
@@ -341,7 +341,7 @@ elif [[ "$REGEN_PGO" != "1" && -n "${DW8_PGO_PROFDATA:-}" && -s "$DW8_PGO_PROFDA
     echo "[1/8] Using provided hardware/custom PGO profdata: $PROFDATA_PATH"
 else
     echo "[1/8] Stage-1 PGO (DW8_REGEN_PGO=$REGEN_PGO): building & running dw8_pgo_harness_arm64 under qemu-aarch64 (${PGO_FRAMES} frames)..."
-    rm -f "$PGO_RAW_DIR"/*.profraw "$PGO_DIR/dw8_y700_sim.profdata" "$PGO_DIR/dw8_recomp.fdata"
+    rm -f "$PGO_RAW_DIR"/*.profraw "$PGO_DIR/dw8_pgo.profdata" "$PGO_DIR/dw8_recomp.fdata"
 
     # Build PGO-instrumented lifted archive
     PGO_GEN_FLAG="-fprofile-generate=$PGO_RAW_DIR"
@@ -393,7 +393,6 @@ else
         "runtime/core/dispatch.c"
         "runtime/core/pe_loader.c"
         "runtime/hooks/dw8_hooks.c"
-        "runtime/sim/y700_sim.c"
         "runtime/win32/seh_unwinder.c"
         "runtime/win32/atomic_file.c"
         "runtime/win32/save_backup.c"
@@ -484,11 +483,8 @@ else
     ANDROID_NDK_HOME="$NDK_HOME" DW8_REQUIRE_NDK_28=1 \
         bash "$SCRIPT_DIR/check_arm64_isa.sh" "$PGO_HARNESS_BIN"
 
-    echo "    Executing dw8_pgo_harness_arm64 under $QEMU_AARCH64 (DW8_Y700_SIM=1)..."
+    echo "    Executing dw8_pgo_harness_arm64 under $QEMU_AARCH64 (headless CPU)..."
     LLVM_PROFILE_FILE="$PGO_RAW_DIR/dw8_%p.profraw" \
-    DW8_Y700_SIM=1 \
-    DW8_Y700_SIM_TOPO=oryon_2p6 \
-    DW8_Y700_SIM_ALLOWLIST="$REPO_ROOT/tools/sim/y700_vk_allowlist.txt" \
     DW8_HEADLESS=1 \
     DW8_PGO_FRAMES="$PGO_FRAMES" \
         "$QEMU_AARCH64" "$PGO_HARNESS_BIN" --max-frames "$PGO_FRAMES" "$GAME_DIR"

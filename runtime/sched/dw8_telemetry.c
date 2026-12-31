@@ -3,12 +3,11 @@
  *
  * Lenovo Legion Y700 Gen 5 (TB323FU) exact sysfs telemetry poller & thermal
  * governor. Reads direct paths from y700_extra_dump/sys/thermal_power_kgsl.txt
- * and delegates to dw8_y700_sim_read_sysfs() under DW8_Y700_SIM=1.
+ * and direct sysfs reads on Android/Linux.
  */
 #define _GNU_SOURCE
 #include "dw8_telemetry.h"
 #include "dw8_sched.h"
-#include "../sim/y700_sim.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_det_runtime.h"
 #endif
@@ -125,20 +124,16 @@ static int read_direct_sysfs_str(const char *path, char *out, size_t cap) {
         warn_sysfs_eacces_once(path, EACCES);
         return -1;
     }
-    if (dw8_y700_sim_is_enabled()) {
-        if (dw8_y700_sim_read_sysfs(path, out, cap) == 0) {
-            size_t len = strlen(out);
-            while (len > 0u && (out[len - 1u] == '\n' || out[len - 1u] == '\r' || out[len - 1u] == ' ')) {
-                out[--len] = '\0';
-            }
-            return 0;
-        }
-        /* Under DW8_Y700_SIM=1, never fall through to arbitrary host sysfs thermal zones */
-        return -1;
-    }
 
     errno = 0;
-    FILE *fp = fopen(path, "r");
+    char alt_path[512];
+    const char *eff_path = path;
+    const char *sysfs_root = getenv("DW8_TELEMETRY_SYSFS_ROOT");
+    if (sysfs_root && sysfs_root[0] && strncmp(path, "/sys/", 5) == 0) {
+        int n = snprintf(alt_path, sizeof(alt_path), "%s%s", sysfs_root, path);
+        if (n > 0 && (size_t)n < sizeof(alt_path)) eff_path = alt_path;
+    }
+    FILE *fp = fopen(eff_path, "r");
     if (!fp) {
         int err = errno;
         if (err == EACCES || err == EPERM) {
@@ -448,7 +443,7 @@ int dw8_telemetry_poll_once(dw8_telemetry_snapshot_t *out_snap) {
     dw8_telemetry_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.timestamp_ns = tel_monotonic_ns();
-    snap.simulated    = dw8_y700_sim_is_enabled();
+    snap.simulated    = 0;
 
     /* Battery temperature: thermal_zone67 (0.001 C) or power_supply/battery/temp (0.1 C) */
     int ok_bat = 0;

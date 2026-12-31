@@ -135,8 +135,8 @@ cmake --build "$HW_CMAKE_DIR" -j "${DW8_JOBS:-16}"
 # Repackage a clean instrumented APK without overwriting release build
 PGO_APK="$BUILD_ROOT/dw8-recomp-y700-pgo-inst.apk"
 mkdir -p "$BUILD_ROOT/logs"
-if [[ -s "$REPO_ROOT/build/pgo/dw8_y700_sim.profdata" ]]; then
-    DW8_ENABLE_BOLT=0 DW8_SKIP_PGO_COLLECT=1 DW8_PGO_PROFDATA="$REPO_ROOT/build/pgo/dw8_y700_sim.profdata" \
+if [[ -s "$REPO_ROOT/build/pgo/dw8_pgo.profdata" ]]; then
+    DW8_ENABLE_BOLT=0 DW8_ENABLE_PGO=1 DW8_SKIP_PGO_COLLECT=1 DW8_PGO_PROFDATA="$REPO_ROOT/build/pgo/dw8_pgo.profdata" \
         bash "$SCRIPT_DIR/build_apk.sh" 2>&1 | tee "$BUILD_ROOT/logs/collect_y700_pgo_base.log"
 else
     DW8_ENABLE_BOLT=0 \

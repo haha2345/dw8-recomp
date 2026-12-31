@@ -18,7 +18,6 @@
 #include "../core/dispatch.h"
 #include "../core/dw8_abi.h"
 #include "../core/mem.h"
-#include "../sim/y700_sim.h"
 #include "../win32/win32_common.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_det_runtime.h"
@@ -132,14 +131,6 @@ static pthread_once_t g_topo_once = PTHREAD_ONCE_INIT;
 static dw8_cpu_topo_t g_topo;
 
 static int read_sysfs_ulong(const char *path, unsigned long *out_val) {
-    if (dw8_y700_sim_is_enabled()) {
-        char buf[64];
-        if (dw8_y700_sim_read_sysfs(path, buf, sizeof(buf)) == 0) {
-            unsigned long v = strtoul(buf, NULL, 10);
-            if (out_val) *out_val = v;
-            return 1;
-        }
-    }
     FILE *fp = fopen(path, "r");
     if (!fp) return 0;
     unsigned long val = 0;
@@ -153,27 +144,13 @@ static void vcomp_probe_topology_once(void) {
     memset(&g_topo, 0, sizeof(g_topo));
     g_topo.probed = 1;
 
-    dw8_y700_sim_topo_t sim_topo;
-    int use_sim = (dw8_y700_sim_is_enabled() && dw8_y700_sim_get_topology(&sim_topo) == 0);
-
     int online_ids[DW8_TOPO_MAX_CPUS];
     unsigned long freqs[DW8_TOPO_MAX_CPUS];
     int count = 0;
     unsigned long max_khz = 0;
     unsigned long min_khz = ULONG_MAX;
 
-    if (use_sim) {
-        for (int cpu = 0; cpu < 8; ++cpu) {
-            if (!(sim_topo.online_cpus > (uint32_t)cpu)) continue;
-            online_ids[count] = cpu;
-            freqs[count] = ((sim_topo.prime_mask & (1u << cpu)) != 0u)
-                               ? (unsigned long)sim_topo.prime_max_khz
-                               : (unsigned long)sim_topo.perf_max_khz;
-            if (freqs[count] > max_khz) max_khz = freqs[count];
-            if (freqs[count] < min_khz) min_khz = freqs[count];
-            count++;
-        }
-    } else {
+    {
         int limit = CPU_SETSIZE < DW8_TOPO_MAX_CPUS ? CPU_SETSIZE : DW8_TOPO_MAX_CPUS;
         for (int cpu = 0; cpu < limit; ++cpu) {
             char online_path[128];
@@ -266,16 +243,6 @@ static void vcomp_probe_topology_once(void) {
 static int try_set_cpu_affinity_list(const int *cpus, int count) {
 #if defined(__linux__) || defined(__ANDROID__)
     if (!cpus || count <= 0) return 0;
-    if (dw8_y700_sim_is_enabled()) {
-        /* In offline sim, virtual CPU ids may exceed host/QEMU online set; do best-effort */
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        for (int i = 0; i < count; ++i) {
-            if (cpus[i] >= 0 && cpus[i] < CPU_SETSIZE) CPU_SET(cpus[i], &set);
-        }
-        (void)sched_setaffinity(0, sizeof(set), &set);
-        return 1;
-    }
     cpu_set_t set;
     CPU_ZERO(&set);
     int added = 0;
@@ -643,7 +610,6 @@ static void *vcomp_worker_main(void *arg) {
         }
         push32(&wcpu, 0x0EFFFFFCu);
 
-        dw8_y700_sim_apply_thread_fp_env();
         dw8_x28_ensure_base();
 #if defined(__GNUC__) || defined(__clang__)
         if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
@@ -709,10 +675,7 @@ static void vcomp_ensure_pool_started(void) {
 
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        size_t wstack = dw8_y700_sim_get_worker_stack_size();
-        if (wstack > 0u) {
-            (void)pthread_attr_setstacksize(&attr, wstack);
-        }
+        (void)pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
         int pc_rc = pthread_create(&w->thread, &attr, vcomp_worker_main, w);
         pthread_attr_destroy(&attr);
         if (pc_rc != 0) {

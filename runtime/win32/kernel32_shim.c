@@ -16,7 +16,6 @@
 #include "../core/dw8_abi.h"
 #include "../core/mem.h"
 #include "../hooks/dw8_hooks.h"
-#include "../sim/y700_sim.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_det_runtime.h"
 #endif
@@ -2468,9 +2467,9 @@ static void dpk_ensure_loaded(void) {
     }
     dpk_unload_locked();
 
-    /* Wire io_uring EACCES fault-injection awareness cleanly */
-    if (dw8_y700_sim_fault_io_uring() == -1 && errno == EACCES) {
-        fprintf(stderr, "[vfs] io_uring DENIED (EACCES); mounting DPK/BIN via lock-free pread64 + mmap\n");
+    if (getenv("DW8_TEST_DISABLE_IO_URING")) {
+        errno = EACCES;
+        fprintf(stderr, "[vfs] io_uring disabled; mounting DPK/BIN via lock-free pread64 + mmap\n");
     }
 
     int arc_mounted = dw8_archive_is_mounted();
