@@ -668,6 +668,8 @@ struct SpvModuleBuildItem {
     SpvCacheKey key{};
     uint64_t    hash64 = 0ULL;
     uint32_t    is_ps = 0u;
+    uint32_t    vs_out_loc_mask = 0u;
+    uint32_t    ps_in_loc_mask = 0u;
     VkShaderModule existing_mod = VK_NULL_HANDLE;
     VkShaderModule built_mod = VK_NULL_HANDLE;
     std::vector<uint32_t> spv;
@@ -848,6 +850,8 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
             item.key = kv.first;
             item.hash64 = ce.bytecode_hash64;
             item.is_ps = ce.is_ps;
+            item.vs_out_loc_mask = ce.vs_out_loc_mask;
+            item.ps_in_loc_mask = ce.ps_in_loc_mask;
             item.existing_mod = ce.module;
             if (ce.module == VK_NULL_HANDLE) {
                 item.spv = ce.spv;
@@ -924,26 +928,32 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
 
     std::unordered_map<uint64_t, VkShaderModule> vs_mod_map;
     std::unordered_map<uint64_t, VkShaderModule> ps_mod_map;
+    std::unordered_map<uint64_t, uint32_t> vs_out_mask_map;
+    std::unordered_map<uint64_t, uint32_t> ps_in_mask_map;
     vs_mod_map.reserve(spv_items.size() + 4u);
     ps_mod_map.reserve(spv_items.size() + 12u);
-    if (b_vs_quad != VK_NULL_HANDLE) vs_mod_map[1ULL] = b_vs_quad;
-    if (b_vs_rhw  != VK_NULL_HANDLE) vs_mod_map[3ULL] = b_vs_rhw;
-    if (b_ps_copy != VK_NULL_HANDLE) ps_mod_map[2ULL] = b_ps_copy;
-    if (b_ps_ffp  != VK_NULL_HANDLE) ps_mod_map[4ULL] = b_ps_ffp;
-    if (b_ps_vcol != VK_NULL_HANDLE) ps_mod_map[5ULL] = b_ps_vcol;
-    if (b_ps_white != VK_NULL_HANDLE) ps_mod_map[6ULL] = b_ps_white;
-    if (b_ps_hexdof != VK_NULL_HANDLE) ps_mod_map[0xBEEF0001ULL] = b_ps_hexdof;
-    if (b_ps_cas != VK_NULL_HANDLE) ps_mod_map[0xBEEF0003ULL] = b_ps_cas;
-    if (b_ps_spatial_cr_cas != VK_NULL_HANDLE) ps_mod_map[0xBEEF0004ULL] = b_ps_spatial_cr_cas;
-    if (b_ps_gamma_lut != VK_NULL_HANDLE) ps_mod_map[0xBEEF0005ULL] = b_ps_gamma_lut;
+    vs_out_mask_map.reserve(spv_items.size() + 4u);
+    ps_in_mask_map.reserve(spv_items.size() + 12u);
+    if (b_vs_quad != VK_NULL_HANDLE) { vs_mod_map[1ULL] = b_vs_quad; vs_out_mask_map[1ULL] = 0x04u; }
+    if (b_vs_rhw  != VK_NULL_HANDLE) { vs_mod_map[3ULL] = b_vs_rhw;  vs_out_mask_map[3ULL] = 0x3Fu; }
+    if (b_ps_copy != VK_NULL_HANDLE) { ps_mod_map[2ULL] = b_ps_copy; ps_in_mask_map[2ULL] = 0x04u; }
+    if (b_ps_ffp  != VK_NULL_HANDLE) { ps_mod_map[4ULL] = b_ps_ffp;  ps_in_mask_map[4ULL] = 0x05u; }
+    if (b_ps_vcol != VK_NULL_HANDLE) { ps_mod_map[5ULL] = b_ps_vcol; ps_in_mask_map[5ULL] = 0x01u; }
+    if (b_ps_white != VK_NULL_HANDLE) { ps_mod_map[6ULL] = b_ps_white; ps_in_mask_map[6ULL] = 0x00u; }
+    if (b_ps_hexdof != VK_NULL_HANDLE) { ps_mod_map[0xBEEF0001ULL] = b_ps_hexdof; ps_in_mask_map[0xBEEF0001ULL] = 0x04u; }
+    if (b_ps_cas != VK_NULL_HANDLE) { ps_mod_map[0xBEEF0003ULL] = b_ps_cas; ps_in_mask_map[0xBEEF0003ULL] = 0x04u; }
+    if (b_ps_spatial_cr_cas != VK_NULL_HANDLE) { ps_mod_map[0xBEEF0004ULL] = b_ps_spatial_cr_cas; ps_in_mask_map[0xBEEF0004ULL] = 0x04u; }
+    if (b_ps_gamma_lut != VK_NULL_HANDLE) { ps_mod_map[0xBEEF0005ULL] = b_ps_gamma_lut; ps_in_mask_map[0xBEEF0005ULL] = 0x04u; }
 
     for (const auto &it : spv_items) {
         VkShaderModule mod = (it.existing_mod != VK_NULL_HANDLE) ? it.existing_mod : it.built_mod;
         if (mod == VK_NULL_HANDLE) continue;
         if (it.is_ps != 0u) {
             ps_mod_map.emplace(it.hash64, mod);
+            ps_in_mask_map.emplace(it.hash64, it.ps_in_loc_mask);
         } else {
             vs_mod_map.emplace(it.hash64, mod);
+            vs_out_mask_map.emplace(it.hash64, it.vs_out_loc_mask);
         }
     }
 
@@ -957,6 +967,14 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
         auto pit = ro_ps_map.find(cand.key.ps_hash);
         if (vit == ro_vs_map.end() || pit == ro_ps_map.end()) continue;
         if (vit->second == VK_NULL_HANDLE || pit->second == VK_NULL_HANDLE) continue;
+        /* P1-4: Skip VS/PS stage interface mismatches (PS reads a Location that VS never outputs)
+         * which Adreno 840's strict SPIR-V linker rejects with "Pipeline create failed". */
+        auto vmi = vs_out_mask_map.find(cand.key.vs_hash);
+        auto pmi = ps_in_mask_map.find(cand.key.ps_hash);
+        if (vmi != vs_out_mask_map.end() && pmi != ps_in_mask_map.end() &&
+            (pmi->second & ~vmi->second) != 0u) {
+            continue;
+        }
         jobs.push_back(PsoCompileJob{cand.key, vit->second, pit->second, std::move(cand.attrs)});
     }
 

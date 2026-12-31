@@ -675,6 +675,7 @@ struct ShaderObj {
     uint32_t input_mask = 0;
     uint32_t output_mask = 0;
     uint32_t vs_out_loc_mask = 0;
+    uint32_t ps_in_loc_mask = 0;
     VsInDecl vs_in_decls[16]{};
     VkShaderModule module = VK_NULL_HANDLE;
     std::vector<uint32_t> spv_words;

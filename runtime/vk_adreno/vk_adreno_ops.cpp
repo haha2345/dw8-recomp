@@ -809,9 +809,17 @@ static bool ensure_color_rt_snapshot_ready(AdrenoBackend &b, TextureObj &rt) {
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         if (want_srgb) {
             ici.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+#ifndef __ANDROID__
             ifl.viewFormatCount = 2u;
             ifl.pViewFormats = fmt_list;
             ici.pNext = &ifl;
+#else
+            if (ops_env_truthy("DW8_VK_ENABLE_IMAGE_FORMAT_LIST")) {
+                ifl.viewFormatCount = 2u;
+                ifl.pViewFormats = fmt_list;
+                ici.pNext = &ifl;
+            }
+#endif
         }
         ici.imageType = VK_IMAGE_TYPE_2D;
         ici.format = rt.vk_fmt;
@@ -2796,7 +2804,16 @@ VkPipeline compile_graphics_pipeline_lockfree(const VkDispatch &vk,
     gpci.layout = pipeline_layout;
 
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (vk.pfn_vkCreateGraphicsPipelines(device, target_cache, 1, &gpci, nullptr, &pipe) != VK_SUCCESS) {
+    VkResult prc = vk.pfn_vkCreateGraphicsPipelines(device, target_cache, 1, &gpci, nullptr, &pipe);
+    if (prc != VK_SUCCESS) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "DW8VK",
+                            "vkCreateGraphicsPipelines FAILED rc=%d vs=0x%016llx ps=0x%016llx rt=%u cf=%u df=%u",
+                            static_cast<int>(prc),
+                            static_cast<unsigned long long>(key.vs_hash),
+                            static_cast<unsigned long long>(key.ps_hash),
+                            key.rt_count, key.color_format, key.depth_format);
+#endif
         return VK_NULL_HANDLE;
     }
     return pipe;
@@ -2860,8 +2877,33 @@ VkPipeline get_or_build_pso_ex(AdrenoBackend &b, uint32_t prim_type, int use_bui
         ps_mod = b.builtin_ps_hexdof;
         ps_key_hash = 0xBEEF0001ULL;
     } else if (ps && ps->module != VK_NULL_HANDLE) {
-        ps_mod = ps->module;
-        ps_key_hash = ps->hash64;
+        const uint32_t vs_avail_mask = (vs && vs->module != VK_NULL_HANDLE)
+                                           ? vs->vs_out_loc_mask
+                                           : (use_rhw_vs ? 0x3Fu : 0x04u);
+        if ((ps->ps_in_loc_mask & ~vs_avail_mask) != 0u && b.builtin_ps_white != VK_NULL_HANDLE &&
+            !ops_env_truthy("DW8_VK_DISABLE_P14_GUARD")) {
+            /* P1-4: Guard against strict Adreno 840 SPIR-V stage interface link rejection
+             * when a position-only VS (e.g. shadow/Z-only) is paired with a PS reading an
+             * undeclared input location. */
+#ifdef __ANDROID__
+            static uint32_t s_p14_log_cnt = 0u;
+            if (s_p14_log_cnt < 32u) {
+                ++s_p14_log_cnt;
+                __android_log_print(ANDROID_LOG_WARN, "DW8VK",
+                                    "P1-4 runtime fallback #%u: vs=0x%016llx(out=0x%x) ps=0x%016llx(in=0x%x)",
+                                    s_p14_log_cnt,
+                                    static_cast<unsigned long long>(vs ? vs->hash64 : 0ULL),
+                                    vs_avail_mask,
+                                    static_cast<unsigned long long>(ps->hash64),
+                                    ps->ps_in_loc_mask);
+            }
+#endif
+            ps_mod = b.builtin_ps_white;
+            ps_key_hash = 6ULL;
+        } else {
+            ps_mod = ps->module;
+            ps_key_hash = ps->hash64;
+        }
     } else if (use_rhw_vs) {
         ps_mod = (b.builtin_ps_ffp != VK_NULL_HANDLE) ? b.builtin_ps_ffp : b.builtin_ps_copy;
         ps_key_hash = (b.builtin_ps_ffp != VK_NULL_HANDLE) ? 4ULL : 2ULL;
@@ -5698,6 +5740,7 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
         so.input_mask = pw->input_mask;
         so.output_mask = pw->output_mask;
         so.vs_out_loc_mask = pw->vs_out_loc_mask;
+        so.ps_in_loc_mask = pw->ps_in_loc_mask;
     } else {
         b.spv_jit_fallbacks++;
         dw8_vk_shader_info_t info{};
@@ -5709,6 +5752,7 @@ int dw8_vk_create_shader(uint32_t shader_id, const uint32_t *bytecode, uint32_t 
             so.input_mask = info.input_mask;
             so.output_mask = info.output_mask;
             so.vs_out_loc_mask = info.vs_out_loc_mask;
+            so.ps_in_loc_mask = info.ps_in_loc_mask;
             so.spv_words.assign(info.spv_words, info.spv_words + info.spv_word_count);
             if (!sim_q16 || ops_env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV")) {
                 CachedSpvEntry ce;

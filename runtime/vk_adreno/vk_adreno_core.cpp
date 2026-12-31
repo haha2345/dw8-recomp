@@ -563,11 +563,65 @@ bool create_swapchain_only(AdrenoBackend &b) {
     }
     VkSurfaceCapabilitiesKHR caps{};
     b.vk.pfn_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(b.phys, b.surface, &caps);
+
+    /* Negotiate a driver-supported swapchain format (Android SurfaceFlinger typically
+     * exposes R8G8B8A8_UNORM rather than B8G8R8A8_UNORM; vkCmdBlitImage handles swizzle). */
+    VkColorSpaceKHR swap_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    if (b.vk.pfn_vkGetPhysicalDeviceSurfaceFormatsKHR) {
+        uint32_t fmt_cnt = 0;
+        if (b.vk.pfn_vkGetPhysicalDeviceSurfaceFormatsKHR(b.phys, b.surface, &fmt_cnt, nullptr) == VK_SUCCESS &&
+            fmt_cnt > 0) {
+            std::vector<VkSurfaceFormatKHR> fmts(fmt_cnt);
+            if (b.vk.pfn_vkGetPhysicalDeviceSurfaceFormatsKHR(b.phys, b.surface, &fmt_cnt, fmts.data()) == VK_SUCCESS) {
+                bool found = false;
+                const VkFormat preferred[2] = {
+#ifdef __ANDROID__
+                    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM
+#else
+                    VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM
+#endif
+                };
+                for (VkFormat want : preferred) {
+                    for (const auto &sf : fmts) {
+                        if (sf.format == want && sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                            b.swap_format = sf.format;
+                            swap_color_space = sf.colorSpace;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (!found && fmts[0].format != VK_FORMAT_UNDEFINED) {
+                    b.swap_format = fmts[0].format;
+                    swap_color_space = fmts[0].colorSpace;
+                }
+            }
+        }
+    }
+
+    /* P1-3: Always request IDENTITY preTransform when supported so SurfaceFlinger/DPU
+     * performs 0-cost landscape rotation on portrait-native panels (Y700 Gen 5 TB323FU). */
+    const VkSurfaceTransformFlagBitsKHR pre_transform =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : (caps.currentTransform ? caps.currentTransform : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+
     uint32_t w = b.out_width;
     uint32_t h = b.out_height;
     if (caps.currentExtent.width != 0xFFFFFFFFu && caps.currentExtent.width > 0) {
-        w = caps.currentExtent.width;
-        h = caps.currentExtent.height;
+        uint32_t cw = caps.currentExtent.width;
+        uint32_t ch = caps.currentExtent.height;
+        /* When using IDENTITY preTransform on a portrait-native panel whose currentTransform
+         * is 90/270 deg, ensure landscape extent matches the landscape ANativeWindow. */
+        if (pre_transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+            (caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR |
+                                      VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) != 0u &&
+            b.out_width > b.out_height && cw < ch) {
+            std::swap(cw, ch);
+        }
+        w = std::clamp(cw, caps.minImageExtent.width, caps.maxImageExtent.width);
+        h = std::clamp(ch, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     uint32_t img_cnt = std::max(caps.minImageCount, 2u);
     if (b.sim_mode && dw8_y700_sim_is_enabled()) {
@@ -575,24 +629,33 @@ bool create_swapchain_only(AdrenoBackend &b) {
     }
     if (caps.maxImageCount > 0 && img_cnt > caps.maxImageCount) img_cnt = caps.maxImageCount;
 
+    VkImageUsageFlags want_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0u) {
+        want_usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+
     /* NEVER request VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT on swapchain */
     VkSwapchainCreateInfoKHR sci{};
     sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sci.surface = b.surface;
     sci.minImageCount = img_cnt;
     sci.imageFormat = b.swap_format;
-    sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    sci.imageColorSpace = swap_color_space;
     sci.imageExtent = {w, h};
     sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    sci.imageUsage = want_usage;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform ? caps.currentTransform : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sci.preTransform = pre_transform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sci.clipped = VK_TRUE;
 
-    if (b.vk.pfn_vkCreateSwapchainKHR(b.device, &sci, nullptr, &b.swapchain) != VK_SUCCESS) {
+    VkResult sc_rc = b.vk.pfn_vkCreateSwapchainKHR(b.device, &sci, nullptr, &b.swapchain);
+    if (sc_rc != VK_SUCCESS) {
+        std::fprintf(stderr,
+                     "[vk_adreno] vkCreateSwapchainKHR failed rc=%d extent=%ux%u fmt=%d preT=0x%x curT=0x%x\n",
+                     static_cast<int>(sc_rc), w, h, static_cast<int>(b.swap_format),
+                     static_cast<unsigned>(pre_transform), static_cast<unsigned>(caps.currentTransform));
         return false;
     }
     uint32_t cnt = 0;
@@ -615,6 +678,11 @@ bool create_swapchain_only(AdrenoBackend &b) {
     b.out_height = h;
     b.telemetry.swapchain_image_count = cnt;
     b.headless_offscreen = 0;
+    std::fprintf(stderr,
+                 "[vk_adreno] Swapchain ready: %ux%u fmt=%d imgs=%u preT=0x%x curT=0x%x surface_gen=%llu\n",
+                 w, h, static_cast<int>(b.swap_format), cnt,
+                 static_cast<unsigned>(pre_transform), static_cast<unsigned>(caps.currentTransform),
+                 static_cast<unsigned long long>(b.surface_gen));
     return true;
 }
 
@@ -628,24 +696,34 @@ bool create_render_targets(AdrenoBackend &b) {
     const uint32_t sw = b.scene_width;
     const uint32_t sh = b.scene_height;
 
-    /* 3D Scene RT: NEVER set MUTABLE_FORMAT_BIT; use TILE_MEMORY_BIT_QCOM when supported */
+    /* P0-1: Real VK_QCOM_tile_memory_heap requires vkCmdBindTileMemoryQCOM + in-pass resolve
+     * (deferred to Phase E). Gate on DW8_VK_ENABLE_TILE_HEAP=1 on real hardware so scene_rt /
+     * scene_depth allocate on normal DEVICE_LOCAL DRAM and survive cross-pass blits/sampling. */
+    const bool use_qcom_tile_heap = (b.has_tile_memory_qcom && env_truthy("DW8_VK_ENABLE_TILE_HEAP"));
+
+    /* 3D Scene RT: NEVER set MUTABLE_FORMAT_BIT with TILE_MEMORY_BIT_QCOM;
+     * when allocated in normal DEVICE_LOCAL DRAM (!use_qcom_tile_heap && !sim_mode),
+     * enable MUTABLE_FORMAT_BIT so D3DRS_SRGBWRITEENABLE uses hardware B8G8R8A8_SRGB
+     * (proper linear-space alpha blending instead of PS software sRGB encode before blend). */
     VkImageUsageFlags rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (b.has_local_read) rt_usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-    if (b.has_tile_memory_qcom || b.sim_mode) rt_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
+    if (use_qcom_tile_heap || b.sim_mode) rt_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
 
+    const VkImageCreateFlags scene_rt_flags =
+        (use_qcom_tile_heap || b.sim_mode) ? 0u : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     b.scene_rt.is_rt = 1;
     b.scene_rt.selected_mem_type = allocate_image_with_tile_fallback(
-        b.scene_rt, 0u, rt_usage, sw, sh, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+        b.scene_rt, scene_rt_flags, rt_usage, sw, sh, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
     if (b.scene_rt.image == VK_NULL_HANDLE) return false;
     b.telemetry.tile_heap_type_selected = b.scene_rt.selected_mem_type;
 
     /* Depth-stencil */
     VkImageUsageFlags ds_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (b.has_tile_memory_qcom || b.sim_mode) ds_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
+    if (use_qcom_tile_heap || b.sim_mode) ds_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
     b.scene_depth.is_depth = 1;
     allocate_image_with_tile_fallback(
         b.scene_depth, 0u, ds_usage, sw, sh, b.depth_vk_fmt,
@@ -1433,8 +1511,8 @@ bool create_vulkan_device(AdrenoBackend &b) {
         if (std::strcmp(ext, "VK_KHR_swapchain") == 0 && b.surface == VK_NULL_HANDLE) continue;
         enabled_exts.push_back(ext);
         if (std::strcmp(ext, "VK_QCOM_tile_memory_heap") == 0) b.has_tile_memory_qcom = 1;
-        if (std::strcmp(ext, "VK_KHR_dynamic_rendering_local_read") == 0) b.has_local_read = 1;
-        if (std::strcmp(ext, "VK_EXT_fragment_density_map") == 0) b.has_fdm = 1;
+        if (std::strcmp(ext, "VK_KHR_dynamic_rendering_local_read") == 0 && !env_truthy("DW8_VK_DISABLE_LOCAL_READ")) b.has_local_read = 1;
+        if (std::strcmp(ext, "VK_EXT_fragment_density_map") == 0 && env_truthy("DW8_VK_ENABLE_FDM")) b.has_fdm = 1;
         if (std::strcmp(ext, "VK_EXT_device_fault") == 0) b.has_device_fault = 1;
         if (std::strcmp(ext, "VK_GOOGLE_display_timing") == 0) b.has_display_timing = 1;
         if (std::strcmp(ext, "VK_KHR_maintenance5") == 0) b.has_maintenance5 = 1;
@@ -1524,20 +1602,26 @@ bool create_vulkan_device(AdrenoBackend &b) {
         pnext_head = &ffault;
     }
 
-    bool enable_bc_feat = false;
+    VkPhysicalDeviceFeatures2 qf2_avail{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     if (b.vk.pfn_vkGetPhysicalDeviceFeatures2) {
-        VkPhysicalDeviceFeatures2 qbc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        b.vk.pfn_vkGetPhysicalDeviceFeatures2(b.phys, &qbc);
-        if (qbc.features.textureCompressionBC == VK_TRUE) {
-            enable_bc_feat = true;
-        }
+        b.vk.pfn_vkGetPhysicalDeviceFeatures2(b.phys, &qf2_avail);
     }
+    const bool enable_bc_feat = (qf2_avail.features.textureCompressionBC == VK_TRUE);
     b.has_texture_compression_bc = enable_bc_feat ? 1 : 0;
 
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = pnext_head;
-    f2.features.samplerAnisotropy = VK_TRUE;
-    f2.features.depthClamp = VK_TRUE;
+    f2.features.samplerAnisotropy = qf2_avail.features.samplerAnisotropy ? VK_TRUE : VK_FALSE;
+    f2.features.depthClamp = qf2_avail.features.depthClamp ? VK_TRUE : VK_FALSE;
+    f2.features.independentBlend = qf2_avail.features.independentBlend ? VK_TRUE : VK_FALSE;
+    f2.features.shaderClipDistance = qf2_avail.features.shaderClipDistance ? VK_TRUE : VK_FALSE;
+    f2.features.fillModeNonSolid = qf2_avail.features.fillModeNonSolid ? VK_TRUE : VK_FALSE;
+    f2.features.wideLines = qf2_avail.features.wideLines ? VK_TRUE : VK_FALSE;
+    f2.features.largePoints = qf2_avail.features.largePoints ? VK_TRUE : VK_FALSE;
+    f2.features.logicOp = qf2_avail.features.logicOp ? VK_TRUE : VK_FALSE;
+    f2.features.dualSrcBlend = qf2_avail.features.dualSrcBlend ? VK_TRUE : VK_FALSE;
+    f2.features.fragmentStoresAndAtomics = qf2_avail.features.fragmentStoresAndAtomics ? VK_TRUE : VK_FALSE;
+    f2.features.vertexPipelineStoresAndAtomics = qf2_avail.features.vertexPipelineStoresAndAtomics ? VK_TRUE : VK_FALSE;
     if (enable_bc_feat) {
         f2.features.textureCompressionBC = VK_TRUE;
     }
@@ -1865,7 +1949,19 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
                                 ((flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0u);
     VkFormat fmt_list[2] = { fmt, srgb_fmt };
     VkImageFormatListCreateInfo ifl{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
-    if (want_srgb_view) {
+    /* Real-hardware Adreno 840 (driver 0842.31) bug: attaching VkImageFormatListCreateInfo
+     * on B8G8R8A8_UNORM + MUTABLE_FORMAT_BIT causes B8G8R8A8_SRGB image views to silently
+     * skip hardware sRGB-to-linear sampling decode (128->128 instead of 128->55) and sRGB
+     * clear encoding, producing double-sRGB washed-out DoF blur and crushed HDR auto-exposure.
+     * Omitting the optional format list while keeping MUTABLE_FORMAT_BIT restores exact
+     * hardware sRGB decode (128->55) and is 100% valid core Vulkan 1.4. */
+    const bool attach_fmt_list = want_srgb_view &&
+#ifdef __ANDROID__
+                                 env_truthy("DW8_VK_ENABLE_IMAGE_FORMAT_LIST");
+#else
+                                 true;
+#endif
+    if (attach_fmt_list) {
         ifl.viewFormatCount = 2;
         ifl.pViewFormats = fmt_list;
         ici.pNext = &ifl;
@@ -1889,12 +1985,17 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
     uint32_t eff_bits = mr2.memoryRequirements.memoryTypeBits & sim_bits;
     if (eff_bits == 0) eff_bits = mr2.memoryRequirements.memoryTypeBits;
 
-    /* Deterministic fallback: Type[10] (TILE_MEMORY_QCOM) -> Type[9] (LAZILY_ALLOCATED) -> Type[0] (DEVICE_LOCAL) */
+    /* P0-1: Only bind to TILE_MEMORY_QCOM when image explicitly requested TILE_MEMORY_BIT_QCOM
+     * AND DW8_VK_ENABLE_TILE_HEAP=1; only bind to LAZILY_ALLOCATED for TRANSIENT_ATTACHMENT images. */
     uint32_t chosen_type = 0;
-    if (b.has_tile_memory_qcom && b.mem_type_tile_qcom >= 0 && ((eff_bits >> b.mem_type_tile_qcom) & 1u)) {
+    const bool allow_tile_alloc = b.has_tile_memory_qcom &&
+                                  ((usage & VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM) != 0u) &&
+                                  env_truthy("DW8_VK_ENABLE_TILE_HEAP");
+    const bool allow_lazy_alloc = ((usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0u);
+    if (allow_tile_alloc && b.mem_type_tile_qcom >= 0 && ((eff_bits >> b.mem_type_tile_qcom) & 1u)) {
         chosen_type = static_cast<uint32_t>(b.mem_type_tile_qcom);
         tex.uses_tile_heap = 1;
-    } else if (b.mem_type_lazy >= 0 && ((eff_bits >> b.mem_type_lazy) & 1u)) {
+    } else if (allow_lazy_alloc && b.mem_type_lazy >= 0 && ((eff_bits >> b.mem_type_lazy) & 1u)) {
         chosen_type = static_cast<uint32_t>(b.mem_type_lazy);
     } else {
         chosen_type = find_memory_type_exact(eff_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b.mem_type_dev_local);
@@ -2641,6 +2742,9 @@ bool is_depth_texture_format(uint32_t d3d_fmt) {
 
 bool is_transient_depth_ds(const AdrenoBackend &b, const TextureObj *ds) {
     if (!ds) return false;
+    /* On Adreno TBDR, STORE_OP_DONT_CARE discards depth/stencil in GMEM across split render passes.
+     * Keep STORE_OP_STORE by default unless explicitly opted in via DW8_VK_ALLOW_TRANSIENT_DEPTH=1. */
+    if (!env_truthy("DW8_VK_ALLOW_TRANSIENT_DEPTH")) return false;
     if (env_truthy("DW8_VK_FORCE_DEPTH_STORE")) return false;
     if (ds == &b.scene_depth) return true;
     if (!ds->is_depth) return false;
@@ -2912,6 +3016,16 @@ bool spv_strict_options_enabled() {
 dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32) {
     dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
     opts.sim_quantize_fp16 = sim_q16 ? 1u : 0u;
+#ifdef __ANDROID__
+    /* Real Adreno 840 executes RelaxedPrecision as true FP16 which overflows to Inf/NaN
+     * (16x16 black tile artifacts on lit meshes). Default to FP32 unless explicitly opted in. */
+    if (!env_truthy("DW8_VK_ALLOW_FP16")) {
+        opts.disable_fp16 = 1;
+    }
+#endif
+    if (env_truthy("DW8_VK_DISABLE_FP16")) {
+        opts.disable_fp16 = 1;
+    }
     if (out_opt_hash32) {
         *out_opt_hash32 = dw8_vk_compute_spv_options_hash32(&opts);
     }
@@ -3208,12 +3322,16 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
     if (b.surface == VK_NULL_HANDLE && dw8_android_get_native_window) {
         DW8_X28_ENTER_HOST();
         void *win = dw8_android_get_native_window();
+        const uint32_t bound_gen = dw8_android_get_active_bound_gen ? dw8_android_get_active_bound_gen() : 1u;
         DW8_X28_EXIT_HOST();
         if (win && b.vk.pfn_vkCreateAndroidSurfaceKHR) {
             VkAndroidSurfaceCreateInfoKHR asci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
             asci.window = static_cast<ANativeWindow *>(win);
             if (b.vk.pfn_vkCreateAndroidSurfaceKHR(b.instance, &asci, nullptr, &b.surface) == VK_SUCCESS) {
                 b.native_window = win;
+                /* P0-2: Sync b.surface_gen with active surface lease generation on cold start
+                 * so dw8_vk_present_frame() does not skip presentation with has_swap=false! */
+                b.surface_gen = bound_gen;
             }
         }
     }
@@ -3362,8 +3480,9 @@ void dw8_vk_adreno_set_thermal_mode(int prefer_power_eff, int enable_fdm_32x32, 
     b.thermal_level = level;
     b.telemetry.thermal_level = level;
     b.telemetry.sgsr2_active = 0; /* Phase A hard invariant */
-    const int want_fdm = (enable_fdm_32x32 != 0) ||
-                         env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM");
+    /* Never force FDM on from thermal governor on Adreno 840 (corrupts outer 2x2 border tiles). */
+    const int want_fdm = (b.has_fdm != 0) &&
+                         (env_truthy("DW8_VK_ENABLE_FDM") || env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM"));
     const bool fdm_changed = (want_fdm != b.fdm_requested);
     b.fdm_requested = want_fdm;
 
@@ -3441,7 +3560,7 @@ int dw8_vk_hot_recover_swapchain(void *native_window, uint32_t width, uint32_t h
         }
 #endif
         b.native_window = native_window;
-        b.surface_gen = generation;
+        b.surface_gen = has_lease_api ? active_bound_gen : generation;
     } else if (width != b.out_width || height != b.out_height) {
         destroy_swapchain_only(b);
     }
