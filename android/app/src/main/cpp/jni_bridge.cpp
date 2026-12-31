@@ -34,6 +34,9 @@
 #include <pthread.h>
 #include <sstream>
 #include <string>
+#ifdef __ANDROID__
+#include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -85,6 +88,14 @@ __attribute__((weak)) void dw8_vk_adreno_set_thermal_mode(int prefer_power_eff,
                                                           int enable_drs_sgsr);
 __attribute__((weak)) int  dw8_vk_set_drs_level(int level, int bypass_cooldown);
 __attribute__((weak)) uint64_t dw8_vk_get_pso_misses(void);
+__attribute__((weak)) uint64_t dw8_vk_get_vuid_count(void);
+__attribute__((weak)) int      dw8_vk_is_validation_layer_active(void);
+int      dw8_vk_run_device_facts_probe(void *native_window,
+                                       uint32_t win_w,
+                                       uint32_t win_h,
+                                       const char *build_id,
+                                       int caller_x28_trampoline_ok,
+                                       const char *out_json_path);
 }
 #else
 #ifdef DW8_ENABLE_SDL2
@@ -1324,13 +1335,17 @@ void dw8_android_end_present(void) {
             dw8_telemetry_snapshot_t snap{};
             X28Call(dw8_telemetry_get_latest, &snap);
             const uint64_t pso_misses = dw8_vk_get_pso_misses ? X28Call(dw8_vk_get_pso_misses) : 0ULL;
+            const uint64_t vuid_errs = dw8_vk_get_vuid_count ? X28Call(dw8_vk_get_vuid_count) : 0ULL;
+            const int vvl_active = dw8_vk_is_validation_layer_active ? X28Call(dw8_vk_is_validation_layer_active) : 0;
             const double recov_ms =
                 static_cast<double>(g_last_hot_recovery_us.load(std::memory_order_acquire)) / 1000.0;
             DW8_JNI_LOGI(
-                "fps=%.1f p99_ms=%.2f pso_misses=%llu vuid_errors=0 Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f hot_recovery_ms=%.2f frames=%llu",
+                "fps=%.1f p99_ms=%.2f pso_misses=%llu vuid_errors=%llu vvl=%d Pwr=%.2fW power_w=%.2f Bat=%.1fC bat_c=%.1f Skin=%.1fC skin_c=%.1f hot_recovery_ms=%.2f frames=%llu",
                 fps_val,
                 p99_ms_val,
                 static_cast<unsigned long long>(pso_misses),
+                static_cast<unsigned long long>(vuid_errs),
+                vvl_active,
                 snap.power_w,
                 snap.power_w,
                 snap.battery_temp_c,
@@ -2184,6 +2199,24 @@ Java_com_dw8recomp_MainActivity_nativeApplyEnvOverrides(
         }
     }
     DW8_JNI_LOGI("nativeApplyEnvOverrides: applied=%d override(s)", applied);
+#ifdef __ANDROID__
+    const char *dbg_repro = getenv("DW8_DEBUG_REPRO_BUILD");
+    const char *vvl_req = getenv("DW8_VK_VALIDATION");
+    if ((dbg_repro && dbg_repro[0] && std::strcmp(dbg_repro, "0") != 0) ||
+        (vvl_req && vvl_req[0] && std::strcmp(vvl_req, "0") != 0)) {
+        const int prev_dump = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+        if (prev_dump <= 0) {
+            const int prc = prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+            DW8_JNI_LOGI("Restored PR_SET_DUMPABLE=1 after wrap.sh execve (prev=%d rc=%d) for Vulkan layer discovery",
+                         prev_dump, prc);
+        }
+    }
+#endif
+#ifdef DW8_LINK_RUNTIME
+    if (applied > 0 && (getenv("DW8_CONFIG_INI") || getenv("DW8_DOCS_DIR"))) {
+        X28Call(dw8_reg_reload_config_ini);
+    }
+#endif
     return static_cast<jint>(applied);
 }
 
@@ -2341,6 +2374,136 @@ Java_com_dw8recomp_MainActivity_nativePushBatteryTelemetry(
     }
 #else
     (void)jTempDeciDegC; (void)jIsCharging; (void)jIsBypass;
+#endif
+}
+
+// 9. Stage 2a: 5-second on-device micro-probe (x28/ISA/preTransform/MUTABLE+sRGB/VS->PS linkage)
+#if defined(__aarch64__) && defined(DW8_LINK_RUNTIME)
+static uintptr_t probe_x28_trampoline_target(uintptr_t expected_mem_base,
+                                             uintptr_t /*a1*/, uintptr_t /*a2*/,
+                                             uintptr_t /*a3*/, uintptr_t /*a4*/,
+                                             uintptr_t /*a5*/) {
+    uintptr_t cur_x28 = 0;
+    __asm__ volatile("mov %0, x28" : "=r"(cur_x28));
+    /* Exercise real Android loader call through libvulkan while verifying x28 */
+    void *h = dlopen("libvulkan.so", RTLD_NOLOAD | RTLD_LAZY);
+    (void)h;
+    uintptr_t after_x28 = 0;
+    __asm__ volatile("mov %0, x28" : "=r"(after_x28));
+    return (cur_x28 == expected_mem_base && after_x28 == expected_mem_base) ? 1u : 0u;
+}
+#endif
+
+JNIEXPORT jstring JNICALL
+Java_com_dw8recomp_MainActivity_nativeRunDeviceFactsProbe(
+    JNIEnv *env,
+    jobject thiz,
+    jstring jOutJsonPath) {
+
+    RegisterActivityRef(env, thiz);
+    EnsureSurfaceLeaseInitialized();
+    const std::string out_path = JStringToStd(env, jOutJsonPath);
+    const std::string bid = ReadOwnBuildIdHex();
+
+    int caller_x28_ok = 1;
+#if defined(__aarch64__) && defined(DW8_LINK_RUNTIME)
+    {
+        if (g_dw8_mem_base == nullptr) {
+            (void)X28Call(dw8_mem_init);
+        }
+        const uint64_t kSentinel = 0x5A5AA5A512345678ULL;
+        uint64_t saved_x28 = 0;
+        uint64_t post_x28 = 0;
+        uintptr_t inner_ok = 0;
+        void *mem_base = static_cast<void *>(g_dw8_mem_base);
+        __asm__ volatile(
+            "mov %[saved], x28\n"
+            "mov x28, %[sent]\n"
+            "mov x0, %[mb]\n"
+            "mov x1, xzr\n"
+            "mov x2, xzr\n"
+            "mov x3, xzr\n"
+            "mov x4, xzr\n"
+            "mov x5, xzr\n"
+            "mov x6, %[fn]\n"
+            "mov x7, %[mb]\n"
+            "bl dw8_x28_trampoline6\n"
+            "mov %[res], x0\n"
+            "mov %[post], x28\n"
+            "mov x28, %[saved]\n"
+            : [saved] "=&r"(saved_x28),
+              [post]  "=&r"(post_x28),
+              [res]   "=&r"(inner_ok)
+            : [sent]  "r"(kSentinel),
+              [mb]    "r"(reinterpret_cast<uintptr_t>(mem_base)),
+              [fn]    "r"(reinterpret_cast<uintptr_t>(&probe_x28_trampoline_target))
+            : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+              "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+              "x16", "x17", "x30", "cc", "memory");
+        caller_x28_ok = (inner_ok == 1u && post_x28 == kSentinel) ? 1 : 0;
+        DW8_JNI_LOGI("MicroProbe caller x28 trampoline check: ok=%d inner=%llu post=0x%llx",
+                     caller_x28_ok,
+                     static_cast<unsigned long long>(inner_ok),
+                     static_cast<unsigned long long>(post_x28));
+    }
+#endif
+
+#ifdef DW8_LINK_RUNTIME
+    ANativeWindow *win = nullptr;
+    uint32_t w = 0u, h = 0u;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        win = g_native_window;
+        if (win) {
+            ANativeWindow_acquire(win);
+            int32_t nw = ANativeWindow_getWidth(win);
+            int32_t nh = ANativeWindow_getHeight(win);
+            w = (nw > 0) ? static_cast<uint32_t>(nw) : 0u;
+            h = (nh > 0) ? static_cast<uint32_t>(nh) : 0u;
+        }
+    }
+
+    int rc = 0;
+#if defined(__aarch64__)
+    rc = static_cast<int>(dw8_x28_trampoline6(
+        reinterpret_cast<uintptr_t>(win),
+        static_cast<uintptr_t>(w),
+        static_cast<uintptr_t>(h),
+        reinterpret_cast<uintptr_t>(bid.c_str()),
+        static_cast<uintptr_t>(caller_x28_ok),
+        reinterpret_cast<uintptr_t>(out_path.c_str()),
+        reinterpret_cast<void *>(dw8_vk_run_device_facts_probe),
+        static_cast<void *>(g_dw8_mem_base)));
+#else
+    rc = dw8_vk_run_device_facts_probe(win, w, h, bid.c_str(), caller_x28_ok, out_path.c_str());
+#endif
+    if (win) ANativeWindow_release(win);
+
+    // Also mirror to internal diagnostics directory
+    std::string diag_copy;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        if (!g_diag_dir.empty()) diag_copy = JoinPath(g_diag_dir, "device_facts.json");
+    }
+    if (rc == 0 && !diag_copy.empty() && diag_copy != out_path) {
+        std::ifstream ifs(out_path, std::ios::binary);
+        if (ifs.is_open()) {
+            std::string body((std::istreambuf_iterator<char>(ifs)),
+                             std::istreambuf_iterator<char>());
+            (void)X28Call(dw8_atomic_write_file, diag_copy.c_str(), body.data(), body.size(),
+                          DW8_ATOMIC_REGENERABLE_CACHE);
+        }
+    }
+
+    std::ostringstream oss;
+    oss << (rc == 0 ? "OK:" : "ERR:") << " rc=" << rc << " path=" << out_path
+        << " x28_trampoline=" << caller_x28_ok;
+    const std::string res = oss.str();
+    DW8_JNI_LOGI("nativeRunDeviceFactsProbe -> %s", res.c_str());
+    return env->NewStringUTF(res.c_str());
+#else
+    (void)out_path; (void)bid; (void)caller_x28_ok;
+    return env->NewStringUTF("ERR: runtime disabled");
 #endif
 }
 

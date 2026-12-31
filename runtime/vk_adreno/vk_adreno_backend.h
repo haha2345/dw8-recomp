@@ -86,9 +86,18 @@ int  dw8_vk_spatial_cr_cas_upscale_rgba8(const uint8_t *src_rgba, uint32_t src_w
 /* Telemetry & prewarm */
 uint64_t dw8_vk_get_pso_misses(void);
 uint64_t dw8_vk_get_vuid_count(void);
+int      dw8_vk_is_validation_layer_active(void);
 int      dw8_vk_get_frame_telemetry(dw8_vk_telemetry_t *out);
 int      dw8_vk_load_prewarm_caches(const char *prewarm_dir);
 int      dw8_vk_save_prewarm_caches(const char *prewarm_dir);
+
+/* Stage 2a: 5-second on-device hardware micro-probe (device_facts.json) */
+int      dw8_vk_run_device_facts_probe(void *native_window,
+                                       uint32_t win_w,
+                                       uint32_t win_h,
+                                       const char *build_id,
+                                       int caller_x28_trampoline_ok,
+                                       const char *out_json_path);
 
 /* Render pass, clear, present, and deterministic frame capture */
 void dw8_vk_set_dump_frame(uint32_t frame_num, const char *ppm_path);

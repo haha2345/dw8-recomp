@@ -1,5 +1,6 @@
 #include "vk_adreno_internal.h"
 #include "vk_pso_prewarm.h"
+#include "vk_pass_bisector.h"
 #include "../core/dw8_abi.h"
 #include "sm3_ir.h"
 
@@ -2429,6 +2430,11 @@ void ensure_rendering_started(AdrenoBackend &b) {
         if (force_clear_ds) ds->depth_copy_dirty = 1;
         disc_ds = is_transient_depth_ds(b, ds) ? 1u : 0u;
     }
+    const bool bisect_active = bisect_is_target_frame(b);
+    if (bisect_active) {
+        /* Force depth writeback on bisect target frame so TBDR retains real depth values */
+        disc_ds = 0u;
+    }
 
     b.cur_render_srgb = use_srgb_rt ? 1 : 0;
     for (uint32_t i = 0; i < kMaxRenderTargets; ++i) b.active_pass_rt[i] = b.bound_rt[i];
@@ -2474,6 +2480,9 @@ void ensure_rendering_started(AdrenoBackend &b) {
             b.telemetry.transient_depth_dont_care_passes++;
             b.telemetry.dram_bw_saved_bytes += static_cast<uint64_t>(rw) * static_cast<uint64_t>(rh) * 4ULL;
         }
+        if (bisect_active) {
+            bisect_on_pass_begin(b, rt, ds, rt_count, rw, rh, use_srgb_rt, force_clear_rt, force_clear_ds);
+        }
         b.rendering_active = 1;
         return;
     }
@@ -2514,6 +2523,9 @@ void ensure_rendering_started(AdrenoBackend &b) {
         b.telemetry.transient_depth_dont_care_passes++;
         b.telemetry.dram_bw_saved_bytes += static_cast<uint64_t>(rw) * static_cast<uint64_t>(rh) * 4ULL;
     }
+    if (bisect_active) {
+        bisect_on_pass_begin(b, rt, ds, rt_count, rw, rh, use_srgb_rt, force_clear_rt, force_clear_ds);
+    }
     b.rendering_active = 1;
 }
 
@@ -2544,6 +2556,9 @@ void end_rendering_if_active(AdrenoBackend &b) {
         }
     }
     b.rendering_active = 0;
+    if (bisect_is_target_frame(b)) {
+        bisect_on_pass_end(b);
+    }
 }
 
 uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t bytes, VkBuffer *out_buf) {
@@ -3275,6 +3290,9 @@ int dw8_vk_clear(uint32_t count, const void *rects, uint32_t flags,
         }
     }
     if (att_cnt == 0u) return 1;
+    if (bisect_is_target_frame(b)) {
+        bisect_on_clear(b, flags, color_argb, z);
+    }
 
     const uint32_t cw = (rt && ds) ? std::min(rt->width, ds->width) : (rt ? rt->width : ds->width);
     const uint32_t ch = (rt && ds) ? std::min(rt->height, ds->height) : (rt ? rt->height : ds->height);
@@ -3406,8 +3424,8 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     if (dw8_watchdog_heartbeat) dw8_watchdog_heartbeat(1); /* 1 = RENDER */
 
     const uint64_t pres_start_ns = monotonic_now_ns();
-    VkCommandBuffer cmd = ensure_frame_cmd_begun(b);
     end_rendering_if_active(b);
+    VkCommandBuffer cmd = ensure_frame_cmd_begun(b);
 
     /* Zero-mid-frame-submit pipelined staging for active GetRenderTargetData RTs and all <=16x16 color RTs
      * (e.g. 1x1 R32F HDR luminance auto-exposure & SH lightprobes) inside the normal Present() submit. */
@@ -3487,7 +3505,11 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     if (b.dump_frames.empty()) {
         const char *env_dump = std::getenv("DW8_DUMP_FRAME");
         if (env_dump && env_dump[0]) {
-            dump_paths.emplace_back(env_dump);
+            const char *env_dfn = std::getenv("DW8_DUMP_FRAME_NUM");
+            const uint32_t want_fn = (env_dfn && env_dfn[0]) ? static_cast<uint32_t>(std::strtoul(env_dfn, nullptr, 10)) : 0u;
+            if (want_fn == 0u || want_fn == frame_num) {
+                dump_paths.emplace_back(env_dump);
+            }
         }
     }
 
@@ -3508,6 +3530,10 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         } else if (apply_post_upscale_gamma_lut(b, cmd, *src_img)) {
             src_img = &b.gamma_out_rt;
         }
+    }
+    if (bisect_is_target_frame(b)) {
+        bisect_on_present_finalize(b, frame_num, src_img);
+        cmd = ensure_frame_cmd_begun(b);
     }
     if (!dump_paths.empty() && src_img->image != VK_NULL_HANDLE) {
         const uint32_t sz = src_img->width * src_img->height * 4u;
@@ -3609,9 +3635,9 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     if (has_swap) {
         VkResult ar = b.vk.pfn_vkAcquireNextImageKHR(b.device, b.swapchain, kFenceTimeoutNs,
                                                      fs.img_avail, VK_NULL_HANDLE, &swap_idx);
-        if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
             has_swap = false;
-        } else if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
+        } else {
             transition_image_barrier(b, cmd, src_img->image, VK_IMAGE_ASPECT_COLOR_BIT, src_img->layout,
                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -3651,6 +3677,12 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         }
     }
 
+    const VkSemaphore present_sem =
+        (has_swap && swap_idx < b.swap_render_done.size() &&
+         b.swap_render_done[swap_idx] != VK_NULL_HANDLE)
+            ? b.swap_render_done[swap_idx]
+            : fs.render_done;
+
     VkResult sr = VK_SUCCESS;
     if (b.enc_running.load(std::memory_order_acquire)) {
         const uint64_t seq = b.enc_pushed_seq.fetch_add(1, std::memory_order_relaxed) + 1ULL;
@@ -3659,7 +3691,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         sp.has_swap = has_swap ? 1u : 0u;
         sp.seq = seq;
         sp.img_avail_u64 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fs.img_avail));
-        sp.render_done_u64 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fs.render_done));
+        sp.render_done_u64 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(present_sem));
         sp.in_flight_u64 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fs.in_flight));
         sp.dma_sem_u64 = (b.pending_dma_wait_val > 0)
                              ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(b.dma_timeline_sem)) : 0ULL;
@@ -3697,7 +3729,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         VkCommandBufferSubmitInfo cbsi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cbsi.commandBuffer = cmd;
         VkSemaphoreSubmitInfo sig_si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-        sig_si.semaphore = fs.render_done;
+        sig_si.semaphore = present_sem;
         sig_si.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         VkSubmitInfo2 si2{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si2.waitSemaphoreInfoCount = wait_cnt;
@@ -3843,7 +3875,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         if (pti.swapchainCount == 1) pi.pNext = &pti;
         pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = &fs.render_done;
+        pi.pWaitSemaphores = &present_sem;
         pi.swapchainCount = 1;
         pi.pSwapchains = &b.swapchain;
         pi.pImageIndices = &swap_idx;
@@ -4273,8 +4305,8 @@ int dw8_vk_get_render_target_data(uint32_t rt_surf_id, void *dst_pixels,
      * 1x1 R32F HDR auto-exposure ramps match DXVK without 1-frame exposure lag. */
     if (ops_env_truthy("DW8_DXVK_ORACLE_1200P") != 0 &&
         (rt->rb_dirty_in_open_cmd != 0u || rt->rb_latest_submitted_slot < 0)) {
-        VkCommandBuffer cmd = ensure_frame_cmd_begun(b);
         end_rendering_if_active(b);
+        VkCommandBuffer cmd = ensure_frame_cmd_begun(b);
         const uint32_t slot = b.cur_frame;
         std::vector<TextureObj *> staged_rts;
         auto stage_sync_rt = [&](TextureObj &tx) {
@@ -5926,6 +5958,9 @@ static void record_draw_breadcrumb(dw8::vk::AdrenoBackend &b) {
     b.active_pass_last_ps_h32 = ps_h32;
     b.active_pass_draw_count++;
     b.frame_draw_count++;
+    if (bisect_is_target_frame(b)) {
+        bisect_on_draw(b, b.bound_vs, b.bound_ps, vs_h32, ps_h32);
+    }
     if (b.breadcrumb_mode >= 2) {
         const uint32_t head = b.cpu_draw_ring_head.fetch_add(1u, std::memory_order_relaxed);
         const uint32_t seq  = b.cpu_draw_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;

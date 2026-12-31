@@ -64,6 +64,7 @@ void        dw8_win32_set_exe_path(const char *win_path);
 
 /* Cooperative process exit, shutdown, and subsystem reset hooks */
 void dw8_win32_request_process_exit(int exit_code);
+void dw8_win32_exit_process_now(uint32_t exit_code);
 int  dw8_win32_is_shutting_down(void);
 void dw8_win32_set_main_exit_jmpbuf(void *jmpbuf_ptr, int valid);
 void dw8_win32_shutdown(void);
@@ -149,7 +150,8 @@ void     dw8_d3d9_print_stats(void);
 void     dw8_vcomp_print_stats(void);
 void     dw8_xaudio2_print_stats(void);
 
-/* Scripted input control (frame:key:dur,...) */
+/* Scripted input control (frame:key:dur,...) & file-backed gamepad replay */
+void     dw8_input_script_reset(void);
 int      dw8_input_script_parse(const char *spec);
 void     dw8_input_script_tick(uint32_t frame);
 

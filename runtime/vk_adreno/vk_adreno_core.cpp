@@ -1,5 +1,6 @@
 #include "vk_adreno_internal.h"
 #include "vk_pso_prewarm.h"
+#include "vk_vvl_loader.h"
 #include "../core/dw8_abi.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <pthread.h>
 
 #ifdef __ANDROID__
+#include <android/log.h>
 #include <android/native_window.h>
 #endif
 
@@ -335,6 +337,11 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
             std::fprintf(stderr, "[vk_adreno][VUID ERROR] %s: %s\n",
                          data->pMessageIdName ? data->pMessageIdName : "?",
                          data->pMessage);
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_ERROR, "DW8Vk", "[VUID ERROR] %s: %s",
+                                data->pMessageIdName ? data->pMessageIdName : "?",
+                                data->pMessage);
+#endif
         }
     }
     return VK_FALSE;
@@ -351,7 +358,21 @@ Pfn load_dev_fn(VkDispatch &vk, VkDevice dev, const char *name) {
 }
 
 bool load_vulkan_loader(VkDispatch &vk) {
-    if (vk.pfn_vkGetInstanceProcAddr) return true;
+    if (vk.pfn_vkGetInstanceProcAddr) {
+        PFN_vkGetInstanceProcAddr wrapped = wrap_gipa_with_bundled_vvl(vk.pfn_vkGetInstanceProcAddr);
+        if (wrapped != vk.pfn_vkGetInstanceProcAddr) {
+            vk.pfn_vkGetInstanceProcAddr = wrapped;
+            vk.pfn_vkCreateInstance =
+                load_inst_fn<PFN_vkCreateInstance>(vk, VK_NULL_HANDLE, "vkCreateInstance");
+            vk.pfn_vkEnumerateInstanceExtensionProperties =
+                load_inst_fn<PFN_vkEnumerateInstanceExtensionProperties>(
+                    vk, VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+            vk.pfn_vkEnumerateInstanceLayerProperties =
+                load_inst_fn<PFN_vkEnumerateInstanceLayerProperties>(
+                    vk, VK_NULL_HANDLE, "vkEnumerateInstanceLayerProperties");
+        }
+        return vk.pfn_vkCreateInstance != nullptr;
+    }
 
 #ifdef __ANDROID__
     if (dw8_android_get_vk_instance_proc_addr) {
@@ -389,6 +410,7 @@ bool load_vulkan_loader(VkDispatch &vk) {
             dlsym(vk.lib_handle, "vkGetInstanceProcAddr"));
     }
     if (!vk.pfn_vkGetInstanceProcAddr) return false;
+    vk.pfn_vkGetInstanceProcAddr = wrap_gipa_with_bundled_vvl(vk.pfn_vkGetInstanceProcAddr);
 
     vk.pfn_vkCreateInstance =
         load_inst_fn<PFN_vkCreateInstance>(vk, VK_NULL_HANDLE, "vkCreateInstance");
@@ -527,6 +549,12 @@ void resolve_device_procs(VkDispatch &vk, VkDevice dev) {
 }
 
 void destroy_swapchain_only(AdrenoBackend &b) {
+    for (VkSemaphore sem : b.swap_render_done) {
+        if (sem != VK_NULL_HANDLE && b.vk.pfn_vkDestroySemaphore) {
+            b.vk.pfn_vkDestroySemaphore(b.device, sem, nullptr);
+        }
+    }
+    b.swap_render_done.clear();
     for (VkImageView iv : b.swap_views) {
         if (iv != VK_NULL_HANDLE && b.vk.pfn_vkDestroyImageView) {
             b.vk.pfn_vkDestroyImageView(b.device, iv, nullptr);
@@ -626,8 +654,18 @@ bool create_swapchain_only(AdrenoBackend &b) {
     sci.imageArrayLayers = 1;
     sci.imageUsage = want_usage;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkCompositeAlphaFlagBitsKHR chosen_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0u) {
+        chosen_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0u) {
+        chosen_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0u) {
+        chosen_alpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0u) {
+        chosen_alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+    }
     sci.preTransform = pre_transform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sci.compositeAlpha = chosen_alpha;
     sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sci.clipped = VK_TRUE;
 
@@ -652,6 +690,13 @@ bool create_swapchain_only(AdrenoBackend &b) {
         ivci.format = b.swap_format;
         ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         if (b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &b.swap_views[i]) != VK_SUCCESS) {
+            return false;
+        }
+    }
+    b.swap_render_done.resize(cnt, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        VkSemaphoreCreateInfo smci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (b.vk.pfn_vkCreateSemaphore(b.device, &smci, nullptr, &b.swap_render_done[i]) != VK_SUCCESS) {
             return false;
         }
     }
@@ -702,6 +747,9 @@ bool create_render_targets(AdrenoBackend &b) {
     /* Depth-stencil */
     VkImageUsageFlags ds_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                  VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (!use_qcom_tile_heap) {
+        ds_usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    }
     if (use_qcom_tile_heap) ds_usage |= VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM;
     b.scene_depth.is_depth = 1;
     allocate_image_with_tile_fallback(
@@ -3128,9 +3176,71 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
 #endif
     const bool enable_val = env_truthy("DW8_VK_VALIDATION") ||
                             (std::getenv("VK_INSTANCE_LAYERS") != nullptr);
-    if (enable_val) {
-        inst_exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    std::vector<const char *> inst_layers;
+    b.validation_layer_active = 0;
+    if (enable_val && b.vk.pfn_vkEnumerateInstanceLayerProperties) {
+        uint32_t lcnt = 0;
+        b.vk.pfn_vkEnumerateInstanceLayerProperties(&lcnt, nullptr);
+        std::vector<VkLayerProperties> lprops(lcnt);
+        if (lcnt > 0) b.vk.pfn_vkEnumerateInstanceLayerProperties(&lcnt, lprops.data());
+        for (const auto &lp : lprops) {
+            if (std::strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+                inst_layers.push_back("VK_LAYER_KHRONOS_validation");
+                b.validation_layer_active = 1;
+                std::fprintf(stderr,
+                             "[vk_adreno] Khronos VVL active: VK_LAYER_KHRONOS_validation (spec=0x%x impl=%u)\n",
+                             static_cast<unsigned>(lp.specVersion),
+                             static_cast<unsigned>(lp.implementationVersion));
+#ifdef __ANDROID__
+                __android_log_print(ANDROID_LOG_INFO, "DW8Vk",
+                                    "Khronos VVL active: VK_LAYER_KHRONOS_validation (spec=0x%x impl=%u)",
+                                    static_cast<unsigned>(lp.specVersion),
+                                    static_cast<unsigned>(lp.implementationVersion));
+#endif
+                break;
+            }
+        }
+        if (!b.validation_layer_active) {
+            std::fprintf(stderr,
+                         "[vk_adreno] WARNING: DW8_VK_VALIDATION requested but VK_LAYER_KHRONOS_validation layer not found\n");
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "DW8Vk",
+                                "WARNING: DW8_VK_VALIDATION requested but VK_LAYER_KHRONOS_validation layer not found");
+#endif
+        }
     }
+
+    bool has_debug_utils = false;
+    if (enable_val && b.vk.pfn_vkEnumerateInstanceExtensionProperties) {
+        auto check_ext = [&](const char *layer_name) -> bool {
+            uint32_t ecnt = 0;
+            if (b.vk.pfn_vkEnumerateInstanceExtensionProperties(layer_name, &ecnt, nullptr) != VK_SUCCESS || ecnt == 0) {
+                return false;
+            }
+            std::vector<VkExtensionProperties> eprops(ecnt);
+            if (b.vk.pfn_vkEnumerateInstanceExtensionProperties(layer_name, &ecnt, eprops.data()) != VK_SUCCESS) {
+                return false;
+            }
+            for (const auto &ep : eprops) {
+                if (std::strcmp(ep.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        has_debug_utils = check_ext(nullptr) ||
+                          (b.validation_layer_active && check_ext("VK_LAYER_KHRONOS_validation"));
+        if (has_debug_utils) {
+            inst_exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT dmci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    dmci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+    dmci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+    dmci.pfnUserCallback = vk_debug_callback;
 
     VkApplicationInfo app_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app_info.pApplicationName = "DW8_Y700_Recomp";
@@ -3140,13 +3250,17 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
     app_info.apiVersion = VK_API_VERSION_1_4;
 
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    if (has_debug_utils) ici.pNext = &dmci;
     ici.pApplicationInfo = &app_info;
+    ici.enabledLayerCount = static_cast<uint32_t>(inst_layers.size());
+    ici.ppEnabledLayerNames = inst_layers.empty() ? nullptr : inst_layers.data();
     ici.enabledExtensionCount = static_cast<uint32_t>(inst_exts.size());
     ici.ppEnabledExtensionNames = inst_exts.empty() ? nullptr : inst_exts.data();
 
     if (b.vk.pfn_vkCreateInstance(&ici, nullptr, &b.instance) != VK_SUCCESS) {
         app_info.apiVersion = VK_API_VERSION_1_3;
         if (b.vk.pfn_vkCreateInstance(&ici, nullptr, &b.instance) != VK_SUCCESS) {
+            b.validation_layer_active = 0;
             b.initialized = 1;
             b.active = 0;
             return 0;
@@ -3154,17 +3268,9 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
     }
     resolve_instance_procs(b.vk, b.instance);
 
-#ifndef __ANDROID__
-    if (enable_val && b.vk.pfn_vkCreateDebugUtilsMessengerEXT) {
-        VkDebugUtilsMessengerCreateInfoEXT dmci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
-        dmci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
-                               VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
-        dmci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
-        dmci.pfnUserCallback = vk_debug_callback;
+    if (has_debug_utils && b.vk.pfn_vkCreateDebugUtilsMessengerEXT) {
         b.vk.pfn_vkCreateDebugUtilsMessengerEXT(b.instance, &dmci, nullptr, &b.debug_messenger);
     }
-#endif
 
     uint32_t pd_cnt = 0;
     b.vk.pfn_vkEnumeratePhysicalDevices(b.instance, &pd_cnt, nullptr);
@@ -3259,9 +3365,14 @@ void dw8_vk_shutdown(void) {
     b.user_learned_bad_tail_truncations = 0;
     b.user_learned_bad_tail_bytes = 0;
     b.vuid_errors.store(0, std::memory_order_relaxed);
+    b.validation_layer_active = 0;
     b.telemetry = dw8_vk_telemetry_t{};
     b.active = 0;
     b.initialized = 0;
+}
+
+int dw8_vk_is_validation_layer_active(void) {
+    return dw8::vk::backend().validation_layer_active;
 }
 
 namespace {

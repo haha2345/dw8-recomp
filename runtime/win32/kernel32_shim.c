@@ -3470,6 +3470,10 @@ static void win32_handle_process_exit(uint32_t code) {
     exit((int)code);
 }
 
+void dw8_win32_exit_process_now(uint32_t exit_code) {
+    win32_handle_process_exit(exit_code);
+}
+
 void dw8_win32_set_app_paused(int paused) {
     pause_ensure_cv_init();
     __atomic_store_n(&g_app_paused, paused ? 1 : 0, __ATOMIC_SEQ_CST);

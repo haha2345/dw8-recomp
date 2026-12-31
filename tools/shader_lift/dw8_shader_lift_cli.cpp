@@ -16,6 +16,9 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#define popen _popen
+#define pclose _pclose
 #endif
 
 namespace fs = std::filesystem;
@@ -102,7 +105,7 @@ static bool run_self_test(bool do_spirv_val) {
 #else
     long pid = 0;
 #endif
-    std::string tmp_spv = "/tmp/dw8_selftest_" + std::to_string(pid) + ".spv";
+    std::string tmp_spv = (fs::temp_directory_path() / ("dw8_selftest_" + std::to_string(pid) + ".spv")).string();
 
     for (int k = DW8_VK_BUILTIN_VS_PASSTHRU_RHW; k <= DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS; ++k) {
         uint32_t *words = nullptr;

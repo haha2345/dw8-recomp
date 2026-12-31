@@ -5726,7 +5726,7 @@ static void dev_Present(CPU *c) {
 #endif
         fprintf(stderr, "[host] Reached --max-frames %u cleanly; exiting with code 0.\n", g_d3d9_max_frames);
         fflush(stderr);
-        exit(0);
+        dw8_win32_exit_process_now(0);
     }
     DW8_RET_STDCALL(c, 5, hr);
 }

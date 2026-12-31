@@ -221,6 +221,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         isBypass: Boolean
     )
     private external fun nativeOnTrimMemory(level: Int)
+    private external fun nativeRunDeviceFactsProbe(outJsonPath: String): String
 
     // UI references
     private lateinit var rootFrame: FrameLayout
@@ -329,6 +330,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private var lastBackPressMs: Long = 0L
     private var backCallback: OnBackInvokedCallback? = null
     private var inputManager: InputManager? = null
+
+    // Stage 2a debug-repro Intent diagnostic state (strictly ignored on release builds)
+    private var diagAutoLoadSavePath: String? = null
+    private var diagGamepadReplay: String? = null
+    private var diagStateScript: String? = null
+    private var diagEnableVvl: Boolean = false
+    private var diagMaxFrames: Int = 0
+    private var diagDumpFrame: String? = null
+    private var diagPassBisectFrame: Int = 0
+    private var diagPassBisectOut: String? = null
+    private var diagMicroProbeRequested: Boolean = false
+    private var diagMicroProbeOut: String = "/sdcard/Download/dw8_device_facts.json"
+    private var diagMicroProbeDispatched: Boolean = false
+    private var diagAutoExit: Boolean = false
 
     private class PadSlotState {
         var deviceId: Int = -1
@@ -516,18 +531,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         updateStoragePermissionBanner()
         refreshContentSummary()
         launchButton.requestFocus()
-        if (autoLaunchRequested) {
+        if (autoLaunchRequested && !diagMicroProbeRequested) {
             surfaceView.postDelayed({
                 if (!gameRunning && !stoppingInProgress) {
                     onLaunchClicked()
                 }
             }, 600L)
+        } else if (diagMicroProbeRequested) {
+            scheduleMicroProbeRun()
         }
     }
 
     private fun applyEarlyEnvOverrides(launchIntent: Intent?) {
         val iniFile = File(filesDir, "dw8_docs/dw8_env_overrides.ini")
-        val intentEnv = launchIntent?.getStringExtra("dw8_env") ?: ""
+        val rawIntentEnv = launchIntent?.getStringExtra("dw8_env") ?: ""
+        val intentEnv = if (isDebugReproBuild()) {
+            if (rawIntentEnv.isBlank()) "DW8_DEBUG_REPRO_BUILD=1" else "DW8_DEBUG_REPRO_BUILD=1;$rawIntentEnv"
+        } else {
+            rawIntentEnv
+        }
         try {
             nativeApplyEnvOverrides(iniFile.absolutePath, intentEnv)
         } catch (t: Throwable) {
@@ -550,10 +572,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (::launchButton.isInitialized && applyIntentOverrides(intent)) {
-            surfaceView.post {
-                if (!gameRunning && !stoppingInProgress) {
-                    onLaunchClicked()
+        if (::launchButton.isInitialized) {
+            val autoLaunch = applyIntentOverrides(intent)
+            if (diagMicroProbeRequested) {
+                diagMicroProbeDispatched = false
+                scheduleMicroProbeRun()
+            } else if (autoLaunch) {
+                surfaceView.post {
+                    if (!gameRunning && !stoppingInProgress) {
+                        onLaunchClicked()
+                    }
                 }
             }
         }
@@ -2204,6 +2232,273 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         syncingPreset = prevSync
     }
 
+    private fun isDebugReproBuild(): Boolean =
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun tokenizeCliArgs(raw: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length && !inSingle) {
+                cur.append(raw[i + 1])
+                i += 2
+                continue
+            }
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle
+                i++
+                continue
+            }
+            if (ch == '"' && !inSingle) {
+                inDouble = !inDouble
+                i++
+                continue
+            }
+            if (!inSingle && !inDouble && ch.isWhitespace()) {
+                if (cur.isNotEmpty()) {
+                    out.add(cur.toString())
+                    cur.setLength(0)
+                }
+                i++
+                continue
+            }
+            cur.append(ch)
+            i++
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
+    }
+
+    private fun parseDebugReproDiagnosticsIntent(launchIntent: Intent): Boolean {
+        val hasDiagExtra = launchIntent.hasExtra("cli_args") ||
+            launchIntent.hasExtra("auto_load_save") ||
+            launchIntent.hasExtra("gamepad_replay") ||
+            launchIntent.hasExtra("input_script") ||
+            launchIntent.hasExtra("state_script") ||
+            launchIntent.hasExtra("enable_vvl") ||
+            launchIntent.hasExtra("max_frames") ||
+            launchIntent.hasExtra("dump_frame") ||
+            launchIntent.hasExtra("pass_bisect_frame") ||
+            launchIntent.hasExtra("pass_bisect_out") ||
+            launchIntent.hasExtra("micro_probe") ||
+            launchIntent.hasExtra("auto_exit")
+
+        if (!isDebugReproBuild()) {
+            if (hasDiagExtra) {
+                android.util.Log.w("DW8Diag", "Ignoring debug-repro diagnostic intent extras on release build")
+            }
+            return false
+        }
+        if (!hasDiagExtra) return false
+
+        diagAutoLoadSavePath = null
+        diagGamepadReplay = null
+        diagStateScript = null
+        diagEnableVvl = false
+        diagMaxFrames = 0
+        diagDumpFrame = null
+        diagPassBisectFrame = 0
+        diagPassBisectOut = null
+        diagMicroProbeRequested = false
+        diagMicroProbeOut = "/sdcard/Download/dw8_device_facts.json"
+        diagAutoExit = false
+
+        var autoLaunchFromDiag = false
+
+        // 1) Parse --es cli_args "..."
+        val cliRaw = launchIntent.getStringExtra("cli_args")
+        if (!cliRaw.isNullOrBlank()) {
+            val toks = tokenizeCliArgs(cliRaw)
+            var idx = 0
+            while (idx < toks.size) {
+                val t = toks[idx]
+                when {
+                    t == "--auto-load-save" -> {
+                        if (idx + 1 < toks.size && !toks[idx + 1].startsWith("--")) {
+                            diagAutoLoadSavePath = toks[++idx]
+                        } else {
+                            diagAutoLoadSavePath = "default"
+                        }
+                        autoLaunchFromDiag = true
+                    }
+                    t.startsWith("--auto-load-save=") -> {
+                        diagAutoLoadSavePath = t.removePrefix("--auto-load-save=").ifBlank { "default" }
+                        autoLaunchFromDiag = true
+                    }
+                    t == "--gamepad-replay" || t == "--input-script" -> {
+                        if (idx + 1 < toks.size) diagGamepadReplay = toks[++idx]
+                    }
+                    t.startsWith("--gamepad-replay=") -> diagGamepadReplay = t.removePrefix("--gamepad-replay=")
+                    t.startsWith("--input-script=") -> diagGamepadReplay = t.removePrefix("--input-script=")
+                    t == "--state-script" -> {
+                        if (idx + 1 < toks.size) diagStateScript = toks[++idx]
+                    }
+                    t.startsWith("--state-script=") -> diagStateScript = t.removePrefix("--state-script=")
+                    t == "--enable-vvl" || t == "--vvl" -> diagEnableVvl = true
+                    t == "--max-frames" -> {
+                        if (idx + 1 < toks.size) diagMaxFrames = toks[++idx].toIntOrNull() ?: 0
+                    }
+                    t.startsWith("--max-frames=") -> diagMaxFrames = t.removePrefix("--max-frames=").toIntOrNull() ?: 0
+                    t == "--dump-frame" -> {
+                        if (idx + 1 < toks.size) diagDumpFrame = toks[++idx]
+                    }
+                    t.startsWith("--dump-frame=") -> diagDumpFrame = t.removePrefix("--dump-frame=")
+                    t == "--pass-bisect-frame" -> {
+                        if (idx + 1 < toks.size) diagPassBisectFrame = toks[++idx].toIntOrNull() ?: 0
+                    }
+                    t.startsWith("--pass-bisect-frame=") -> diagPassBisectFrame = t.removePrefix("--pass-bisect-frame=").toIntOrNull() ?: 0
+                    t == "--pass-bisect-out" -> {
+                        if (idx + 1 < toks.size) diagPassBisectOut = toks[++idx]
+                    }
+                    t.startsWith("--pass-bisect-out=") -> diagPassBisectOut = t.removePrefix("--pass-bisect-out=")
+                    t == "--micro-probe" -> {
+                        diagMicroProbeRequested = true
+                        if (idx + 1 < toks.size && !toks[idx + 1].startsWith("--")) {
+                            diagMicroProbeOut = toks[++idx]
+                        }
+                    }
+                    t.startsWith("--micro-probe=") -> {
+                        diagMicroProbeRequested = true
+                        diagMicroProbeOut = t.removePrefix("--micro-probe=").ifBlank { diagMicroProbeOut }
+                    }
+                    t == "--auto-exit" -> diagAutoExit = true
+                    t == "--auto-launch" -> autoLaunchFromDiag = true
+                }
+                idx++
+            }
+        }
+
+        // 2) Direct Intent extras override cli_args when present
+        if (launchIntent.hasExtra("auto_load_save")) {
+            val s = launchIntent.getStringExtra("auto_load_save")
+            if (!s.isNullOrBlank()) {
+                diagAutoLoadSavePath = s
+                autoLaunchFromDiag = true
+            } else if (launchIntent.getBooleanExtra("auto_load_save", false)) {
+                diagAutoLoadSavePath = "default"
+                autoLaunchFromDiag = true
+            }
+        }
+        launchIntent.getStringExtra("gamepad_replay")?.takeIf { it.isNotBlank() }?.let { diagGamepadReplay = it }
+        launchIntent.getStringExtra("input_script")?.takeIf { it.isNotBlank() }?.let { diagGamepadReplay = it }
+        launchIntent.getStringExtra("state_script")?.takeIf { it.isNotBlank() }?.let { diagStateScript = it }
+        if (launchIntent.hasExtra("enable_vvl")) {
+            diagEnableVvl = launchIntent.getBooleanExtra("enable_vvl", diagEnableVvl)
+        }
+        if (launchIntent.hasExtra("max_frames")) {
+            diagMaxFrames = launchIntent.getIntExtra("max_frames", diagMaxFrames)
+        }
+        launchIntent.getStringExtra("dump_frame")?.takeIf { it.isNotBlank() }?.let { diagDumpFrame = it }
+        if (launchIntent.hasExtra("pass_bisect_frame")) {
+            diagPassBisectFrame = launchIntent.getIntExtra("pass_bisect_frame", diagPassBisectFrame)
+        }
+        launchIntent.getStringExtra("pass_bisect_out")?.takeIf { it.isNotBlank() }?.let { diagPassBisectOut = it }
+        if (launchIntent.hasExtra("micro_probe")) {
+            diagMicroProbeRequested = launchIntent.getBooleanExtra("micro_probe", diagMicroProbeRequested)
+        }
+        launchIntent.getStringExtra("micro_probe_out")?.takeIf { it.isNotBlank() }?.let { diagMicroProbeOut = it }
+        if (launchIntent.hasExtra("auto_exit")) {
+            diagAutoExit = launchIntent.getBooleanExtra("auto_exit", diagAutoExit)
+        }
+
+        if (diagEnableVvl) {
+            try {
+                Os.setenv("DW8_VK_VALIDATION", "1", true)
+            } catch (_: Exception) {
+            }
+            nativeApplyEnvOverrides("", "DW8_VK_VALIDATION=1")
+            android.util.Log.i("DW8Diag", "debug-repro VVL enabled via Intent (DW8_VK_VALIDATION=1)")
+        }
+        if (diagPassBisectFrame > 0 || !diagGamepadReplay.isNullOrBlank() || !diagStateScript.isNullOrBlank() ||
+            diagMaxFrames > 0 || !diagDumpFrame.isNullOrBlank()) {
+            autoLaunchFromDiag = true
+        }
+        return autoLaunchFromDiag
+    }
+
+    private fun stageIsolatedReproSave(gameDir: String): Pair<Boolean, String> {
+        val req = diagAutoLoadSavePath ?: return Pair(true, "")
+        val srcFile = if (req.equals("default", ignoreCase = true) || req.equals("true", ignoreCase = true)) {
+            val ext = File(gameDir, "dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/Savedata/save.dat")
+            if (ext.isFile) ext else getInternalSaveFile()
+        } else {
+            File(req)
+        }
+        if (!srcFile.isFile || srcFile.length() <= 0L || srcFile.length() > MAX_SAVE_BYTES) {
+            val err = "auto_load_save ERROR: invalid save file '${srcFile.absolutePath}'"
+            android.util.Log.e("DW8Diag", err)
+            return Pair(false, err)
+        }
+        val reproDocs = File(filesDir, "diagnostics/repro_docs")
+        val reproSaveDir = File(reproDocs, "TecmoKoei/Shin Sangokumusou 7 TC/Savedata")
+        reproSaveDir.mkdirs()
+        val dstSave = File(reproSaveDir, "save.dat")
+        val bytes = srcFile.readBytes()
+        if (!AtomicFileUtil.writeAtomic(dstSave, bytes, AtomicPolicy.CRITICAL_DATA)) {
+            val err = "auto_load_save ERROR: atomic copy failed -> ${dstSave.absolutePath}"
+            android.util.Log.e("DW8Diag", err)
+            return Pair(false, err)
+        }
+        // Mirror any sibling inputmap*.dat into the isolated sandbox
+        val srcParent = srcFile.parentFile?.parentFile
+        if (srcParent != null && srcParent.isDirectory) {
+            for (imap in listOf("inputmap1.dat", "inputmap2.dat", "inputmapm.dat")) {
+                val sf = File(srcParent, imap)
+                if (sf.isFile && sf.length() in 1..65536) {
+                    val df = File(reproDocs, "TecmoKoei/Shin Sangokumusou 7 TC/$imap")
+                    df.parentFile?.mkdirs()
+                    AtomicFileUtil.writeAtomic(df, sf.readBytes(), AtomicPolicy.REGENERABLE_CACHE)
+                }
+            }
+        }
+        // Copy freshly written dw8_config.ini into repro_docs
+        val srcIni = File(filesDir, "dw8_docs/dw8_config.ini")
+        val dstIni = File(reproDocs, "dw8_config.ini")
+        if (srcIni.isFile) {
+            AtomicFileUtil.writeAtomic(dstIni, srcIni.readBytes(), AtomicPolicy.REGENERABLE_CACHE)
+        }
+        val overrides = "DW8_DOCS_DIR=${reproDocs.absolutePath};DW8_CONFIG_INI=${dstIni.absolutePath}"
+        nativeApplyEnvOverrides("", overrides)
+        android.util.Log.i("DW8Diag", "Isolated repro save staged: ${srcFile.absolutePath} (${bytes.size} B) -> ${dstSave.absolutePath}")
+        return Pair(true, reproDocs.absolutePath)
+    }
+
+    private fun scheduleMicroProbeRun() {
+        if (diagMicroProbeDispatched || !isDebugReproBuild()) return
+        diagMicroProbeDispatched = true
+        setGameFullscreenMode(true)
+        fun runOnce() {
+            if (activeSurface == null) {
+                surfaceView.postDelayed({ executeMicroProbeWorker() }, 1200L)
+            } else {
+                executeMicroProbeWorker()
+            }
+        }
+        surfaceView.postDelayed({ runOnce() }, 300L)
+    }
+
+    private fun executeMicroProbeWorker() {
+        val outPath = diagMicroProbeOut
+        Thread({
+            val res = try {
+                nativeRunDeviceFactsProbe(outPath)
+            } catch (t: Throwable) {
+                "ERR: exception ${t.message}"
+            }
+            android.util.Log.i("DW8Probe", "UI result: $res")
+            runOnUiThread {
+                statusText.text = "MicroProbe: $res"
+                if (diagAutoExit) {
+                    finish()
+                }
+            }
+        }, "DW8_MicroProbe").start()
+    }
+
     private fun applyIntentOverrides(launchIntent: Intent?): Boolean {
         if (launchIntent == null) return false
         var changed = false
@@ -2235,7 +2530,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         if (changed) {
             persistPrefs()
         }
-        return launchIntent.getBooleanExtra("autoLaunch", false)
+        val diagAutoLaunch = parseDebugReproDiagnosticsIntent(launchIntent)
+        return launchIntent.getBooleanExtra("autoLaunch", false) || diagAutoLaunch
     }
 
     private fun updateActionButtonsEnabled() {
@@ -2373,7 +2669,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             launchButton.isEnabled = true
             stopButton.isEnabled = true
             statusText.text = "Exited — ${nativeGetRuntimeStatus()}"
+            android.util.Log.i("DW8Diag", "Game session exited cleanly (autoExit=$diagAutoExit, status=${nativeGetRuntimeStatus()})")
             setGameFullscreenMode(false)
+            if (isDebugReproBuild() && diagAutoExit) {
+                finish()
+            }
             return
         }
         launchButton.postDelayed({ pollGameLifecycle() }, 500L)
@@ -2432,11 +2732,47 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             statusText.text = "ERROR: Failed to write dw8_config.ini"
             return
         }
+        var effectiveMaxFrames = 0
+        if (isDebugReproBuild()) {
+            val kvs = mutableListOf<String>()
+            if (diagEnableVvl) kvs.add("DW8_VK_VALIDATION=1")
+            if (!diagGamepadReplay.isNullOrBlank()) kvs.add("DW8_GAMEPAD_REPLAY=${diagGamepadReplay}")
+            if (!diagStateScript.isNullOrBlank()) kvs.add("DW8_STATE_SCRIPT=${diagStateScript}")
+            if (!diagDumpFrame.isNullOrBlank()) {
+                val spec = diagDumpFrame!!
+                val colon = spec.indexOf(':')
+                if (colon > 0 && spec.substring(0, colon).all { it.isDigit() }) {
+                    kvs.add("DW8_DUMP_FRAME_NUM=${spec.substring(0, colon)}")
+                    kvs.add("DW8_DUMP_FRAME=${spec.substring(colon + 1)}")
+                } else {
+                    kvs.add("DW8_DUMP_FRAME=$spec")
+                }
+            }
+            if (diagPassBisectFrame > 0) {
+                val outDir = diagPassBisectOut?.takeIf { it.isNotBlank() }
+                    ?: "/sdcard/Download/dw8_pass_bisect_f$diagPassBisectFrame"
+                kvs.add("DW8_VK_BISECT_FRAME=$diagPassBisectFrame")
+                kvs.add("DW8_VK_BISECT_OUT=$outDir")
+            }
+            if (kvs.isNotEmpty()) {
+                nativeApplyEnvOverrides("", kvs.joinToString(";"))
+            }
+            if (diagAutoLoadSavePath != null) {
+                val (okSave, msg) = stageIsolatedReproSave(gameDir)
+                if (!okSave) {
+                    statusText.text = msg
+                    return
+                }
+            }
+            if (diagMaxFrames > 0) {
+                effectiveMaxFrames = diagMaxFrames
+            }
+        }
         launcherOverlayVisible = false
         releaseHeldControls()
         setGameFullscreenMode(true)
         surfaceView.post {
-            val started = nativeStartGame(gameDir, 0)
+            val started = nativeStartGame(gameDir, effectiveMaxFrames)
             if (started) {
                 gameRunning = true
                 updateActionButtonsEnabled()

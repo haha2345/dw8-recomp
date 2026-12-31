@@ -265,15 +265,22 @@ REGEN_PGO="${DW8_REGEN_PGO:-0}"
 PGO_FRAMES="${DW8_PGO_FRAMES:-20}"
 EXTRA_VARIANT_CFLAGS=""
 EXTRA_VARIANT_LDFLAGS=""
+DEBUG_HWASAN="${DW8_DEBUG_HWASAN:-1}"
 if [[ "$BUILD_TYPE" == "release" ]]; then
     OUT_APK="$BUILD_ROOT/dw8-recomp-y700.apk"
     CMAKE_BUILD_TYPE="Release"
+    DEBUG_HWASAN="0"
 else
     OUT_APK="$BUILD_ROOT/dw8-recomp-y700-debug-repro.apk"
     CMAKE_BUILD_TYPE="RelWithDebInfo"
     ENABLE_BOLT=0
-    EXTRA_VARIANT_CFLAGS="-fsanitize=hwaddress -fno-omit-frame-pointer -O1 -gdwarf-4 -gline-tables-only"
-    EXTRA_VARIANT_LDFLAGS="-fsanitize=hwaddress"
+    if [[ "$DEBUG_HWASAN" == "1" ]]; then
+        EXTRA_VARIANT_CFLAGS="-fsanitize=hwaddress -fno-omit-frame-pointer -O1 -gdwarf-4 -gline-tables-only"
+        EXTRA_VARIANT_LDFLAGS="-fsanitize=hwaddress"
+    else
+        EXTRA_VARIANT_CFLAGS="-fno-omit-frame-pointer -O2 -gdwarf-4 -gline-tables-only"
+        EXTRA_VARIANT_LDFLAGS=""
+    fi
 fi
 EFFECTIVE_BOLT_MODE="$BOLT_MODE"
 if [[ "$ENABLE_BOLT" != "1" ]]; then
@@ -442,6 +449,9 @@ else
         "runtime/vk_adreno/vk_adreno_core.cpp"
         "runtime/vk_adreno/vk_adreno_ops.cpp"
         "runtime/vk_adreno/vk_pso_prewarm.cpp"
+        "runtime/vk_adreno/vk_micro_probe.cpp"
+        "runtime/vk_adreno/vk_pass_bisector.cpp"
+        "runtime/vk_adreno/vk_vvl_loader.cpp"
         "tools/shader_lift/sm3_ir.cpp"
         "tools/shader_lift/sm3_spv_emit.cpp"
     )
@@ -1095,13 +1105,40 @@ cp -f "$BUILD_ROOT/sdl2/lib/libSDL2.so" "$ABI_DIR/"
 cp -f "$LIBCPP_SHARED"                   "$ABI_DIR/"
 
 if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
-    HWASAN_RT="$(find "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib" -name 'libclang_rt.hwasan-aarch64-android.so' 2>/dev/null | head -n 1 || true)"
-    if [[ -z "$HWASAN_RT" || ! -f "$HWASAN_RT" ]]; then
-        echo "[ERR] debug-repro requires libclang_rt.hwasan-aarch64-android.so in NDK $NDK_HOME" >&2
+    VVL_SO="${DW8_ANDROID_VVL_SO:-}"
+    if [[ -z "$VVL_SO" ]]; then
+        VVL_SO="$(find "$NDK_HOME" -path '*arm64-v8a*' -name 'libVkLayer_khronos_validation.so' 2>/dev/null | head -n 1 || true)"
+    fi
+    if [[ -z "$VVL_SO" ]]; then
+        for base in /mnt/d/tools "$HOME/.local/y700_android_vvl"; do
+            if [[ -d "$base" ]]; then
+                VVL_SO="$(find "$base" -path '*arm64-v8a*' -name 'libVkLayer_khronos_validation.so' 2>/dev/null | head -n 1 || true)"
+                [[ -n "$VVL_SO" ]] && break
+            fi
+        done
+    fi
+    if [[ -z "$VVL_SO" || ! -f "$VVL_SO" ]]; then
+        echo "[ERR] debug-repro requires arm64-v8a libVkLayer_khronos_validation.so (set DW8_ANDROID_VVL_SO)" >&2
         exit 1
     fi
-    cp -f "$HWASAN_RT" "$ABI_DIR/libclang_rt.hwasan-aarch64-android.so"
-    cat <<'WRAP' > "$ABI_DIR/wrap.sh"
+    python3 - "$VVL_SO" <<'PY'
+import struct, sys
+from pathlib import Path
+raw = Path(sys.argv[1]).read_bytes()[:20]
+assert raw[:4] == b"\x7fELF" and raw[4] == 2 and struct.unpack("<H", raw[18:20])[0] == 183, \
+    f"Expected ELF64 EM_AARCH64 for VVL: {sys.argv[1]}"
+PY
+    cp -f "$VVL_SO" "$ABI_DIR/libVkLayer_khronos_validation.so"
+    echo "    [OK] Staged Android Khronos VVL layer: $VVL_SO"
+
+    if [[ "$DEBUG_HWASAN" == "1" ]]; then
+        HWASAN_RT="$(find "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib" -name 'libclang_rt.hwasan-aarch64-android.so' 2>/dev/null | head -n 1 || true)"
+        if [[ -z "$HWASAN_RT" || ! -f "$HWASAN_RT" ]]; then
+            echo "[ERR] debug-repro requires libclang_rt.hwasan-aarch64-android.so in NDK $NDK_HOME" >&2
+            exit 1
+        fi
+        cp -f "$HWASAN_RT" "$ABI_DIR/libclang_rt.hwasan-aarch64-android.so"
+        cat <<'WRAP' > "$ABI_DIR/wrap.sh"
 #!/system/bin/sh
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export LD_HWASAN=1
@@ -1109,7 +1146,8 @@ export HWASAN_OPTIONS="halt_on_error=0:log_path=/data/data/com.dw8recomp/files/d
 export LD_PRELOAD="${HERE}/libclang_rt.hwasan-aarch64-android.so"
 exec "$@"
 WRAP
-    chmod 0755 "$ABI_DIR/wrap.sh"
+        chmod 0755 "$ABI_DIR/wrap.sh"
+    fi
 fi
 
 if [[ "$BUNDLE_PREWARM" == "1" ]]; then
@@ -1220,9 +1258,14 @@ if [[ "$BUNDLE_PREWARM" == "1" ]]; then
 fi
 if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
     REQUIRED_ENTRIES+=(
-        "lib/arm64-v8a/libclang_rt.hwasan-aarch64-android.so"
-        "lib/arm64-v8a/wrap.sh"
+        "lib/arm64-v8a/libVkLayer_khronos_validation.so"
     )
+    if [[ "$DEBUG_HWASAN" == "1" ]]; then
+        REQUIRED_ENTRIES+=(
+            "lib/arm64-v8a/libclang_rt.hwasan-aarch64-android.so"
+            "lib/arm64-v8a/wrap.sh"
+        )
+    fi
 fi
 
 APK_LIST="$(unzip -l "$OUT_APK")"
@@ -1232,6 +1275,12 @@ for entry in "${REQUIRED_ENTRIES[@]}"; do
         exit 1
     fi
 done
+if [[ "$BUILD_TYPE" == "release" ]]; then
+    if (set +o pipefail; printf '%s\n' "$APK_LIST" | grep -qiE "libVkLayer_khronos_validation|hwasan|wrap\.sh"); then
+        echo "[ERR] Forbidden debug/VVL/HWASan entry found in release APK!"
+        exit 1
+    fi
+fi
 if (set +o pipefail; printf '%s\n' "$APK_LIST" | grep -qiE "turnip|libdxvk_d3d9|libhook_impl|adrenotools|Launch\.exe|LINKDATA|\.dpk|\.bin$"); then
     echo "[ERR] Forbidden RP6/Turnip/DXVK or commercial game asset found in APK!"
     exit 1
@@ -1254,18 +1303,22 @@ if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
 fi
 echo "[gate 8/9] Signer #1 SHA-256 matches anchor: $ACTUAL_CERT_SHA256"
 if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
-    WRAP_MODE="$(python3 - "$OUT_APK" <<'PY'
+    if [[ "$DEBUG_HWASAN" == "1" ]]; then
+        WRAP_MODE="$(python3 - "$OUT_APK" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "r") as z:
     zi = z.getinfo("lib/arm64-v8a/wrap.sh")
     print(oct((zi.external_attr >> 16) & 0o777))
 PY
 )"
-    if [[ "$WRAP_MODE" != "0o755" ]]; then
-        echo "[ERR] Gate 9 FAIL: wrap.sh mode expected 0o755, got $WRAP_MODE" >&2
-        exit 1
+        if [[ "$WRAP_MODE" != "0o755" ]]; then
+            echo "[ERR] Gate 9 FAIL: wrap.sh mode expected 0o755, got $WRAP_MODE" >&2
+            exit 1
+        fi
+        echo "[gate 9/9] debug-repro packaging integrity (VVL + HWASan + debuggable + wrap.sh 0755): PASS"
+    else
+        echo "[gate 9/9] debug-repro packaging integrity (VVL + debuggable, HWASan=0): PASS"
     fi
-    echo "[gate 9/9] debug-repro packaging integrity (HWASan + debuggable + wrap.sh 0755): PASS"
 fi
 echo "BUILD_ID=$BUILD_ID_STAGED"
 echo "BOLT_MATCH_RATE=$BOLT_MATCH_RATE"

@@ -1,7 +1,7 @@
 # Registry Configuration, Save-Data Paths & Dynamic Loading Specification
 
 Target binary: `Launch.exe` (DW8XLCE TC/SC PC release, internal window/mutex tag `SM7EX_WIN_TC`), cross-checked read-only against `Config.exe` (`G:\tamba\Projects\SM7_EX\Target_WIN\ToolProject\Config_TW\Release\Config.pdb`).  
-Reproducible extraction script: [GhidraExportVcompConfig.java](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/GhidraExportVcompConfig.java).
+Reproducible extraction script: [GhidraExportVcompConfig.java](../tools/GhidraExportVcompConfig.java).
 
 ---
 

@@ -8,7 +8,7 @@
 
 ## 四阶段收敛路线
 
-### Stage 0 & 1a — 反熵清退与纯净 Core FP32 基线（当前执行）
+### Stage 0 & 1a — 反熵清退与纯净 Core FP32 基线（已完成）
 - **物理清退**：删除 `runtime/sim/`、`tools/sim/`、`docs/archive/`、`docs/specs/`、超长旧 Phase 文档及假契约测试/旧仿真日志；将 `check_dw8_assets.py` 迁至 `tools/asset_check/`。
 - **纯 FP32 默认值**：Host、Android、`dw8_shader_lift_cli` 与全部内置着色器默认 `disable_fp16 = 1`（`0 RelaxedPrecision`、`0 OpTypeFloat 16`）；`DW8_VK_ALLOW_FP16=1` 仅作后续显式 opt-in 实验开关。
 - **三条架构接缝收口**：
@@ -18,12 +18,12 @@
 - **正确性 Bug 修复**：Gamma LUT 同步路径消除 `LOAD_OP_DONT_CARE`；`P1-4` 改为按 `ps_allowed_loc_mask = vs_avail_mask` 懒重编原 PS 并缓存（废除白块替代）；多级 Mip 贴图按连续 `uploaded_mip_mask` 钳制 `VkImageView::levelCount` 且上传前强制退出 RenderPass 并 flush 编码器。
 - **快速纯净出包**：`build_apk.sh` 默认零 PGO、零 ThinLTO、零 BOLT、零预热打包；`release` 锁定 `DW8_TEST_AUTOMATION=0`，`debug-repro` 放开诊断自动化入口；修复 `deploy_and_verify_y700.sh` 误剔除 `H*.bin` 问题。
 
-### Stage 2a — 5 秒真机微探针与 `debug-repro` 诊断闭环（下一步）
+### Stage 2a — 5 秒真机微探针与 `debug-repro` 诊断闭环（已完成）
 - **5 秒微探针输出 `device_facts.json`**：真机实测 `x28`/ISA 边界、竖屏原生面板 `preTransform`、`MUTABLE_FORMAT_BIT`（Color 与 BC1–BC3 sRGB 视图采样/Clear）、VS→PS 接口链接规则。
 - **真机 VVL 与自动化**：仅在 `debug-repro` 打入 NDK `libVkLayer_khronos_validation.so`，通过 Intent 开放 `--auto-load-save` 与手柄回放流。
 - **单帧逐 Pass RT 二分器**：导出指定帧 `PASS[00..K]` 的 Color/Depth RT 及 `(min, mean, max)` RGB 统计，定位首个异常跳变 Pass 并映射对应 SM3/SPIR-V 反汇编。
 
-### Stage 1b — 确定性门禁与验证弹药包
+### Stage 1b — 确定性门禁与验证弹药包（下一步）
 - **未实现 API 桩计数器**：为 Win32/D3D9 桩建立原子命中表与高危分级表，退出断言 `high_risk_hits == 0`。
 - **全资产大小写规范化扫描**：扩展检查器扫描散装目录树与 `.dpk` TOC 重名/大小写冲突。
 - **验证弹药包**：零内存作弊单会话闭环（冷启动 → FMV → 菜单 → UI 换装 → 多关卡 → 存盘 → 重启读档），在原生 Windows PC/DXVK 上采集 **10–15 个异构场景存档、1:1 DXVK 黄金截图与确定性手柄输入回放流**。

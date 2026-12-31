@@ -774,6 +774,7 @@ struct AdrenoBackend {
     int initialized = 0;
     int active = 0;
     int headless_offscreen = 0;
+    int validation_layer_active = 0;
 
     VkDispatch vk{};
     VkInstance instance = VK_NULL_HANDLE;
@@ -822,6 +823,7 @@ struct AdrenoBackend {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<VkImage> swap_images;
     std::vector<VkImageView> swap_views;
+    std::vector<VkSemaphore> swap_render_done;
     VkFormat swap_format = VK_FORMAT_B8G8R8A8_UNORM;
     uint32_t out_width = DW8_VK_NATIVE_WIDTH;
     uint32_t out_height = DW8_VK_NATIVE_HEIGHT;

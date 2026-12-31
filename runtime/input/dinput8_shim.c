@@ -997,6 +997,8 @@ static int invoke_enum_cb(CPU *c, uint32_t cb_va, uint32_t ddi_va, uint32_t pv_r
 #endif
 
 /* IDirectInput8A::EnumDevices (4): (this, dwDevType, lpCallback, pvRef, dwFlags) */
+static void dw8_input_ensure_env_scripts_loaded(void);
+
 static void di8_EnumDevices(CPU *c) {
 #ifdef DW8_ENABLE_SDL2
     uint32_t dev_type = DW8_ARG(c, 1);
@@ -1004,6 +1006,7 @@ static void di8_EnumDevices(CPU *c) {
     uint32_t pv_ref   = DW8_ARG(c, 3);
 
     if (cb_va) {
+        dw8_input_ensure_env_scripts_loaded();
         dw8_sdl_pump_events();
         uint32_t ddi_va = dw8_heap_alloc(580u, 1);
         if (ddi_va) {
@@ -1074,9 +1077,11 @@ void dw8_register_dinput8_shims(void) {
 }
 
 /* ============================================================================
- * Automated frame-driven input script (--input-script "frame:key:dur,...")
+ * Automated frame-driven input script (--input-script "frame:key:dur,..."
+ * or @<file> / <file> multi-line replay stream up to 65,536 events)
  * ============================================================================ */
-#define DW8_MAX_SCRIPT_EVENTS 1024
+#define DW8_MAX_SCRIPT_EVENTS 65536u
+#define DW8_MAX_SCRIPT_FILE_BYTES (2u * 1024u * 1024u)
 
 typedef enum {
     DW8_INP_KEY = 0,
@@ -1095,14 +1100,60 @@ typedef struct {
     char           label[32];
 } dw8_script_ev_t;
 
-static dw8_script_ev_t g_script_evs[DW8_MAX_SCRIPT_EVENTS];
-static uint32_t        g_script_ev_count = 0;
+static dw8_script_ev_t *g_script_evs = NULL;
+static uint32_t         g_script_ev_count = 0u;
+static uint32_t         g_script_ev_cap = 0u;
+static int              g_input_env_checked = 0;
+
+void dw8_input_script_reset(void) {
+    if (g_script_evs) {
+        free(g_script_evs);
+        g_script_evs = NULL;
+    }
+    g_script_ev_count = 0u;
+    g_script_ev_cap = 0u;
+    g_script_has_pad = 0;
+    g_input_env_checked = 0;
+}
+
+static int script_evs_reserve(uint32_t want) {
+    if (want <= g_script_ev_cap) return 1;
+    uint32_t new_cap = g_script_ev_cap ? g_script_ev_cap * 2u : 256u;
+    while (new_cap < want) new_cap *= 2u;
+    if (new_cap > DW8_MAX_SCRIPT_EVENTS) new_cap = DW8_MAX_SCRIPT_EVENTS;
+    if (want > new_cap) return 0;
+    dw8_script_ev_t *nptr = (dw8_script_ev_t *)realloc(g_script_evs, (size_t)new_cap * sizeof(dw8_script_ev_t));
+    if (!nptr) return 0;
+    g_script_evs = nptr;
+    g_script_ev_cap = new_cap;
+    return 1;
+}
+
+static int parse_axis_val_str(const char *vs, int32_t *out_val) {
+    if (!vs || !vs[0]) return 0;
+    if (strchr(vs, '.') != NULL) {
+        char *endp = NULL;
+        double f = strtod(vs, &endp);
+        if (!endp || *endp != '\0') return 0;
+        if (f < -1.0) f = -1.0;
+        if (f > 1.0) f = 1.0;
+        *out_val = (int32_t)(f >= 0.0 ? (f * 32767.0 + 0.5) : (f * 32767.0 - 0.5));
+        return 1;
+    }
+    char *endp = NULL;
+    long iv = strtol(vs, &endp, 0);
+    if (!endp || *endp != '\0') return 0;
+    if (iv < -32768L) iv = -32768L;
+    if (iv > 32767L) iv = 32767L;
+    *out_val = (int32_t)iv;
+    return 1;
+}
 
 static int parse_key_name(const char *raw, dw8_inp_kind_t *out_kind, int32_t *out_code, int32_t *out_val) {
     const char *s = raw;
     if (strncasecmp(s, "DIK_", 4) == 0) s += 4;
 
-    /* Gamepad buttons: BTN0..BTN15 or friendly aliases */
+    /* Gamepad buttons: BTN0..BTN31 or friendly aliases */
     if (strncasecmp(s, "BTN", 3) == 0 && isdigit((unsigned char)s[3])) {
         int b = atoi(s + 3);
         if (b >= 0 && b < 32) { *out_kind = DW8_INP_BTN; *out_code = b; *out_val = 1; return 1; }
@@ -1113,16 +1164,54 @@ static int parse_key_name(const char *raw, dw8_inp_kind_t *out_kind, int32_t *ou
     if (strcasecmp(s, "PAD_Y") == 0 || strcasecmp(s, "GP_Y") == 0)         { *out_kind = DW8_INP_BTN; *out_code = 3; return 1; }
     if (strcasecmp(s, "PAD_LB") == 0 || strcasecmp(s, "GP_LB") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 4; return 1; }
     if (strcasecmp(s, "PAD_RB") == 0 || strcasecmp(s, "GP_RB") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 5; return 1; }
-    if (strcasecmp(s, "PAD_BACK") == 0 || strcasecmp(s, "GP_BACK") == 0)   { *out_kind = DW8_INP_BTN; *out_code = 6; return 1; }
+    if (strcasecmp(s, "PAD_BACK") == 0 || strcasecmp(s, "GP_BACK") == 0 ||
+        strcasecmp(s, "PAD_SELECT") == 0 || strcasecmp(s, "GP_SELECT") == 0) { *out_kind = DW8_INP_BTN; *out_code = 6; return 1; }
     if (strcasecmp(s, "PAD_START") == 0 || strcasecmp(s, "GP_START") == 0) { *out_kind = DW8_INP_BTN; *out_code = 7; return 1; }
+    if (strcasecmp(s, "PAD_L3") == 0 || strcasecmp(s, "GP_L3") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 8; return 1; }
+    if (strcasecmp(s, "PAD_R3") == 0 || strcasecmp(s, "GP_R3") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 9; return 1; }
+    if (strcasecmp(s, "PAD_LT") == 0 || strcasecmp(s, "GP_LT") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 10; return 1; }
+    if (strcasecmp(s, "PAD_RT") == 0 || strcasecmp(s, "GP_RT") == 0)       { *out_kind = DW8_INP_BTN; *out_code = 11; return 1; }
 
-    /* Gamepad D-Pad (POV) */
-    if (strcasecmp(s, "POV_UP") == 0 || strcasecmp(s, "DPAD_UP") == 0)       { *out_kind = DW8_INP_POV; *out_code = 0;     return 1; }
-    if (strcasecmp(s, "POV_RIGHT") == 0 || strcasecmp(s, "DPAD_RIGHT") == 0) { *out_kind = DW8_INP_POV; *out_code = 9000;  return 1; }
-    if (strcasecmp(s, "POV_DOWN") == 0 || strcasecmp(s, "DPAD_DOWN") == 0)   { *out_kind = DW8_INP_POV; *out_code = 18000; return 1; }
-    if (strcasecmp(s, "POV_LEFT") == 0 || strcasecmp(s, "DPAD_LEFT") == 0)   { *out_kind = DW8_INP_POV; *out_code = 27000; return 1; }
+    /* Gamepad 8-way D-Pad (POV) */
+    if (strcasecmp(s, "POV_UP") == 0 || strcasecmp(s, "DPAD_UP") == 0)             { *out_kind = DW8_INP_POV; *out_code = 0;     return 1; }
+    if (strcasecmp(s, "POV_NE") == 0 || strcasecmp(s, "DPAD_UP_RIGHT") == 0 ||
+        strcasecmp(s, "POV_UP_RIGHT") == 0)                                         { *out_kind = DW8_INP_POV; *out_code = 4500;  return 1; }
+    if (strcasecmp(s, "POV_RIGHT") == 0 || strcasecmp(s, "DPAD_RIGHT") == 0)       { *out_kind = DW8_INP_POV; *out_code = 9000;  return 1; }
+    if (strcasecmp(s, "POV_SE") == 0 || strcasecmp(s, "DPAD_DOWN_RIGHT") == 0 ||
+        strcasecmp(s, "POV_DOWN_RIGHT") == 0)                                       { *out_kind = DW8_INP_POV; *out_code = 13500; return 1; }
+    if (strcasecmp(s, "POV_DOWN") == 0 || strcasecmp(s, "DPAD_DOWN") == 0)         { *out_kind = DW8_INP_POV; *out_code = 18000; return 1; }
+    if (strcasecmp(s, "POV_SW") == 0 || strcasecmp(s, "DPAD_DOWN_LEFT") == 0 ||
+        strcasecmp(s, "POV_DOWN_LEFT") == 0)                                        { *out_kind = DW8_INP_POV; *out_code = 22500; return 1; }
+    if (strcasecmp(s, "POV_LEFT") == 0 || strcasecmp(s, "DPAD_LEFT") == 0)         { *out_kind = DW8_INP_POV; *out_code = 27000; return 1; }
+    if (strcasecmp(s, "POV_NW") == 0 || strcasecmp(s, "DPAD_UP_LEFT") == 0 ||
+        strcasecmp(s, "POV_UP_LEFT") == 0)                                          { *out_kind = DW8_INP_POV; *out_code = 31500; return 1; }
 
-    /* Gamepad analog axes */
+    /* Exact parameterized analog axes: LX=<v>, LY=<v>, RX=<v>, RY=<v>, LT=<v>, RT=<v>, AXIS0..5=<v> */
+    const char *eq = strchr(s, '=');
+    if (eq && eq > s) {
+        char aname[16];
+        size_t alen = (size_t)(eq - s);
+        if (alen < sizeof(aname)) {
+            memcpy(aname, s, alen);
+            aname[alen] = '\0';
+            int aidx = -1;
+            if (strcasecmp(aname, "LX") == 0 || strcasecmp(aname, "AXIS0") == 0) aidx = 0;
+            else if (strcasecmp(aname, "LY") == 0 || strcasecmp(aname, "AXIS1") == 0) aidx = 1;
+            else if (strcasecmp(aname, "RX") == 0 || strcasecmp(aname, "AXIS2") == 0) aidx = 2;
+            else if (strcasecmp(aname, "RY") == 0 || strcasecmp(aname, "AXIS3") == 0) aidx = 3;
+            else if (strcasecmp(aname, "LT") == 0 || strcasecmp(aname, "AXIS4") == 0) aidx = 4;
+            else if (strcasecmp(aname, "RT") == 0 || strcasecmp(aname, "AXIS5") == 0) aidx = 5;
+            int32_t av = 0;
+            if (aidx >= 0 && parse_axis_val_str(eq + 1, &av)) {
+                *out_kind = DW8_INP_AXIS;
+                *out_code = aidx;
+                *out_val = av;
+                return 1;
+            }
+        }
+    }
+
+    /* Gamepad analog axis presets */
     if (strcasecmp(s, "LX_LEFT") == 0)  { *out_kind = DW8_INP_AXIS; *out_code = 0; *out_val = -32000; return 1; }
     if (strcasecmp(s, "LX_RIGHT") == 0) { *out_kind = DW8_INP_AXIS; *out_code = 0; *out_val =  32000; return 1; }
     if (strcasecmp(s, "LY_UP") == 0)    { *out_kind = DW8_INP_AXIS; *out_code = 1; *out_val = -32000; return 1; }
@@ -1170,20 +1259,29 @@ static int parse_key_name(const char *raw, dw8_inp_kind_t *out_kind, int32_t *ou
     return 0;
 }
 
-int dw8_input_script_parse(const char *spec) {
+static int dw8_input_script_parse_str(const char *spec) {
     if (!spec || !spec[0]) return 0;
     const char *p = spec;
     int added = 0;
     while (*p) {
         while (*p == ',' || *p == ';' || isspace((unsigned char)*p)) p++;
         if (!*p) break;
+        /* Strip # and // line comments */
+        if (*p == '#' || (*p == '/' && p[1] == '/')) {
+            while (*p && *p != '\n' && *p != '\r') p++;
+            continue;
+        }
 
         char tok[96];
         size_t ti = 0;
-        while (*p && *p != ',' && *p != ';' && ti + 1 < sizeof(tok)) {
+        while (*p && *p != ',' && *p != ';' && *p != '\n' && *p != '\r' && ti + 1 < sizeof(tok)) {
+            if (*p == '#') break;
+            if (*p == '/' && p[1] == '/') break;
             tok[ti++] = *p++;
         }
+        while (ti > 0 && isspace((unsigned char)tok[ti - 1])) ti--;
         tok[ti] = '\0';
+        if (ti == 0) continue;
 
         char *c1 = strchr(tok, ':');
         char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
@@ -1207,7 +1305,7 @@ int dw8_input_script_parse(const char *spec) {
             fprintf(stderr, "[input-script] WARNING: unknown key/button \"%s\"\n", kname);
             continue;
         }
-        if (g_script_ev_count < DW8_MAX_SCRIPT_EVENTS) {
+        if (script_evs_reserve(g_script_ev_count + 1u)) {
             dw8_script_ev_t *ev = &g_script_evs[g_script_ev_count++];
             ev->start_frame = frame;
             ev->end_frame   = frame + dur;
@@ -1223,10 +1321,57 @@ int dw8_input_script_parse(const char *spec) {
         } else {
             fprintf(stderr, "[input-script] WARNING: exceeded DW8_MAX_SCRIPT_EVENTS (%u), ignoring \"%s\"\n",
                     (unsigned)DW8_MAX_SCRIPT_EVENTS, kname);
+            break;
         }
     }
-    fprintf(stderr, "[input-script] Scheduled %d input events (total=%u)\n", added, g_script_ev_count);
+    fprintf(stderr, "[input-script] Scheduled %d input events (total=%u, has_pad=%d)\n",
+            added, g_script_ev_count, g_script_has_pad);
     return added;
+}
+
+int dw8_input_script_parse(const char *spec) {
+    if (!spec || !spec[0]) return 0;
+    int force_file = 0;
+    const char *path = spec;
+    if (path[0] == '@') {
+        force_file = 1;
+        path++;
+    }
+    struct stat st;
+    if (force_file || (stat(path, &st) == 0 && S_ISREG(st.st_mode))) {
+        FILE *fp = fopen(path, "rb");
+        if (!fp) {
+            fprintf(stderr, "[input-script] ERROR: failed to open replay file \"%s\": %s\n",
+                    path, strerror(errno));
+            return 0;
+        }
+        if (fseek(fp, 0, SEEK_END) != 0) {
+            fclose(fp);
+            return 0;
+        }
+        long sz = ftell(fp);
+        if (sz < 0 || (unsigned long)sz > DW8_MAX_SCRIPT_FILE_BYTES) {
+            fclose(fp);
+            fprintf(stderr, "[input-script] ERROR: invalid replay file size (%ld) for \"%s\"\n", sz, path);
+            return 0;
+        }
+        if (fseek(fp, 0, SEEK_SET) != 0) {
+            fclose(fp);
+            return 0;
+        }
+        char *buf = (char *)malloc((size_t)sz + 1u);
+        if (!buf) {
+            fclose(fp);
+            return 0;
+        }
+        size_t got = (sz > 0) ? fread(buf, 1u, (size_t)sz, fp) : 0u;
+        fclose(fp);
+        buf[got] = '\0';
+        int rc = dw8_input_script_parse_str(buf);
+        free(buf);
+        return rc;
+    }
+    return dw8_input_script_parse_str(spec);
 }
 
 /* ============================================================================
@@ -1923,7 +2068,18 @@ static void state_rule_apply_action(const dw8_state_rule_t *r, int press) {
 #endif
 }
 
-void dw8_input_script_tick(uint32_t frame) {
+static void dw8_input_ensure_env_scripts_loaded(void) {
+    if (!g_input_env_checked) {
+        g_input_env_checked = 1;
+        const char *env_is = getenv("DW8_INPUT_SCRIPT");
+        if (env_is && env_is[0] != '\0') {
+            (void)dw8_input_script_parse(env_is);
+        }
+        const char *env_gr = getenv("DW8_GAMEPAD_REPLAY");
+        if (env_gr && env_gr[0] != '\0') {
+            (void)dw8_input_script_parse(env_gr);
+        }
+    }
     if (!g_state_env_checked) {
         g_state_env_checked = 1;
         const char *env_ss = getenv("DW8_STATE_SCRIPT");
@@ -1933,6 +2089,10 @@ void dw8_input_script_tick(uint32_t frame) {
             }
         }
     }
+}
+
+void dw8_input_script_tick(uint32_t frame) {
+    dw8_input_ensure_env_scripts_loaded();
     dw8_vcomp_check_ktgl_ctx();
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
     int nav_active = 0;
@@ -2091,9 +2251,7 @@ void dw8_dinput8_shutdown(void) {
     g_di_free_count   = 0u;
     memset(g_di_freelist, 0, sizeof(g_di_freelist));
     pthread_mutex_unlock(&g_di_lock);
-    g_script_ev_count = 0u;
-    g_script_has_pad  = 0;
-    memset(g_script_evs, 0, sizeof(g_script_evs));
+    dw8_input_script_reset();
     g_state_rule_count = 0u;
     g_state_env_checked = 0;
     g_probe_has_state = 0;

@@ -1,7 +1,7 @@
 # `VCOMP100.DLL` (OpenMP) Complete Reverse-Engineering Specification
 
 Target binary: `Launch.exe` (Dynasty Warriors 8: Xtreme Legends Complete Edition, x86 PE32, ImageBase `0x00400000`, MSVC 2010 / Linker 10.0).  
-Reproducible extraction script: [GhidraExportVcompConfig.java](file:///d:/BaiduNetdiskDownload/wushuang7/dw8-recomp/tools/GhidraExportVcompConfig.java).
+Reproducible extraction script: [GhidraExportVcompConfig.java](../tools/GhidraExportVcompConfig.java).
 
 ---
 

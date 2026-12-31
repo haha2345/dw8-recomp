@@ -333,7 +333,9 @@ endforeach()
 
 # SIGILL gate: the final linked libdw8recomp.so must contain no SVE, FEAT_MOPS,
 # or FEAT_CSSC instructions (Y700 policy: +nosve, MOPS/CSSC absent from flag set).
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_custom_command(TARGET dw8recomp POST_BUILD
-    COMMAND bash "${DW8_REPO_ROOT}/tools/android/check_arm64_isa.sh" "$<TARGET_FILE:dw8recomp>"
+    COMMAND "${Python3_EXECUTABLE}" "${DW8_REPO_ROOT}/tools/android/check_arm64_isa.py"
+            --objdump "${CMAKE_OBJDUMP}" "$<TARGET_FILE:dw8recomp>"
     COMMENT "SIGILL gate: scanning libdw8recomp.so for SVE/MOPS/CSSC"
 )
