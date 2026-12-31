@@ -257,14 +257,12 @@ if [[ "$SKIP_PUSH" == "0" ]]; then
 
     if [[ -d "$GAME_DIR/RES" ]]; then
         rem_res_cnt="$("$ADB_BIN" shell "ls '$REMOTE_DIR/RES' 2>/dev/null | wc -l" | tr -d '\r')"
-        if [[ "$FORCE_PUSH" == "1" || "$rem_res_cnt" -lt 200 ]]; then
-            STAGE_RES="$(mktemp -d)"
-            find "$GAME_DIR/RES" -maxdepth 1 -type f ! -name 'H*.bin' -exec cp -f {} "$STAGE_RES/" \;
-            echo "  Pushing RES/ (excluding H*.bin for M*.bin SD fallback)..."
-            "$ADB_BIN" push "$STAGE_RES/." "$REMOTE_DIR/RES/" >/dev/null
-            rm -rf "$STAGE_RES"
+        has_h0="$("$ADB_BIN" shell "[ -f '$REMOTE_DIR/RES/H00000.bin' ] && echo 1 || echo 0" | tr -d '\r')"
+        if [[ "$FORCE_PUSH" == "1" || "$rem_res_cnt" -lt 240 || "$has_h0" != "1" ]]; then
+            echo "  Pushing full RES/ (including all 47 H*.bin HD FMVs)..."
+            "$ADB_BIN" push "$GAME_DIR/RES/." "$REMOTE_DIR/RES/" >/dev/null
         else
-            echo "  RES/ already populated on device ($rem_res_cnt files); skipping push."
+            echo "  RES/ already populated on device ($rem_res_cnt files, H00000.bin present); skipping push."
         fi
     fi
 

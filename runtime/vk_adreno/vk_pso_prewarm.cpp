@@ -238,7 +238,7 @@ bool pso_uuid_check_enabled() {
 }
 
 bool pso_user_learned_enabled() {
-    return env_default_on("DW8_PSO_USER_LEARNED");
+    return env_is_truthy("DW8_PSO_USER_LEARNED") || env_is_truthy("DW8_VK_ENABLE_PREWARM");
 }
 
 uint32_t resolve_pso_parallel_threads() {

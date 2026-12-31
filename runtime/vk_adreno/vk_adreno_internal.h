@@ -599,7 +599,9 @@ struct TextureObj {
     uint32_t depth = 1;
     uint32_t array_layers = 1;
     uint32_t levels = 1;
+    uint32_t active_view_levels = 1u;
     uint32_t uploaded_mip_mask = 0;
+    uint32_t face_uploaded_mip_mask[6] = {};
     uint32_t d3d_fmt = 0;
     VkFormat vk_fmt = VK_FORMAT_B8G8R8A8_UNORM;
     VkImage  image = VK_NULL_HANDLE;
@@ -677,6 +679,7 @@ struct ShaderObj {
     uint32_t ps_in_loc_mask = 0;
     VsInDecl vs_in_decls[16]{};
     VkShaderModule module = VK_NULL_HANDLE;
+    std::unordered_map<uint32_t, VkShaderModule> trimmed_ps_modules;
     std::vector<uint32_t> spv_words;
     std::vector<uint32_t> bytecode;
 };
@@ -1045,6 +1048,7 @@ uint32_t alloc_frame_ubo_slice(AdrenoBackend &b, const void *data, uint32_t byte
 void prewarm_builtin_only_locked(AdrenoBackend &b);
 void prewarm_builtin_psos(AdrenoBackend &b);
 void destroy_texture_obj(AdrenoBackend &b, TextureObj &t);
+void refresh_texture_view_mip_clamp(AdrenoBackend &b, TextureObj &tex);
 void flush_deferred_destroys(AdrenoBackend &b, FrameSync &fs);
 void init_default_d3d9_states(AdrenoBackend &b);
 bool is_depth_texture_format(uint32_t d3d_fmt);

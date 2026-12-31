@@ -71,19 +71,23 @@ if [[ "$BUILD_TYPE" != "release" && "$BUILD_TYPE" != "debug-repro" ]]; then
 fi
 
 # RT-C08: Enforce single global test macro DW8_TEST_AUTOMATION=0 and physical
-# exclusion of host_pc/dw8_*.c automation sources across ALL Android variants
-# (both release and debug-repro). Fail fast before any build step.
+# exclusion of host_pc/dw8_*.c automation sources on release Android builds.
+# debug-repro may opt in to DW8_TEST_AUTOMATION=1 for on-device diagnostics.
 DW8_TEST_AUTOMATION="${DW8_TEST_AUTOMATION:-0}"
-if [[ "$DW8_TEST_AUTOMATION" != "0" ]]; then
-    echo "[ERR] RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for all Android builds (variant=$BUILD_TYPE, got '$DW8_TEST_AUTOMATION')" >&2
+if [[ "$BUILD_TYPE" == "release" && "$DW8_TEST_AUTOMATION" != "0" ]]; then
+    echo "[ERR] RT-C08 violation: DW8_TEST_AUTOMATION must be 0 for release Android builds (got '$DW8_TEST_AUTOMATION')" >&2
     exit 1
 fi
-export DW8_TEST_AUTOMATION=0
+if [[ "$DW8_TEST_AUTOMATION" != "0" && "$DW8_TEST_AUTOMATION" != "1" ]]; then
+    echo "[ERR] Invalid DW8_TEST_AUTOMATION='$DW8_TEST_AUTOMATION' (expected 0 or 1)" >&2
+    exit 1
+fi
+export DW8_TEST_AUTOMATION
 
-python3 - "${BASH_SOURCE[0]}" "$REPO_ROOT/android/app/src/main/cpp/CMakeLists.txt" <<'PY'
+python3 - "${BASH_SOURCE[0]}" "$REPO_ROOT/android/app/src/main/cpp/CMakeLists.txt" "$BUILD_TYPE" <<'PY'
 import re, sys
 from pathlib import Path
-build_sh, android_cmake = Path(sys.argv[1]), Path(sys.argv[2])
+build_sh, android_cmake, variant = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 allowed = {"host_pc/dw8_pgo_harness.c"}
 errs = []
 sh_txt = build_sh.read_text(encoding="utf-8", errors="replace")
@@ -92,7 +96,7 @@ for m in re.finditer(r"(?m)^\s*(PGO_(?:NO_X28_)?C(?:XX)?_SRCS)\s*=\s*\((.*?)\)",
     for hit in re.findall(r"host_pc/dw8_[A-Za-z0-9_]+\.(?:c|cc|cpp|cxx)", body):
         if hit not in allowed:
             errs.append(f"forbidden test module in {arr_name}: {hit}")
-if android_cmake.is_file():
+if variant == "release" and android_cmake.is_file():
     ac_txt = android_cmake.read_text(encoding="utf-8", errors="replace")
     for hit in re.findall(r"host_pc/dw8_[A-Za-z0-9_]+\.(?:c|cc|cpp|cxx)", ac_txt):
         errs.append(f"forbidden host_pc test module in android CMakeLists.txt: {hit}")
@@ -104,7 +108,7 @@ if errs:
 PY
 
 if [[ "$CHECK_AUTOMATION_GUARD_ONLY" == "1" ]]; then
-    echo "[RT-C08] DW8_TEST_AUTOMATION=0 & physical isolation guard: PASS (variant=$BUILD_TYPE)"
+    echo "[RT-C08] DW8_TEST_AUTOMATION=$DW8_TEST_AUTOMATION & physical isolation guard: PASS (variant=$BUILD_TYPE)"
     exit 0
 fi
 
@@ -245,16 +249,18 @@ else
     GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_Canonical"
 fi
 
-ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
-BOLT_MODE="${DW8_BOLT_MODE:-functions}"
+ENABLE_PGO="${DW8_ENABLE_PGO:-0}"
+ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-0}"
+BOLT_MODE="${DW8_BOLT_MODE:-off}"
 if [[ "$BOLT_MODE" != "functions" && "$BOLT_MODE" != "full" && "$BOLT_MODE" != "off" ]]; then
     echo "[ERR] Invalid DW8_BOLT_MODE='$BOLT_MODE' (expected functions|full|off)" >&2
     exit 1
 fi
-ENABLE_BOLT="${DW8_ENABLE_BOLT:-1}"
+ENABLE_BOLT="${DW8_ENABLE_BOLT:-0}"
 if [[ "$BOLT_MODE" == "off" ]]; then
     ENABLE_BOLT=0
 fi
+BUNDLE_PREWARM="${DW8_BUNDLE_PREWARM:-0}"
 REGEN_PGO="${DW8_REGEN_PGO:-0}"
 PGO_FRAMES="${DW8_PGO_FRAMES:-20}"
 EXTRA_VARIANT_CFLAGS=""
@@ -277,7 +283,14 @@ JOBS="${DW8_JOBS:-16}"
 ISA_BASE_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
 ISA_X28_FLAGS="${ISA_BASE_FLAGS} -ffixed-x28 -DDW8_USE_FIXED_X28=1"
 
-for req in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$CLANG_C" "$CLANG_CXX" "$PROFDATA_BIN" "$NM_BIN" "$OBJDUMP_BIN" "$READELF_BIN" "$SYMBOLIZER_BIN" "$STRIP_BIN" "$BOLT_BIN" "$QEMU_AARCH64"; do
+REQ_TOOLS=("$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$CLANG_C" "$CLANG_CXX" "$NM_BIN" "$OBJDUMP_BIN" "$READELF_BIN" "$SYMBOLIZER_BIN" "$STRIP_BIN")
+if [[ "$ENABLE_PGO" == "1" ]]; then
+    REQ_TOOLS+=("$PROFDATA_BIN" "$QEMU_AARCH64")
+fi
+if [[ "$ENABLE_BOLT" == "1" ]]; then
+    REQ_TOOLS+=("$BOLT_BIN")
+fi
+for req in "${REQ_TOOLS[@]}"; do
     if [[ ! -e "$req" ]]; then
         echo "[ERR] Required build tool/file missing: $req"
         exit 1
@@ -292,15 +305,15 @@ if [[ -z "$KOTLIN_COMPILER_JAR" || -z "$KOTLIN_STDLIB_JAR" ]]; then
     exit 1
 fi
 
-echo "=== dw8-recomp Android ARM64 Y700 APK Build (Stage-2 ThinLTO + PGO + BOLT) ==="
-echo "Variant:      $BUILD_TYPE"
+echo "=== dw8-recomp Android ARM64 Y700 APK Build (Stage 1a Clean Baseline Defaults) ==="
+echo "Variant:      $BUILD_TYPE (DW8_TEST_AUTOMATION=$DW8_TEST_AUTOMATION)"
 echo "JAVA_HOME:    $JAVA_HOME"
 echo "ANDROID_HOME: $SDK_HOME"
 echo "NDK_HOME:     $NDK_HOME"
 echo "Kotlin JAR:   $(basename "$KOTLIN_COMPILER_JAR")"
 echo "Game Dir:     $GAME_DIR"
 echo "Keystore:     $KEYSTORE (alias=$KEY_ALIAS)"
-echo "ThinLTO/BOLT: ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT (mode=$EFFECTIVE_BOLT_MODE)"
+echo "Opt toggles:  PGO=$ENABLE_PGO  ThinLTO=$ENABLE_THINLTO  BOLT=$ENABLE_BOLT (mode=$EFFECTIVE_BOLT_MODE)  Prewarm=$BUNDLE_PREWARM"
 echo ""
 
 # D-01 Option B asset preflight check
@@ -335,7 +348,9 @@ fi
 PROFDATA_PATH="${DW8_PGO_PROFDATA:-$PGO_DIR/dw8_pgo.profdata}"
 mkdir -p "$PGO_DIR" "$PGO_RAW_DIR"
 
-if [[ "$REGEN_PGO" != "1" && "${DW8_SKIP_PGO_COLLECT:-0}" == "1" && -s "$PROFDATA_PATH" ]]; then
+if [[ "$ENABLE_PGO" != "1" ]]; then
+    echo "[1/8] Skipping PGO collection (DW8_ENABLE_PGO=$ENABLE_PGO)"
+elif [[ "$REGEN_PGO" != "1" && "${DW8_SKIP_PGO_COLLECT:-0}" == "1" && -s "$PROFDATA_PATH" ]]; then
     echo "[1/8] Reusing existing PGO profdata: $PROFDATA_PATH"
 elif [[ "$REGEN_PGO" != "1" && -n "${DW8_PGO_PROFDATA:-}" && -s "$DW8_PGO_PROFDATA" ]]; then
     echo "[1/8] Using provided hardware/custom PGO profdata: $PROFDATA_PATH"
@@ -369,7 +384,6 @@ else
     PGO_INCS=(
         "-I$REPO_ROOT/runtime/core"
         "-I$REPO_ROOT/runtime/hooks"
-        "-I$REPO_ROOT/runtime/sim"
         "-I$REPO_ROOT/runtime/win32"
         "-I$REPO_ROOT/runtime/d3d9_bridge"
         "-I$REPO_ROOT/runtime/d3d9_bridge/sal_compat"
@@ -499,22 +513,37 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Stage 2: Build PGO-optimized libdw8_lifted_arm64.a + libdw8recomp.so
+# 3. Stage 2: Build libdw8_lifted_arm64.a + libdw8recomp.so
 # ---------------------------------------------------------------------------
-PGO_USE_FLAGS="-fprofile-use=$PROFDATA_PATH -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
+PGO_USE_FLAGS=""
+if [[ "$ENABLE_PGO" == "1" ]]; then
+    PGO_USE_FLAGS="-fprofile-use=$PROFDATA_PATH -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
+fi
+EMIT_RELOCS_FLAG=""
+if [[ "$ENABLE_BOLT" == "1" ]]; then
+    EMIT_RELOCS_FLAG="-Wl,--emit-relocs"
+fi
 
-echo "[2/8] Rebuilding libdw8_lifted_arm64.a with ThinLTO + -fprofile-use..."
-if [[ "${DW8_REUSE_LIFTED_ARCHIVE:-0}" == "1" && "$REGEN_PGO" != "1" && -s "$BUILD_ROOT/libdw8_lifted_arm64.a" ]]; then
-    echo "    Reusing existing $BUILD_ROOT/libdw8_lifted_arm64.a (DW8_REUSE_LIFTED_ARCHIVE=1)"
+LIFTED_MODE_STAMP="$BUILD_ROOT/libdw8_lifted_arm64.a.mode"
+DESIRED_LIFTED_MODE="pgo=${ENABLE_PGO}_lto=${ENABLE_THINLTO}"
+CUR_LIFTED_MODE=""
+if [[ -f "$LIFTED_MODE_STAMP" ]]; then
+    CUR_LIFTED_MODE="$(tr -d '\r\n' < "$LIFTED_MODE_STAMP")"
+fi
+
+echo "[2/8] Building libdw8_lifted_arm64.a (mode: $DESIRED_LIFTED_MODE)..."
+if [[ "$REGEN_PGO" != "1" && "$CUR_LIFTED_MODE" == "$DESIRED_LIFTED_MODE" && -s "$BUILD_ROOT/libdw8_lifted_arm64.a" ]]; then
+    echo "    Reusing existing $BUILD_ROOT/libdw8_lifted_arm64.a ($DESIRED_LIFTED_MODE)"
 else
     DW8_PGO_CFLAGS="$PGO_USE_FLAGS" \
     DW8_ENABLE_THINLTO="$ENABLE_THINLTO" \
     DW8_JOBS="$JOBS" \
         bash "$SCRIPT_DIR/build_android_arm64.sh"
+    printf '%s\n' "$DESIRED_LIFTED_MODE" > "$LIFTED_MODE_STAMP"
 fi
 
-echo "[3/8] Building libdw8recomp.so (ThinLTO + -fprofile-use + -Wl,--emit-relocs)..."
-# Reconfigure cleanly when PGO/emit-relocs flags change
+echo "[3/8] Building libdw8recomp.so (mode: $DESIRED_LIFTED_MODE, bolt=$ENABLE_BOLT, test_auto=$DW8_TEST_AUTOMATION)..."
+# Reconfigure cleanly when flags change
 rm -rf "$CMAKE_DIR"
 cmake -G Ninja \
     -S "$REPO_ROOT/android/app/src/main/cpp" \
@@ -523,11 +552,11 @@ cmake -G Ninja \
     -DCMAKE_BUILD_TYPE="$CMAKE_BUILD_TYPE" \
     -DCMAKE_C_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
     -DCMAKE_CXX_FLAGS="$PGO_USE_FLAGS $EXTRA_VARIANT_CFLAGS" \
-    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--build-id=sha1 -Wl,--emit-relocs $PGO_USE_FLAGS $EXTRA_VARIANT_LDFLAGS" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--build-id=sha1 $EMIT_RELOCS_FLAG $PGO_USE_FLAGS $EXTRA_VARIANT_LDFLAGS" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-29 \
     -DANDROID_STL=c++_shared \
-    -DDW8_TEST_AUTOMATION=0 \
+    -DDW8_TEST_AUTOMATION="$DW8_TEST_AUTOMATION" \
     -DDW8_LINK_RUNTIME=ON \
     -DDW8_LINK_LIFTED_ARCHIVE=ON \
     -DDW8_ENABLE_SDL2=ON \
@@ -671,7 +700,6 @@ python3 "$SCRIPT_DIR/check_x28_abi.py" \
     --gate-c-flag="-I$REPO_ROOT/runtime/debug" \
     --gate-c-flag="-I$REPO_ROOT/runtime/core" \
     --gate-c-flag="-I$REPO_ROOT/runtime/hooks" \
-    --gate-c-flag="-I$REPO_ROOT/runtime/sim" \
     --gate-c-flag="-I$REPO_ROOT/runtime/win32" \
     --gate-c-flag="-I$REPO_ROOT/runtime/d3d9_bridge" \
     --gate-c-flag="-I$REPO_ROOT/runtime/audio" \
@@ -723,7 +751,8 @@ python3 "$SCRIPT_DIR/check_jni_exports.py" \
     --so "$CMAKE_DIR/libdw8recomp.so" \
     --llvm-nm "$NM_BIN"
 
-# RT-C08 Gate: Zero forbidden Host test automation symbols in Android .so
+# RT-C08 Gate: Zero forbidden Host test automation symbols in release Android .so
+if [[ "$BUILD_TYPE" == "release" ]]; then
 python3 - "$NM_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" "$CMAKE_DIR/libdw8recomp.so" <<'PY'
 import re, subprocess, sys
 from pathlib import Path
@@ -760,6 +789,9 @@ for raw_path in sys.argv[2:]:
         sys.exit(1)
     print(f"[RT-C08] zero forbidden test symbols in {p.name}: PASS (scanned={total}, hits=0)")
 PY
+else
+    echo "[RT-C08] debug-repro variant: symbol audit skipped (DW8_TEST_AUTOMATION=$DW8_TEST_AUTOMATION)"
+fi
 
 # Pre-strip symbol archival: build/symbols/<build-id>/
 SYM_DIR="$REPO_ROOT/build/symbols/$BUILD_ID_BOLT"
@@ -896,9 +928,8 @@ if grep -qE "libdxvk_d3d9\.so|libhook_impl\.so|libadrenotools" <<<"$NEEDED_OUT";
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Ensure prewarm SPIR-V cache (frozen v2, 0x8034A01F, unified non-zero options_hash32) exists
+# 5. Shader lift self-test (and optional prewarm SPIR-V cache when DW8_BUNDLE_PREWARM=1)
 # ---------------------------------------------------------------------------
-echo "[5/8] Verifying prewarm SPIR-V shader cache (v2 dual-key, 0x8034A01F)..."
 mkdir -p "$PREWARM_DIR"
 PREWARM_SPV="$PREWARM_DIR/shaders_v1.dw8spv"
 CLI_BIN="$REPO_ROOT/build/host_pc/dw8_shader_lift_cli"
@@ -918,22 +949,24 @@ if [[ ! -x "$CLI_BIN" ]] || \
         -lpthread -o "$CLI_BIN"
 fi
 
-if [[ ! -s "$PREWARM_SPV" ]] || ! "$CLI_BIN" --check-cache "$PREWARM_SPV" >/dev/null 2>&1; then
-    echo "    [INFO] Re-emitting $PREWARM_SPV with unified dw8_vk_default_prewarm_opts()..."
-    EXTRACTED_SHADERS="$REPO_ROOT/build/extracted_shaders"
-    if [[ ! -d "$EXTRACTED_SHADERS" ]] || ! compgen -G "$EXTRACTED_SHADERS/*.vs3" >/dev/null; then
-        /opt/dw8-venv/bin/python "$REPO_ROOT/tools/shader_lift/extract_dw8_shaders.py" \
-            "$GAME_DIR" "$EXTRACTED_SHADERS"
+if [[ "$BUNDLE_PREWARM" == "1" ]]; then
+    echo "[5/8] Verifying prewarm SPIR-V shader cache (v2 dual-key, 0x8034A01F)..."
+    if [[ ! -s "$PREWARM_SPV" ]] || ! "$CLI_BIN" --check-cache "$PREWARM_SPV" >/dev/null 2>&1; then
+        echo "    [INFO] Re-emitting $PREWARM_SPV with unified dw8_vk_default_prewarm_opts()..."
+        EXTRACTED_SHADERS="$REPO_ROOT/build/extracted_shaders"
+        if [[ ! -d "$EXTRACTED_SHADERS" ]] || ! compgen -G "$EXTRACTED_SHADERS/*.vs3" >/dev/null; then
+            /opt/dw8-venv/bin/python "$REPO_ROOT/tools/shader_lift/extract_dw8_shaders.py" \
+                "$GAME_DIR" "$EXTRACTED_SHADERS"
+        fi
+        "$CLI_BIN" \
+            --verify-dir "$EXTRACTED_SHADERS" \
+            --spirv-val \
+            --emit-cache "$PREWARM_SPV"
     fi
-    "$CLI_BIN" \
-        --verify-dir "$EXTRACTED_SHADERS" \
-        --spirv-val \
-        --emit-cache "$PREWARM_SPV"
-fi
 
-"$CLI_BIN" --check-cache "$PREWARM_SPV"
+    "$CLI_BIN" --check-cache "$PREWARM_SPV"
 
-python3 - "$PREWARM_SPV" <<'PY'
+    python3 - "$PREWARM_SPV" <<'PY'
 import struct, sys
 from pathlib import Path
 p = Path(sys.argv[1])
@@ -951,6 +984,10 @@ for i in range(hdr[3]):
 assert zero_opts == 0, f"Found {zero_opts} entries with options_hash32 == 0 in {p}"
 print(f"    [OK] {p.name}: magic=8SPV ver={hdr[1]} driver=0x{hdr[2]:08X} entries={hdr[3]} zero_opt_hash=0 ({p.stat().st_size} B)")
 PY
+else
+    echo "[5/8] Prewarm bundling OFF (DW8_BUNDLE_PREWARM=0); running dw8_shader_lift_cli --self-test..."
+    "$CLI_BIN" --self-test
+fi
 
 # ---------------------------------------------------------------------------
 # 6. Compile Android resources and link manifest via aapt2 (SDK 36)
@@ -1075,12 +1112,14 @@ WRAP
     chmod 0755 "$ABI_DIR/wrap.sh"
 fi
 
-cp -f "$PREWARM_SPV" "$ASSETS_PREWARM_DIR/shaders_v1.dw8spv"
-if [[ -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" ]]; then
-    cp -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" "$ASSETS_PREWARM_DIR/"
-fi
-if [[ -f "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" ]]; then
-    cp -f "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" "$ASSETS_PREWARM_DIR/"
+if [[ "$BUNDLE_PREWARM" == "1" ]]; then
+    cp -f "$PREWARM_SPV" "$ASSETS_PREWARM_DIR/shaders_v1.dw8spv"
+    if [[ -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" ]]; then
+        cp -f "$PREWARM_DIR/pipeline_cache_0x8034A01F.cache" "$ASSETS_PREWARM_DIR/"
+    fi
+    if [[ -f "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" ]]; then
+        cp -f "$PREWARM_DIR/pso_manifest_0x8034A01F.dw8vk" "$ASSETS_PREWARM_DIR/"
+    fi
 fi
 
 if [[ "$BUILD_TYPE" == "release" && -x "$STRIP_BIN" ]]; then
@@ -1175,8 +1214,10 @@ REQUIRED_ENTRIES=(
     "lib/arm64-v8a/libdw8recomp.so"
     "lib/arm64-v8a/libSDL2.so"
     "lib/arm64-v8a/libc++_shared.so"
-    "assets/prewarm/shaders_v1.dw8spv"
 )
+if [[ "$BUNDLE_PREWARM" == "1" ]]; then
+    REQUIRED_ENTRIES+=("assets/prewarm/shaders_v1.dw8spv")
+fi
 if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
     REQUIRED_ENTRIES+=(
         "lib/arm64-v8a/libclang_rt.hwasan-aarch64-android.so"

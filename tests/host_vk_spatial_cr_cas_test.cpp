@@ -429,8 +429,14 @@ int test_m124_lifecycle_and_drs(int async_enc, int bcr_mode, const char *golden_
     std::snprintf(bcr_str, sizeof(bcr_str), "%d", bcr_mode);
     setenv("DW8_VK_BREADCRUMBS", bcr_str, 1);
     setenv("DW8_VK_ENABLE_DRS", "0", 1);
+    setenv("DW8_VK_PROMOTE_FULLSCREEN_RT", "1", 1);
     setenv("DW8_VK_CAS_SHARPNESS", "0", 1);
     setenv("DW8_DRS_COOLDOWN_FRAMES", "120", 1);
+    if (async_enc) {
+        setenv("DW8_VK_ENABLE_ASYNC_ENC", "1", 1);
+    } else {
+        unsetenv("DW8_VK_ENABLE_ASYNC_ENC");
+    }
 
     if (!dw8_vk_direct3d_create9(32u, 1u)) {
         std::fprintf(stderr, "[FAIL] dw8_vk_direct3d_create9 failed\n");
@@ -444,7 +450,15 @@ int test_m124_lifecycle_and_drs(int async_enc, int bcr_mode, const char *golden_
 
     dw8::vk::AdrenoBackend &b = dw8::vk::backend();
     if (!async_enc) {
-        dw8::vk::stop_enc_worker(b);
+        if (b.enc_running.load() != 0) {
+            std::fprintf(stderr, "[FAIL] Expected enc_running == 0 by default (DW8_VK_ENABLE_ASYNC_ENC unset)\n");
+            return 1;
+        }
+    } else {
+        if (b.enc_running.load() == 0) {
+            std::fprintf(stderr, "[FAIL] Expected enc_running != 0 when DW8_VK_ENABLE_ASYNC_ENC=1\n");
+            return 1;
+        }
     }
 
     /* Verify legacy SGSR2 PSO (0xBEEF0002ULL) is NOT prewarmed */
@@ -692,7 +706,7 @@ int test_m124_lifecycle_and_drs(int async_enc, int bcr_mode, const char *golden_
 } /* namespace */
 
 int main(int argc, char **argv) {
-    int async_enc = 1;
+    int async_enc = 0;
     int bcr_mode = 1;
     bool run_golden = false;
     const char *golden_path = "tests/fixtures/spatial_cr_cas_golden_3040x1904.png";

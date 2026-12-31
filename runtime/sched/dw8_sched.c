@@ -266,7 +266,6 @@ static int read_sysfs_ulong(const char *path, unsigned long *out_val) {
     if (ok && out_val) *out_val = val;
     return ok;
 }
-#endif
 
 static void probe_topology_once(void) {
     memset(&g_topo, 0, sizeof(g_topo));
@@ -1589,7 +1588,8 @@ void dw8_sched_on_frame_end_v2(uint64_t wall_work_ns, uint64_t cpu_work_ns, uint
                             fps_val, p99_ms_val, f, (long long)logged_target_ns,
                             (unsigned long long)wall_work_ns, adpf_rc, main_prime, pe_req);
 #else
-        if (use_sim_topology()) {
+        const char *sched_log = getenv("DW8_SCHED_LOG");
+        if (sched_log && sched_log[0] && sched_log[0] != '0') {
             fprintf(stderr,
                     "[DW8Sched] fps=%.1f p99_ms=%.2f frames=%u target_ns=%lld actual_ns=%llu adpf_rc=%d main_prime=%d pe=%d\n",
                     fps_val, p99_ms_val, f, (long long)logged_target_ns,

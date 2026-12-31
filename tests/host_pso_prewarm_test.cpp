@@ -781,6 +781,10 @@ int main(int argc, char **argv) {
     static_assert(DW8_SPV_CACHE_VERSION == 2u, "Frozen .dw8spv v2");
     CHECK_M24(dw8::vk::pso_crc32c("123456789", 9) == 0xE3069283u,
               "Castagnoli CRC32C standard test vector 0xE3069283");
+    ::unsetenv("DW8_VK_ENABLE_PREWARM");
+    ::unsetenv("DW8_PSO_USER_LEARNED");
+    CHECK_M24(!dw8::vk::pso_user_learned_enabled(),
+              "Stage 1a default-off: pso_user_learned_enabled() == false when env vars unset");
 
     char tmpl[] = "/tmp/dw8_m24_pso_test_XXXXXX";
     char *td = ::mkdtemp(tmpl);

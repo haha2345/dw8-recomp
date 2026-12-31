@@ -57,11 +57,11 @@ struct KtglState {
     dw8_ktgl_pass_kind_t cur_pass = DW8_KTGL_PASS_UNKNOWN;
     int scene_3d_ended = 0;
     int hex_dof_active = 0;
-    int vert_plus_enabled = 1;
+    int vert_plus_enabled = 0;
     int hex_dof_replace_enabled = 0;
-    int ultra_quality_enabled = 1;
+    int ultra_quality_enabled = 0;
     int force_orig = 0;
-    float lod_scale = 1.65f;
+    float lod_scale = 1.0f;
 
     dw8_ktgl_const_state_t consts{};
     dw8_ktgl_frame_stats_t stats{};
@@ -84,12 +84,6 @@ int env_truthy(const char *name) {
     const char *v = std::getenv(name);
     if (!v || !v[0] || std::strcmp(v, "0") == 0) return 0;
     return 1;
-}
-
-int env_enabled_default_on(const char *name) {
-    const char *v = std::getenv(name);
-    if (!v || !v[0]) return 1;
-    return std::strcmp(v, "0") != 0 ? 1 : 0;
 }
 
 float env_float_clamped(const char *name, float def_val, float min_val, float max_val) {
@@ -327,12 +321,11 @@ int dw8_ktgl_hook_init(void) {
     if (g_ktgl.initialized) return static_cast<int>(g_ktgl.desc_count);
 
     g_ktgl.force_orig = env_truthy("DW8_FORCE_ORIG");
-    /* M2.5 / D-14: 16:10 Vert+ source-level camera hook (L_00515A60) enabled by default (1).
-     * Default OFF: HexDOF replace hijacks subsequent CPostEffectSystem draws incl. HDR Tone-Mapping. */
-    g_ktgl.vert_plus_enabled = env_enabled_default_on("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
+    /* Stage 1a pure correctness baseline: all engine/visual hacks default OFF (opt-in only). */
+    g_ktgl.vert_plus_enabled = env_truthy("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
     g_ktgl.hex_dof_replace_enabled = env_truthy("DW8_ENABLE_HEX_DOF_REPLACE") && !g_ktgl.force_orig;
-    g_ktgl.ultra_quality_enabled = env_enabled_default_on("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
-    g_ktgl.lod_scale = env_float_clamped("DW8_LOD_SCALE", 1.65f, 0.5f, 4.0f);
+    g_ktgl.ultra_quality_enabled = env_truthy("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
+    g_ktgl.lod_scale = env_float_clamped("DW8_LOD_SCALE", 1.0f, 0.5f, 4.0f);
 
     struct ChannelSpec {
         const char   *hook_name;
@@ -487,8 +480,8 @@ void dw8_ktgl_begin_frame(uint32_t out_w, uint32_t out_h) {
     g_ktgl.hex_dof_active = 0;
     if (!g_ktgl.initialized) {
         g_ktgl.force_orig = env_truthy("DW8_FORCE_ORIG");
-        g_ktgl.vert_plus_enabled = env_enabled_default_on("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
-        g_ktgl.ultra_quality_enabled = env_enabled_default_on("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
+        g_ktgl.vert_plus_enabled = env_truthy("DW8_KTGL_VERT_PLUS") && !g_ktgl.force_orig;
+        g_ktgl.ultra_quality_enabled = env_truthy("DW8_ULTRA_QUALITY") && !g_ktgl.force_orig;
     }
     enforce_ultra_quality_globals();
 }
@@ -552,7 +545,7 @@ void dw8_ktgl_cam_persp_wrapper(CPU *c) {
     const bool vert_plus_on =
         !g_ktgl.force_orig &&
         !env_truthy("DW8_FORCE_ORIG") &&
-        env_enabled_default_on("DW8_KTGL_VERT_PLUS") &&
+        env_truthy("DW8_KTGL_VERT_PLUS") &&
         !dw8_hook_is_disabled("KTGL_VERT_PLUS");
 
     if (vert_plus_on) {

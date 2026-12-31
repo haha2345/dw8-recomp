@@ -75,7 +75,7 @@ static int get_sched_pe(void) { return g_stub_sched_pe; }
 
 void dw8_sched_set_gpu_busy_pct(int pct) { (void)pct; }
 void dw8_sched_set_prefer_power_efficiency(int pref) { g_stub_sched_pe = pref; }
-int  dw8_sched_pin_role(int role) { (void)role; return 0; }
+int  dw8_sched_pin_role(dw8_thread_role_t role) { (void)role; return 0; }
 
 /* (a) Telemetry power mode persistence & D-13 bypass helper */
 static void test_telemetry_power_mode_no_overwrite(void) {
@@ -167,10 +167,10 @@ static void test_vk_fdm_decouple(void) {
     assert(dw8_vk_get_thermal_level() == 3);
     assert(dw8_vk_get_fdm_requested() == 0);
 
-    /* Explicit fdm=1 turns FDM on; DRS=1 without fdm leaves fdm=0 */
+    /* Adreno 840 safety invariant: thermal governor never forces FDM on without explicit env opt-in */
     dw8_vk_adreno_set_thermal_mode(0, 1, 0);
     assert(dw8_vk_get_thermal_level() == 2);
-    assert(dw8_vk_get_fdm_requested() == 1);
+    assert(dw8_vk_get_fdm_requested() == 0);
     dw8_vk_adreno_set_thermal_mode(1, 0, 1);
     assert(dw8_vk_get_thermal_level() == 3);
     assert(dw8_vk_get_fdm_requested() == 0);

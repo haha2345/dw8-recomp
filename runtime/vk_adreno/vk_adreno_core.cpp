@@ -864,10 +864,12 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
     sci.maxLod = 12.0f;
     b.vk.pfn_vkCreateSampler(b.device, &sci, nullptr, &b.default_sampler);
 
+    const int allow_builtin_fp16 =
+        (env_truthy("DW8_VK_ALLOW_FP16") && !env_truthy("DW8_VK_DISABLE_FP16")) ? 1 : 0;
     auto make_builtin = [&](dw8_vk_builtin_spv_kind_t k, VkShaderModule &out_mod) {
         uint32_t *w = nullptr;
         uint32_t wc = 0;
-        if (dw8_vk_build_builtin_spv(k, &w, &wc) == 0 && w && wc > 0) {
+        if (dw8_vk_build_builtin_spv_ex(k, allow_builtin_fp16, &w, &wc) == 0 && w && wc > 0) {
             VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             smci.codeSize = wc * sizeof(uint32_t);
             smci.pCode = w;
@@ -986,7 +988,9 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
 bool init_device_objects_locked(AdrenoBackend &b) {
     dw8_vk_reset_stream_source_freq();
     /* Load PipelineCache (with 6D .cache.meta verification) + prewarm .dw8spv / .dw8vk / user_learned.dw8vk */
-    dw8_vk_load_prewarm_caches(b.prewarm_dir.c_str());
+    if (env_truthy("DW8_VK_ENABLE_PREWARM")) {
+        dw8_vk_load_prewarm_caches(b.prewarm_dir.c_str());
+    }
 
     ensure_main_pipeline_cache_created(b);
 
@@ -1075,7 +1079,7 @@ bool init_device_objects_locked(AdrenoBackend &b) {
                 b.vk.pfn_vkBindBufferMemory(b.device, b.dma_ring_buf, b.dma_ring_mem, 0);
                 b.vk.pfn_vkMapMemory(b.device, b.dma_ring_mem, 0, DW8_VK_DMA_RING_BYTES, 0,
                                      reinterpret_cast<void **>(&b.dma_ring_ptr));
-                b.telemetry.async_dma_active = 1;
+                b.telemetry.async_dma_active = b.has_dedicated_xfer_qf;
             }
         }
 
@@ -1230,6 +1234,10 @@ void destroy_device_objects(AdrenoBackend &b, bool keep_cpu_shadows) {
     for (auto &kv : b.shaders) {
         if (kv.second.module != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, kv.second.module, nullptr);
         kv.second.module = VK_NULL_HANDLE;
+        for (auto &tkv : kv.second.trimmed_ps_modules) {
+            if (tkv.second != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, tkv.second, nullptr);
+        }
+        kv.second.trimmed_ps_modules.clear();
     }
     for (auto &kv : b.prewarm_spv) {
         if (kv.second.module != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, kv.second.module, nullptr);
@@ -1435,11 +1443,13 @@ bool create_vulkan_device(AdrenoBackend &b) {
             break;
         }
     }
-    for (uint32_t i = 0; i < qf_cnt; ++i) {
-        if (i != b.gfx_qf && (qfs[i].queueFlags & VK_QUEUE_TRANSFER_BIT)) {
-            b.xfer_qf = i;
-            b.has_dedicated_xfer_qf = 1;
-            break;
+    if (env_truthy("DW8_VK_ENABLE_ASYNC_DMA")) {
+        for (uint32_t i = 0; i < qf_cnt; ++i) {
+            if (i != b.gfx_qf && (qfs[i].queueFlags & VK_QUEUE_TRANSFER_BIT)) {
+                b.xfer_qf = i;
+                b.has_dedicated_xfer_qf = 1;
+                break;
+            }
         }
     }
     if (!b.has_dedicated_xfer_qf) b.xfer_qf = b.gfx_qf;
@@ -1482,10 +1492,15 @@ bool create_vulkan_device(AdrenoBackend &b) {
     for (const char *ext : candidate_exts) {
         if (!supports_ext(ext)) continue;
         if (std::strcmp(ext, "VK_KHR_swapchain") == 0 && b.surface == VK_NULL_HANDLE) continue;
+        if (std::strcmp(ext, "VK_QCOM_tile_memory_heap") == 0 && !env_truthy("DW8_VK_ENABLE_TILE_HEAP")) continue;
+        if (std::strcmp(ext, "VK_EXT_fragment_density_map") == 0 &&
+            !env_truthy("DW8_VK_ENABLE_FDM") && !env_truthy("DW8_VK_ENABLE_PERIPHERAL_FDM")) continue;
+        if (std::strcmp(ext, "VK_KHR_dynamic_rendering_local_read") == 0 && !env_truthy("DW8_VK_ENABLE_LOCAL_READ")) continue;
+        if (std::strcmp(ext, "VK_GOOGLE_display_timing") == 0 && !env_truthy("DW8_VK_ENABLE_DISPLAY_TIMING")) continue;
         enabled_exts.push_back(ext);
         if (std::strcmp(ext, "VK_QCOM_tile_memory_heap") == 0) b.has_tile_memory_qcom = 1;
-        if (std::strcmp(ext, "VK_KHR_dynamic_rendering_local_read") == 0 && !env_truthy("DW8_VK_DISABLE_LOCAL_READ")) b.has_local_read = 1;
-        if (std::strcmp(ext, "VK_EXT_fragment_density_map") == 0 && env_truthy("DW8_VK_ENABLE_FDM")) b.has_fdm = 1;
+        if (std::strcmp(ext, "VK_KHR_dynamic_rendering_local_read") == 0) b.has_local_read = 1;
+        if (std::strcmp(ext, "VK_EXT_fragment_density_map") == 0) b.has_fdm = 1;
         if (std::strcmp(ext, "VK_EXT_device_fault") == 0) b.has_device_fault = 1;
         if (std::strcmp(ext, "VK_GOOGLE_display_timing") == 0) b.has_display_timing = 1;
         if (std::strcmp(ext, "VK_KHR_maintenance5") == 0) b.has_maintenance5 = 1;
@@ -1776,15 +1791,87 @@ VkFormat srgb_counterpart_format(VkFormat fmt) {
 
 bool native_bc_enabled(const AdrenoBackend &b) {
     if (!b.has_texture_compression_bc) return false;
-    const char *v = std::getenv("DW8_VK_NATIVE_BC");
-    if (!v || !v[0]) return true; /* Default 1 per Spec 07 §5 */
-    if (std::strcmp(v, "0") == 0 ||
-        std::strcmp(v, "false") == 0 || std::strcmp(v, "FALSE") == 0 ||
-        std::strcmp(v, "off") == 0   || std::strcmp(v, "OFF") == 0 ||
-        std::strcmp(v, "no") == 0    || std::strcmp(v, "NO") == 0) {
-        return false;
+    return env_truthy("DW8_VK_NATIVE_BC") != 0;
+}
+
+static VkComponentMapping compute_d3d_tex_swizzle(const TextureObj &tex, VkFormat fmt) {
+    const dw8_d3d9_fmt_info_t *finfo = dw8_d3d9_fmt_lookup(tex.d3d_fmt);
+    if (finfo && finfo->needs_ati2_rg_swizzle && is_bc_vk_format(fmt)) {
+        /* D3D9 ATI2 / 3Dc on BC5: block0 (Vulkan R) = Y (Green), block1 (Vulkan G) = X (Red), B=1, A=1 */
+        return {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
+                VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_ATI1 && fmt == VK_FORMAT_BC4_UNORM_BLOCK) {
+        /* D3D9 ATI1 on BC4: (R, 0, 0, 1) */
+        return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
+                VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A8 && fmt == VK_FORMAT_R8_UNORM) { /* D3DFMT_A8 -> (0,0,0,A) */
+        return {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
+                VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
+    } else if ((tex.d3d_fmt == DW8_D3DFMT_L8 || tex.d3d_fmt == DW8_D3DFMT_P8 || tex.d3d_fmt == DW8_D3DFMT_L16) &&
+               (fmt == VK_FORMAT_R8_UNORM || fmt == VK_FORMAT_R16_UNORM)) { /* L8/P8/L16 -> (L,L,L,1) */
+        return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
+                VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A8L8 && fmt == VK_FORMAT_R8G8_UNORM) { /* D3DFMT_A8L8 -> (L,L,L,A) */
+        return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
+                VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G};
+    } else if (tex.d3d_fmt == DW8_D3DFMT_A4L4 && fmt == VK_FORMAT_R4G4_UNORM_PACK8) { /* A4L4 -> (L,L,L,A) */
+        return {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G,
+                VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R};
+    } else if ((tex.d3d_fmt == DW8_D3DFMT_X8R8G8B8 || tex.d3d_fmt == DW8_D3DFMT_X8B8G8R8 ||
+                tex.d3d_fmt == DW8_D3DFMT_X1R5G5B5 || tex.d3d_fmt == DW8_D3DFMT_X4R4G4B4) && !tex.is_rt) {
+        return {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE};
     }
-    return true;
+    return {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+            VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+}
+
+static uint32_t compute_contiguous_uploaded_mips(const TextureObj &tex) {
+    uint32_t mask = tex.uploaded_mip_mask;
+    if (tex.is_cube) {
+        mask = tex.face_uploaded_mip_mask[0] & tex.face_uploaded_mip_mask[1] &
+               tex.face_uploaded_mip_mask[2] & tex.face_uploaded_mip_mask[3] &
+               tex.face_uploaded_mip_mask[4] & tex.face_uploaded_mip_mask[5];
+    }
+    uint32_t cnt = 0u;
+    while (cnt < tex.levels && cnt < 32u && ((mask >> cnt) & 1u) != 0u) {
+        cnt++;
+    }
+    return (cnt > 0u) ? cnt : 1u;
+}
+
+void refresh_texture_view_mip_clamp(AdrenoBackend &b, TextureObj &tex) {
+    if (tex.is_rt || tex.is_depth || tex.image == VK_NULL_HANDLE || tex.levels <= 1u) return;
+    const uint32_t new_levels = compute_contiguous_uploaded_mips(tex);
+    if (new_levels == tex.active_view_levels) return;
+
+    VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ivci.image = tex.image;
+    ivci.viewType = tex.is_cube ? VK_IMAGE_VIEW_TYPE_CUBE
+                                : (tex.is_3d ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
+    ivci.format = tex.vk_fmt;
+    ivci.components = compute_d3d_tex_swizzle(tex, tex.vk_fmt);
+    ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, new_levels, 0, tex.array_layers ? tex.array_layers : 1u};
+
+    VkImageView new_view = VK_NULL_HANDLE;
+    if (b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &new_view) != VK_SUCCESS || new_view == VK_NULL_HANDLE) {
+        return;
+    }
+
+    VkImageView new_srgb = VK_NULL_HANDLE;
+    const VkFormat srgb_fmt = srgb_counterpart_format(tex.vk_fmt);
+    if (tex.view_srgb != VK_NULL_HANDLE && srgb_fmt != VK_FORMAT_UNDEFINED) {
+        ivci.format = srgb_fmt;
+        (void)b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &new_srgb);
+    }
+
+    FrameSync &fs = b.frames[b.cur_frame];
+    if (tex.view != VK_NULL_HANDLE) fs.deferred_views.push_back(tex.view);
+    if (tex.view_srgb != VK_NULL_HANDLE) fs.deferred_views.push_back(tex.view_srgb);
+    tex.view = new_view;
+    tex.view_srgb = new_srgb;
+    tex.active_view_levels = new_levels;
+    invalidate_all_cached_descriptors(b);
 }
 
 uint64_t vk_fmt_level_bytes(VkFormat fmt, uint32_t w, uint32_t h, uint32_t d,
@@ -1914,11 +2001,7 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
      * Omitting the optional format list while keeping MUTABLE_FORMAT_BIT restores exact
      * hardware sRGB decode (128->55) and is 100% valid core Vulkan 1.4. */
     const bool attach_fmt_list = want_srgb_view &&
-#ifdef __ANDROID__
-                                 env_truthy("DW8_VK_ENABLE_IMAGE_FORMAT_LIST");
-#else
-                                 true;
-#endif
+                                 (env_truthy("DW8_VK_ENABLE_IMAGE_FORMAT_LIST") != 0);
     if (attach_fmt_list) {
         ifl.viewFormatCount = 2;
         ifl.pViewFormats = fmt_list;
@@ -1971,34 +2054,12 @@ uint32_t allocate_image_with_tile_fallback(TextureObj &tex, VkImageCreateFlags f
     ivci.image = tex.image;
     ivci.viewType = view_type;
     ivci.format = fmt;
-    const dw8_d3d9_fmt_info_t *finfo = dw8_d3d9_fmt_lookup(tex.d3d_fmt);
-    if (finfo && finfo->needs_ati2_rg_swizzle && is_bc_vk_format(fmt)) {
-        /* D3D9 ATI2 / 3Dc on BC5: block0 (Vulkan R) = Y (Green), block1 (Vulkan G) = X (Red), B=1, A=1 */
-        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
-                           VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE};
-    } else if (tex.d3d_fmt == DW8_D3DFMT_ATI1 && fmt == VK_FORMAT_BC4_UNORM_BLOCK) {
-        /* D3D9 ATI1 on BC4: (R, 0, 0, 1) */
-        ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
-                           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
-    } else if (tex.d3d_fmt == DW8_D3DFMT_A8 && fmt == VK_FORMAT_R8_UNORM) { /* D3DFMT_A8 -> (0,0,0,A) */
-        ivci.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
-                           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
-    } else if ((tex.d3d_fmt == DW8_D3DFMT_L8 || tex.d3d_fmt == DW8_D3DFMT_P8 || tex.d3d_fmt == DW8_D3DFMT_L16) &&
-               (fmt == VK_FORMAT_R8_UNORM || fmt == VK_FORMAT_R16_UNORM)) { /* L8/P8/L16 -> (L,L,L,1) */
-        ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
-                           VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
-    } else if (tex.d3d_fmt == DW8_D3DFMT_A8L8 && fmt == VK_FORMAT_R8G8_UNORM) { /* D3DFMT_A8L8 -> (L,L,L,A) */
-        ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R,
-                           VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G};
-    } else if (tex.d3d_fmt == DW8_D3DFMT_A4L4 && fmt == VK_FORMAT_R4G4_UNORM_PACK8) { /* A4L4 -> (L,L,L,A) */
-        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G,
-                           VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R};
-    } else if ((tex.d3d_fmt == DW8_D3DFMT_X8R8G8B8 || tex.d3d_fmt == DW8_D3DFMT_X8B8G8R8 ||
-                tex.d3d_fmt == DW8_D3DFMT_X1R5G5B5 || tex.d3d_fmt == DW8_D3DFMT_X4R4G4B4) && !tex.is_rt) {
-        ivci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
-                           VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE};
-    }
-    ivci.subresourceRange = {aspect, 0, eff_mips, 0, array_layers ? array_layers : 1u};
+    ivci.components = compute_d3d_tex_swizzle(tex, fmt);
+    const uint32_t init_view_levels = (!tex.is_rt && !tex.is_depth)
+                                          ? compute_contiguous_uploaded_mips(tex)
+                                          : eff_mips;
+    tex.active_view_levels = init_view_levels;
+    ivci.subresourceRange = {aspect, 0, init_view_levels, 0, array_layers ? array_layers : 1u};
     b.vk.pfn_vkCreateImageView(b.device, &ivci, nullptr, &tex.view);
 
     tex.sample_view = VK_NULL_HANDLE;
@@ -2373,7 +2434,17 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
 }
 
 void enc_push_and_wake(AdrenoBackend &b, uint16_t op, const void *payload, uint16_t bytes) {
-    if (!b.enc_running.load(std::memory_order_acquire)) return;
+    if (!b.enc_running.load(std::memory_order_acquire)) {
+        if (op != ENC_OP_SHUTDOWN && payload != nullptr) {
+            if (op == ENC_OP_DRAW) {
+                const auto *dp = static_cast<const EncDrawPayload *>(payload);
+                const uint32_t fi = (dp->frame_idx < DW8_VK_MAX_FRAMES_IN_FLIGHT) ? dp->frame_idx : 0u;
+                g_enc_cmd_cache[fi].valid = false;
+            }
+            enc_execute_packet(b, op, static_cast<const uint8_t *>(payload));
+        }
+        return;
+    }
     auto t0 = std::chrono::steady_clock::now();
     while (!b.enc_ring.push_packet(op, payload, bytes)) {
         b.enc_wake_cv.notify_one();
@@ -2426,6 +2497,7 @@ static void *enc_worker_entry(void *arg) {
 }
 
 void start_enc_worker(AdrenoBackend &b) {
+    if (!env_truthy("DW8_VK_ENABLE_ASYNC_ENC")) return;
     if (b.enc_running.load(std::memory_order_acquire) || b.enc_thread_started) return;
     b.enc_running.store(1, std::memory_order_release);
     pthread_attr_t attr;
@@ -2686,7 +2758,7 @@ void compute_promoted_rt_dims(const AdrenoBackend &b, uint32_t orig_w, uint32_t 
      * (including 1px-padded pairs like 482x302/242x152/240x150) and 1024x2048 shadow maps
      * keep exact shader texel_size ratios. Opt-in overrides:
      *   DW8_VK_PROMOTE_SUBRES_POST=1, DW8_VK_PROMOTE_SHADOW=1 */
-    if (orig_w != orig_h) {
+    if (orig_w != orig_h && env_truthy("DW8_VK_PROMOTE_FULLSCREEN_RT")) {
         const bool match_bb_full = (b.guest_bb_w >= 640u && b.guest_bb_h >= 360u &&
                                     orig_w == b.guest_bb_w && orig_h == b.guest_bb_h);
         if (match_bb_full ||
@@ -2936,16 +3008,8 @@ bool spv_strict_options_enabled() {
 dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32) {
     dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
     opts.sim_quantize_fp16 = sim_q16 ? 1u : 0u;
-#ifdef __ANDROID__
-    /* Real Adreno 840 executes RelaxedPrecision as true FP16 which overflows to Inf/NaN
-     * (16x16 black tile artifacts on lit meshes). Default to FP32 unless explicitly opted in. */
-    if (!env_truthy("DW8_VK_ALLOW_FP16")) {
-        opts.disable_fp16 = 1;
-    }
-#endif
-    if (env_truthy("DW8_VK_DISABLE_FP16")) {
-        opts.disable_fp16 = 1;
-    }
+    /* Stage 1a pure Core FP32 baseline on both Host PC and Android: RelaxedPrecision FP16 is opt-in only. */
+    opts.disable_fp16 = (env_truthy("DW8_VK_ALLOW_FP16") && !env_truthy("DW8_VK_DISABLE_FP16")) ? 0 : 1;
     if (out_opt_hash32) {
         *out_opt_hash32 = dw8_vk_compute_spv_options_hash32(&opts);
     }
@@ -3152,7 +3216,9 @@ void dw8_vk_shutdown(void) {
 
     if (b.device != VK_NULL_HANDLE) {
         const char *save_dir = std::getenv("DW8_VK_SAVE_PREWARM_DIR");
-        dw8_vk_save_prewarm_caches((save_dir && save_dir[0]) ? save_dir : b.prewarm_dir.c_str());
+        if (env_truthy("DW8_VK_ENABLE_PREWARM") || (save_dir && save_dir[0])) {
+            dw8_vk_save_prewarm_caches((save_dir && save_dir[0]) ? save_dir : b.prewarm_dir.c_str());
+        }
         destroy_device_objects(b, false);
     }
     if (b.surface != VK_NULL_HANDLE && b.vk.pfn_vkDestroySurfaceKHR) {
@@ -3198,6 +3264,64 @@ void dw8_vk_shutdown(void) {
     b.initialized = 0;
 }
 
+namespace {
+bool sync_surface_and_swapchain_locked(dw8::vk::AdrenoBackend &b,
+                                       void *native_window,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint64_t generation,
+                                       bool manage_swapchain) {
+    using namespace dw8::vk;
+    const bool has_lease_api = (dw8_android_get_active_bound_gen != nullptr);
+    const uint32_t active_bound_gen = has_lease_api ? dw8_android_get_active_bound_gen() : 0u;
+    const bool gen_changed = has_lease_api
+                                 ? (static_cast<uint32_t>(b.surface_gen) != active_bound_gen || active_bound_gen == 0u)
+                                 : (native_window != b.native_window || generation != b.surface_gen);
+
+    if (gen_changed || native_window == nullptr || (!manage_swapchain && b.surface == VK_NULL_HANDLE)) {
+        if (manage_swapchain) {
+            destroy_swapchain_only(b);
+        }
+#ifdef __ANDROID__
+        if (b.surface != VK_NULL_HANDLE && b.vk.pfn_vkDestroySurfaceKHR) {
+            b.vk.pfn_vkDestroySurfaceKHR(b.instance, b.surface, nullptr);
+            b.surface = VK_NULL_HANDLE;
+        }
+        if (native_window && b.vk.pfn_vkCreateAndroidSurfaceKHR) {
+            VkAndroidSurfaceCreateInfoKHR asci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+            asci.window = static_cast<ANativeWindow *>(native_window);
+            if (b.vk.pfn_vkCreateAndroidSurfaceKHR(b.instance, &asci, nullptr, &b.surface) == VK_SUCCESS) {
+                b.native_window = native_window;
+                b.surface_gen = has_lease_api ? active_bound_gen : generation;
+            }
+        } else {
+            b.native_window = native_window;
+            b.surface_gen = has_lease_api ? active_bound_gen : generation;
+        }
+#else
+        b.native_window = native_window;
+        b.surface_gen = has_lease_api ? active_bound_gen : generation;
+#endif
+    } else if (manage_swapchain && (width != b.out_width || height != b.out_height)) {
+        destroy_swapchain_only(b);
+    }
+
+    if (width >= 640u && height >= 480u) {
+        b.out_width = width;
+        b.out_height = height;
+        compute_drs_dims(b.telemetry.drs_active ? b.drs_level : 0,
+                         b.out_width, b.out_height, b.scene_width, b.scene_height);
+        b.telemetry.scene_width = b.scene_width;
+        b.telemetry.scene_height = b.scene_height;
+    }
+
+    if (!manage_swapchain) {
+        return (b.surface != VK_NULL_HANDLE);
+    }
+    return (b.swapchain != VK_NULL_HANDLE) ? true : create_swapchain_only(b);
+}
+} // namespace
+
 int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint32_t /*focus_hwnd*/,
                               uint32_t /*behavior_flags*/, uint32_t width, uint32_t height,
                               uint32_t backbuf_fmt, uint32_t ds_fmt, int /*windowed*/,
@@ -3239,15 +3363,8 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
         void *win = dw8_android_get_native_window();
         const uint32_t bound_gen = dw8_android_get_active_bound_gen ? dw8_android_get_active_bound_gen() : 1u;
         DW8_X28_EXIT_HOST();
-        if (win && b.vk.pfn_vkCreateAndroidSurfaceKHR) {
-            VkAndroidSurfaceCreateInfoKHR asci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-            asci.window = static_cast<ANativeWindow *>(win);
-            if (b.vk.pfn_vkCreateAndroidSurfaceKHR(b.instance, &asci, nullptr, &b.surface) == VK_SUCCESS) {
-                b.native_window = win;
-                /* P0-2: Sync b.surface_gen with active surface lease generation on cold start
-                 * so dw8_vk_present_frame() does not skip presentation with has_swap=false! */
-                b.surface_gen = bound_gen;
-            }
+        if (win) {
+            (void)sync_surface_and_swapchain_locked(b, win, 0u, 0u, bound_gen, false);
         }
     }
 #endif
@@ -3454,42 +3571,7 @@ int dw8_vk_hot_recover_swapchain(void *native_window, uint32_t width, uint32_t h
     flush_enc_worker(b);
     b.vk.pfn_vkDeviceWaitIdle(b.device);
 
-    const bool has_lease_api = (dw8_android_get_active_bound_gen != nullptr);
-    const uint32_t active_bound_gen = has_lease_api ? dw8_android_get_active_bound_gen() : 0u;
-    const bool gen_changed = has_lease_api
-                                 ? (static_cast<uint32_t>(b.surface_gen) != active_bound_gen || active_bound_gen == 0u)
-                                 : (native_window != b.native_window || generation != b.surface_gen);
-
-    /* Destroy old swapchain/surface ONLY when b.surface_gen != active_bound_gen (or unbound / active_bound_gen==0) */
-    if (gen_changed || native_window == nullptr) {
-        destroy_swapchain_only(b);
-#ifdef __ANDROID__
-        if (b.surface != VK_NULL_HANDLE && b.vk.pfn_vkDestroySurfaceKHR) {
-            b.vk.pfn_vkDestroySurfaceKHR(b.instance, b.surface, nullptr);
-            b.surface = VK_NULL_HANDLE;
-        }
-        if (native_window && b.vk.pfn_vkCreateAndroidSurfaceKHR) {
-            VkAndroidSurfaceCreateInfoKHR asci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-            asci.window = static_cast<ANativeWindow *>(native_window);
-            b.vk.pfn_vkCreateAndroidSurfaceKHR(b.instance, &asci, nullptr, &b.surface);
-        }
-#endif
-        b.native_window = native_window;
-        b.surface_gen = has_lease_api ? active_bound_gen : generation;
-    } else if (width != b.out_width || height != b.out_height) {
-        destroy_swapchain_only(b);
-    }
-
-    if (width >= 640u && height >= 480u) {
-        b.out_width = width;
-        b.out_height = height;
-        compute_drs_dims(b.telemetry.drs_active ? b.drs_level : 0,
-                         b.out_width, b.out_height, b.scene_width, b.scene_height);
-        b.telemetry.scene_width = b.scene_width;
-        b.telemetry.scene_height = b.scene_height;
-    }
-
-    bool ok = (b.swapchain != VK_NULL_HANDLE) ? true : create_swapchain_only(b);
+    bool ok = sync_surface_and_swapchain_locked(b, native_window, width, height, generation, true);
     auto t1 = std::chrono::steady_clock::now();
     b.telemetry.last_hot_recovery_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     b.telemetry.hot_swapchain_recoveries++;
@@ -3510,6 +3592,7 @@ int dw8_vk_handle_device_lost(void) {
     /* 1. Recreate shadowed shaders from CPU SPIR-V */
     for (auto &kv : b.shaders) {
         ShaderObj &s = kv.second;
+        s.trimmed_ps_modules.clear();
         if (!s.spv_words.empty()) {
             VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             smci.codeSize = s.spv_words.size() * sizeof(uint32_t);

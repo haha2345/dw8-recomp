@@ -157,10 +157,16 @@ int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
                                 size_t err_cap);
 
 /* Build a built-in helper shader SPIR-V module.
+ * Default dw8_vk_build_builtin_spv() emits strictly FP32 (0 RelaxedPrecision).
  * Caller must release *out_words via dw8_vk_free_spv_words(). */
 int dw8_vk_build_builtin_spv(dw8_vk_builtin_spv_kind_t kind,
                              uint32_t **out_words,
                              uint32_t *out_word_count);
+
+int dw8_vk_build_builtin_spv_ex(dw8_vk_builtin_spv_kind_t kind,
+                                int allow_fp16,
+                                uint32_t **out_words,
+                                uint32_t *out_word_count);
 
 void dw8_vk_free_shader_info(dw8_vk_shader_info_t *info);
 void dw8_vk_free_spv_words(uint32_t *words);
@@ -177,10 +183,11 @@ uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word
 /* SM3->SPIR-V emitter & FP16 taint-analysis schema version mixed into options_hash32.
  * Bump whenever SPIR-V emission semantics or taint rules change so stale .dw8spv v2
  * entries are deterministically rejected under dual-key (bytecode_hash64, options_hash32). */
-#define DW8_SM3_EMITTER_SCHEMA_VER    0x00020201u
+#define DW8_SM3_EMITTER_SCHEMA_VER    0x00020300u
 
 /* Canonical default SM3->SPIR-V prewarm/JIT options shared 1:1 by dw8_shader_lift_cli
- * and runtime/vk_adreno (ps_fp32_rt_mask=0xF, strict_fp16_taint=1, water_refl_fp32=1). */
+ * and runtime/vk_adreno (pure FP32: disable_fp16=1, ps_fp32_rt_mask=0xF,
+ * strict_fp16_taint=1, water_refl_fp32=1). */
 dw8_vk_spv_options_t dw8_vk_default_prewarm_opts(void);
 
 /* Compute deterministic non-zero FNV-1a 32-bit hash over canonicalized

@@ -104,7 +104,7 @@ static bool run_self_test(bool do_spirv_val) {
 #endif
     std::string tmp_spv = "/tmp/dw8_selftest_" + std::to_string(pid) + ".spv";
 
-    for (int k = DW8_VK_BUILTIN_VS_PASSTHRU_RHW; k <= DW8_VK_BUILTIN_FS_SGSR2_UPSCALE; ++k) {
+    for (int k = DW8_VK_BUILTIN_VS_PASSTHRU_RHW; k <= DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS; ++k) {
         uint32_t *words = nullptr;
         uint32_t wc = 0;
         if (dw8_vk_build_builtin_spv(static_cast<dw8_vk_builtin_spv_kind_t>(k), &words, &wc) != 0 ||
@@ -115,6 +115,12 @@ static bool run_self_test(bool do_spirv_val) {
         uint32_t f16 = dw8_vk_spv_count_float16_types(words, wc);
         if (f16 != 0) {
             std::fprintf(stderr, "[self-test] FAIL builtin kind=%d has %u OpTypeFloat 16\n", k, f16);
+            dw8_vk_free_spv_words(words);
+            return false;
+        }
+        uint32_t rel = dw8_vk_spv_count_relaxed_precision(words, wc);
+        if (rel != 0) {
+            std::fprintf(stderr, "[self-test] FAIL default pure-FP32 builtin kind=%d has %u RelaxedPrecision\n", k, rel);
             dw8_vk_free_spv_words(words);
             return false;
         }
@@ -314,18 +320,20 @@ static bool run_self_test(bool do_spirv_val) {
 
     const dw8_vk_spv_options_t def_opts = dw8_vk_default_prewarm_opts();
     const uint32_t def_opt_hash = dw8_vk_compute_spv_options_hash32(&def_opts);
-    if (def_opt_hash == 0u || def_opts.ps_fp32_rt_mask != 0xFu ||
+    if (def_opt_hash == 0u || def_opts.disable_fp16 != 1 || def_opts.ps_fp32_rt_mask != 0xFu ||
         def_opts.strict_fp16_taint != 1 || def_opts.water_refl_fp32 != 1) {
-        std::fprintf(stderr, "[self-test] FAIL dw8_vk_default_prewarm_opts contract (opt_hash=0x%08X)\n",
-                     def_opt_hash);
+        std::fprintf(stderr, "[self-test] FAIL dw8_vk_default_prewarm_opts pure-FP32 contract (disable_fp16=%d opt_hash=0x%08X)\n",
+                     def_opts.disable_fp16, def_opt_hash);
         return false;
     }
+    dw8_vk_spv_options_t fp16_opts = def_opts;
+    fp16_opts.disable_fp16 = 0;
 
     // -----------------------------------------------------------------------
-    // Category (1): Reverse TAINT_PRECISE seed from is_high_prec_math_op (rcp/pow/rsq/log/exp/sincos/nrm)
+    // Category (1): Pure FP32 default (0 RelaxedPrecision) + Opt-in FP16 taint check
     // -----------------------------------------------------------------------
     {
-        // Pure color baseline without high-prec math: should allow RelaxedPrecision on temp math
+        // Pure color baseline: default options MUST emit 0 RelaxedPrecision; opt-in FP16 allows it
         std::vector<uint32_t> ps_color_only = {
             0xFFFF0300u,
             d3d_op(0x001F, 2), d3d_dcl_usage(10, 0), d3d_dst(1, 0), // dcl_color0 v0
@@ -334,17 +342,31 @@ static bool run_self_test(bool do_spirv_val) {
             d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(0, 1),                // mov oC0, r1
             0x0000FFFFu
         };
+        dw8_vk_shader_info_t def_col_info{};
+        if (dw8_vk_translate_sm3_to_spv(ps_color_only.data(), static_cast<uint32_t>(ps_color_only.size()),
+                                        1, &def_opts, &def_col_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat1_default_pure_fp32", def_col_info)) {
+            dw8_vk_free_shader_info(&def_col_info);
+            return false;
+        }
+        uint32_t def_col_rel = dw8_vk_spv_count_relaxed_precision(def_col_info.spv_words, def_col_info.spv_word_count);
+        dw8_vk_free_shader_info(&def_col_info);
+        if (def_col_rel != 0u) {
+            std::fprintf(stderr, "[self-test] FAIL default pure-FP32 color PS emitted %u RelaxedPrecision\n", def_col_rel);
+            return false;
+        }
+
         dw8_vk_shader_info_t col_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_color_only.data(), static_cast<uint32_t>(ps_color_only.size()),
-                                        1, &def_opts, &col_info, err_buf, sizeof(err_buf)) != 0 ||
-            !check_spv_module("cat1_color_baseline", col_info)) {
+                                        1, &fp16_opts, &col_info, err_buf, sizeof(err_buf)) != 0 ||
+            !check_spv_module("cat1_color_baseline_fp16_optin", col_info)) {
             dw8_vk_free_shader_info(&col_info);
             return false;
         }
         uint32_t col_rel = dw8_vk_spv_count_relaxed_precision(col_info.spv_words, col_info.spv_word_count);
         dw8_vk_free_shader_info(&col_info);
         if (col_rel == 0u) {
-            std::fprintf(stderr, "[self-test] FAIL cat1 pure color baseline had 0 RelaxedPrecision\n");
+            std::fprintf(stderr, "[self-test] FAIL cat1 opt-in FP16 pure color baseline had 0 RelaxedPrecision\n");
             return false;
         }
 
@@ -380,7 +402,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t rev_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_rev_precise.data(), static_cast<uint32_t>(ps_rev_precise.size()),
-                                        1, &def_opts, &rev_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &rev_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat1_reverse_taint_precise", rev_info)) {
             dw8_vk_free_shader_info(&rev_info);
             return false;
@@ -438,7 +460,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t rep_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_rep_loop.data(), static_cast<uint32_t>(ps_rep_loop.size()),
-                                        1, &def_opts, &rep_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &rep_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat2_rep_fixed_point", rep_info)) {
             dw8_vk_free_shader_info(&rep_info);
             return false;
@@ -491,7 +513,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t call_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_call.data(), static_cast<uint32_t>(ps_call.size()),
-                                        1, &def_opts, &call_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &call_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat3a_call_subroutine", call_info)) {
             dw8_vk_free_shader_info(&call_info);
             return false;
@@ -532,7 +554,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t rel_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_rel.data(), static_cast<uint32_t>(ps_rel.size()),
-                                        1, &def_opts, &rel_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &rel_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat3b_relative_addr", rel_info)) {
             dw8_vk_free_shader_info(&rel_info);
             return false;
@@ -581,7 +603,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t w4a_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_cube_2d.data(), static_cast<uint32_t>(ps_cube_2d.size()),
-                                        1, &def_opts, &w4a_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &w4a_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat4a_cube_cooccur_2d", w4a_info)) {
             dw8_vk_free_shader_info(&w4a_info);
             return false;
@@ -624,7 +646,7 @@ static bool run_self_test(bool do_spirv_val) {
         }
         dw8_vk_shader_info_t w4b_info{};
         if (dw8_vk_translate_sm3_to_spv(ps_planar_water.data(), static_cast<uint32_t>(ps_planar_water.size()),
-                                        1, &def_opts, &w4b_info, err_buf, sizeof(err_buf)) != 0 ||
+                                        1, &fp16_opts, &w4b_info, err_buf, sizeof(err_buf)) != 0 ||
             !check_spv_module("cat4b_planar_perturbed_2d", w4b_info)) {
             dw8_vk_free_shader_info(&w4b_info);
             return false;
@@ -716,7 +738,7 @@ static bool run_self_test(bool do_spirv_val) {
                     def_opt_hash);
     }
 
-    std::printf("[self-test] PASS (all 12 builtins + 5-category M2.2 taint/dual-key suite + OpQuantizeToF16 + zero OpTypeFloat 16)\n");
+    std::printf("[self-test] PASS (all 15 builtins + 5-category M2.2 taint/dual-key suite + OpQuantizeToF16 + zero OpTypeFloat 16)\n");
     return true;
 }
 

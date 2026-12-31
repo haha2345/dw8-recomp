@@ -1758,8 +1758,8 @@ int main(int argc, char **argv) {
                 CPU cam_cpu;
                 float m_orig[16] = {0}, m_vert[16] = {0};
 
-                /* 1) DW8_KTGL_VERT_PLUS=0 bypass -> exact unmodified 16:9 RH perspective matrix */
-                setenv("DW8_KTGL_VERT_PLUS", "0", 1);
+                /* 1) Default unset (and DW8_KTGL_VERT_PLUS=0) bypass -> exact unmodified 16:9 RH perspective matrix */
+                unsetenv("DW8_KTGL_VERT_PLUS");
                 memset(&cam_cpu, 0, sizeof(cam_cpu));
                 cam_cpu.esp = stk_top_va - 24u;
                 cam_cpu.esi = mat_orig_va;
@@ -1777,10 +1777,10 @@ int main(int argc, char **argv) {
                       fabsf(m_orig[0] - exp_m00_orig) < 1e-5f &&
                       fabsf(m_orig[5] - exp_m11_orig) < 1e-5f &&
                       m_orig[11] == -1.0f && m_orig[15] == 0.0f,
-                      "M2.5 DW8_KTGL_VERT_PLUS=0 bypasses wrapper unmodified (< 1e-5)");
+                      "M2.5 DW8_KTGL_VERT_PLUS default unset bypasses wrapper unmodified (< 1e-5)");
 
-                /* 2) DW8_KTGL_VERT_PLUS=1 (and default unset) -> preserves m00, scales m11 by A_out/A_base (~0.898109) */
-                unsetenv("DW8_KTGL_VERT_PLUS");
+                /* 2) Explicit opt-in DW8_KTGL_VERT_PLUS=1 -> preserves m00, scales m11 by A_out/A_base (~0.898109) */
+                setenv("DW8_KTGL_VERT_PLUS", "1", 1);
                 dw8_ktgl_frame_stats_t st_before, st_after;
                 dw8_ktgl_get_stats(&st_before);
                 memset(&cam_cpu, 0, sizeof(cam_cpu));

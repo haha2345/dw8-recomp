@@ -1311,7 +1311,8 @@ private:
 
         for (uint32_t i = 0; i < 4u; ++i) {
             if (!(ps_.output_mask & (1u << i))) continue;
-            bool rt_fp32 = (((opts_.ps_fp32_rt_mask >> i) & 1u) != 0u) ||
+            bool rt_fp32 = (opts_.disable_fp16 != 0) ||
+                           (((opts_.ps_fp32_rt_mask >> i) & 1u) != 0u) ||
                            fp16_.is_water_cube_ps || fp16_.has_conservative_cf_rel;
             uint32_t ov = mod_.add_global_var(SC_Output, mod_.t_v4f32_);
             mod_.decorate(ov, DecLocation, i);
@@ -2647,8 +2648,8 @@ static uint32_t ycocg_to_rgb(SpvModule &m, uint32_t ycc, bool fp16) {
     return m.ext(GLSL_NClamp, m.t_v3f32_, {m.make_v3(r, g, b, fp16), m.const_v3f32_splat(0.0f), m.const_v3f32_splat(1.0f)}, fp16);
 }
 
-static void build_vs_passthru_rhw(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_vs_passthru_rhw(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     uint32_t in_pos = m.add_global_var(SC_Input, m.t_v4f32_); m.decorate(in_pos, DecLocation, 0u);
     uint32_t in_c0  = m.add_global_var(SC_Input, m.t_v4f32_); m.decorate(in_c0, DecLocation, 1u);
     uint32_t in_c1  = m.add_global_var(SC_Input, m.t_v4f32_); m.decorate(in_c1, DecLocation, 2u);
@@ -2657,8 +2658,8 @@ static void build_vs_passthru_rhw(std::vector<uint32_t> &out) {
 
     uint32_t o_pos = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_pos, DecBuiltIn, BuiltInPosition);
     uint32_t o_psz = m.add_global_var(SC_Output, m.t_f32_);   m.decorate(o_psz, DecBuiltIn, BuiltInPointSize);
-    uint32_t o_c0  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_c0, DecLocation, 0u); m.relaxed(o_c0, true);
-    uint32_t o_c1  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_c1, DecLocation, 1u); m.relaxed(o_c1, true);
+    uint32_t o_c0  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_c0, DecLocation, 0u); m.relaxed(o_c0, fp16);
+    uint32_t o_c1  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_c1, DecLocation, 1u); m.relaxed(o_c1, fp16);
     uint32_t o_t[4];
     for (uint32_t k = 0; k < 4u; ++k) { o_t[k] = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_t[k], DecLocation, 2u + k); }
 
@@ -2676,17 +2677,17 @@ static void build_vs_passthru_rhw(std::vector<uint32_t> &out) {
     uint32_t vs_flags = m.load_pc(1u, m.t_u32_);
     uint32_t no_diff  = m.binop(SpvOpINotEqual, m.t_bool_,
         m.binop(SpvOpBitwiseAnd, m.t_u32_, vs_flags, m.const_u32(1u)), m.const_u32(0u));
-    uint32_t v_c0     = m.load_var(m.t_v4f32_, in_c0, true);
+    uint32_t v_c0     = m.load_var(m.t_v4f32_, in_c0, fp16);
     uint32_t white4   = m.const_v4f32_splat(1.0f);
     uint32_t b_white4 = m.make_v4_bool(no_diff, no_diff, no_diff, no_diff);
-    m.store_var(o_c0, m.select_val(m.t_v4f32_, b_white4, white4, v_c0, true));
-    m.store_var(o_c1, m.load_var(m.t_v4f32_, in_c1, true));
+    m.store_var(o_c0, m.select_val(m.t_v4f32_, b_white4, white4, v_c0, fp16));
+    m.store_var(o_c1, m.load_var(m.t_v4f32_, in_c1, fp16));
     for (uint32_t k = 0; k < 4u; ++k) m.store_var(o_t[k], m.load_var(m.t_v4f32_, in_t[k]));
     m.finalize(EM_Vertex, out);
 }
 
-static void build_vs_fullscreen_or_stretch(std::vector<uint32_t> &out, bool stretch) {
-    SpvModule m(true);
+static void build_vs_fullscreen_or_stretch(std::vector<uint32_t> &out, bool stretch, bool fp16) {
+    SpvModule m(fp16);
     uint32_t vid   = m.add_global_var(SC_Input, m.t_u32_);     m.decorate(vid, DecBuiltIn, BuiltInVertexIndex);
     uint32_t o_pos = m.add_global_var(SC_Output, m.t_v4f32_);  m.decorate(o_pos, DecBuiltIn, BuiltInPosition);
     uint32_t o_uv  = m.add_global_var(SC_Output, m.t_v4f32_);  m.decorate(o_uv, DecLocation, 2u);
@@ -2713,35 +2714,35 @@ static void build_vs_fullscreen_or_stretch(std::vector<uint32_t> &out, bool stre
     m.finalize(EM_Vertex, out);
 }
 
-static void build_fs_blit_copy(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_fs_blit_copy(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     uint32_t in_uv = m.add_global_var(SC_Input, m.t_v4f32_); m.decorate(in_uv, DecLocation, 2u);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
     uint32_t samp  = m.add_sampler(1u, 0u, Dim2D);
     uint32_t uv4   = m.load_var(m.t_v4f32_, in_uv);
     uint32_t uv2   = m.shuffle(m.t_v2f32_, uv4, uv4, {0u, 1u});
     uint32_t si    = m.load_var(m.sampled_img_type(Dim2D), samp);
     uint32_t col   = m.alloc_id();
     emit_inst(m.sec_body_, SpvOpImageSampleImplicitLod, {m.t_v4f32_, col, si, uv2});
-    m.relaxed(col, true);
-    uint32_t out4  = m.make_v4(m.extract(m.t_f32_, col, 0, true), m.extract(m.t_f32_, col, 1, true),
-                               m.extract(m.t_f32_, col, 2, true), m.extract(m.t_f32_, col, 3, true), true);
+    m.relaxed(col, fp16);
+    uint32_t out4  = m.make_v4(m.extract(m.t_f32_, col, 0, fp16), m.extract(m.t_f32_, col, 1, fp16),
+                               m.extract(m.t_f32_, col, 2, fp16), m.extract(m.t_f32_, col, 3, fp16), fp16);
     m.store_var(o_col, emit_maybe_ps_srgb_encode(m, out4));
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_sgsr_v1_5tap(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_fs_sgsr_v1_5tap(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     uint32_t in_uv = m.add_global_var(SC_Input, m.t_v4f32_); m.decorate(in_uv, DecLocation, 2u);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
     uint32_t ubo   = m.add_ubo(0u, 1u, 1u);
     uint32_t samp  = m.add_sampler(1u, 0u, Dim2D);
 
     uint32_t params = load_ubo_c(m, ubo, 0);
     uint32_t inv_w  = m.extract(m.t_f32_, params, 0);
     uint32_t inv_h  = m.extract(m.t_f32_, params, 1);
-    uint32_t sharp  = m.extract(m.t_f32_, params, 2, true);
-    uint32_t eth    = m.extract(m.t_f32_, params, 3, true);
+    uint32_t sharp  = m.extract(m.t_f32_, params, 2, fp16);
+    uint32_t eth    = m.extract(m.t_f32_, params, 3, fp16);
 
     uint32_t uv4 = m.load_var(m.t_v4f32_, in_uv);
     uint32_t uv  = m.shuffle(m.t_v2f32_, uv4, uv4, {0u, 1u});
@@ -2752,67 +2753,67 @@ static void build_fs_sgsr_v1_5tap(std::vector<uint32_t> &out) {
         uint32_t c  = m.binop(SpvOpFAdd, m.t_v2f32_, uv, o);
         uint32_t id = m.alloc_id();
         emit_inst(m.sec_body_, SpvOpImageSampleImplicitLod, {m.t_v4f32_, id, si, c});
-        m.relaxed(id, true);
+        m.relaxed(id, fp16);
         return id;
     };
     uint32_t c  = tap(0.0f, 0.0f);
     uint32_t tN = tap(0.0f, -0.5f), tS = tap(0.0f, 0.5f), tW = tap(-0.5f, 0.0f), tE = tap(0.5f, 0.0f);
 
-    uint32_t lC = rgb_luma(m, c, true), lN = rgb_luma(m, tN, true), lS = rgb_luma(m, tS, true), lW = rgb_luma(m, tW, true), lE = rgb_luma(m, tE, true);
-    uint32_t lmin = m.ext(GLSL_FMin, m.t_f32_, {lC, m.ext(GLSL_FMin, m.t_f32_, {m.ext(GLSL_FMin, m.t_f32_, {lN, lS}, true), m.ext(GLSL_FMin, m.t_f32_, {lW, lE}, true)}, true)}, true);
-    uint32_t lmax = m.ext(GLSL_FMax, m.t_f32_, {lC, m.ext(GLSL_FMax, m.t_f32_, {m.ext(GLSL_FMax, m.t_f32_, {lN, lS}, true), m.ext(GLSL_FMax, m.t_f32_, {lW, lE}, true)}, true)}, true);
-    uint32_t edge = m.binop(SpvOpFSub, m.t_f32_, lmax, lmin, true);
+    uint32_t lC = rgb_luma(m, c, fp16), lN = rgb_luma(m, tN, fp16), lS = rgb_luma(m, tS, fp16), lW = rgb_luma(m, tW, fp16), lE = rgb_luma(m, tE, fp16);
+    uint32_t lmin = m.ext(GLSL_FMin, m.t_f32_, {lC, m.ext(GLSL_FMin, m.t_f32_, {m.ext(GLSL_FMin, m.t_f32_, {lN, lS}, fp16), m.ext(GLSL_FMin, m.t_f32_, {lW, lE}, fp16)}, fp16)}, fp16);
+    uint32_t lmax = m.ext(GLSL_FMax, m.t_f32_, {lC, m.ext(GLSL_FMax, m.t_f32_, {m.ext(GLSL_FMax, m.t_f32_, {lN, lS}, fp16), m.ext(GLSL_FMax, m.t_f32_, {lW, lE}, fp16)}, fp16)}, fp16);
+    uint32_t edge = m.binop(SpvOpFSub, m.t_f32_, lmax, lmin, fp16);
     uint32_t avg  = m.binop(SpvOpVectorTimesScalar, m.t_v4f32_,
-        m.binop(SpvOpFAdd, m.t_v4f32_, m.binop(SpvOpFAdd, m.t_v4f32_, tN, tS, true), m.binop(SpvOpFAdd, m.t_v4f32_, tW, tE, true), true),
-        m.const_f32(0.25f), true);
-    uint32_t hp   = m.binop(SpvOpFSub, m.t_v4f32_, c, avg, true);
-    uint32_t wgt  = m.ext(GLSL_FClamp, m.t_f32_, {m.binop(SpvOpFMul, m.t_f32_, sharp, m.binop(SpvOpFSub, m.t_f32_, m.const_f32(1.0f), m.binop(SpvOpFDiv, m.t_f32_, edge, m.ext(GLSL_FMax, m.t_f32_, {eth, m.const_f32(0.01f)}, true), true), true), true), m.const_f32(0.0f), m.const_f32(1.5f)}, true);
-    uint32_t outc = m.binop(SpvOpFAdd, m.t_v4f32_, c, m.binop(SpvOpVectorTimesScalar, m.t_v4f32_, hp, wgt, true), true);
-    uint32_t nmin = m.ext(GLSL_FMin, m.t_v4f32_, {c, m.ext(GLSL_FMin, m.t_v4f32_, {m.ext(GLSL_FMin, m.t_v4f32_, {tN, tS}, true), m.ext(GLSL_FMin, m.t_v4f32_, {tW, tE}, true)}, true)}, true);
-    uint32_t nmax = m.ext(GLSL_FMax, m.t_v4f32_, {c, m.ext(GLSL_FMax, m.t_v4f32_, {m.ext(GLSL_FMax, m.t_v4f32_, {tN, tS}, true), m.ext(GLSL_FMax, m.t_v4f32_, {tW, tE}, true)}, true)}, true);
-    uint32_t clmp = m.ext(GLSL_FClamp, m.t_v4f32_, {outc, nmin, nmax}, true);
-    m.store_var(o_col, m.make_v4(m.extract(m.t_f32_, clmp, 0, true), m.extract(m.t_f32_, clmp, 1, true),
-                                 m.extract(m.t_f32_, clmp, 2, true), m.const_f32(1.0f), true));
+        m.binop(SpvOpFAdd, m.t_v4f32_, m.binop(SpvOpFAdd, m.t_v4f32_, tN, tS, fp16), m.binop(SpvOpFAdd, m.t_v4f32_, tW, tE, fp16), fp16),
+        m.const_f32(0.25f), fp16);
+    uint32_t hp   = m.binop(SpvOpFSub, m.t_v4f32_, c, avg, fp16);
+    uint32_t wgt  = m.ext(GLSL_FClamp, m.t_f32_, {m.binop(SpvOpFMul, m.t_f32_, sharp, m.binop(SpvOpFSub, m.t_f32_, m.const_f32(1.0f), m.binop(SpvOpFDiv, m.t_f32_, edge, m.ext(GLSL_FMax, m.t_f32_, {eth, m.const_f32(0.01f)}, fp16), fp16), fp16), fp16), m.const_f32(0.0f), m.const_f32(1.5f)}, fp16);
+    uint32_t outc = m.binop(SpvOpFAdd, m.t_v4f32_, c, m.binop(SpvOpVectorTimesScalar, m.t_v4f32_, hp, wgt, fp16), fp16);
+    uint32_t nmin = m.ext(GLSL_FMin, m.t_v4f32_, {c, m.ext(GLSL_FMin, m.t_v4f32_, {m.ext(GLSL_FMin, m.t_v4f32_, {tN, tS}, fp16), m.ext(GLSL_FMin, m.t_v4f32_, {tW, tE}, fp16)}, fp16)}, fp16);
+    uint32_t nmax = m.ext(GLSL_FMax, m.t_v4f32_, {c, m.ext(GLSL_FMax, m.t_v4f32_, {m.ext(GLSL_FMax, m.t_v4f32_, {tN, tS}, fp16), m.ext(GLSL_FMax, m.t_v4f32_, {tW, tE}, fp16)}, fp16)}, fp16);
+    uint32_t clmp = m.ext(GLSL_FClamp, m.t_v4f32_, {outc, nmin, nmax}, fp16);
+    m.store_var(o_col, m.make_v4(m.extract(m.t_f32_, clmp, 0, fp16), m.extract(m.t_f32_, clmp, 1, fp16),
+                                 m.extract(m.t_f32_, clmp, 2, fp16), m.const_f32(1.0f), fp16));
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_null(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_fs_null(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_vcol(std::vector<uint32_t> &out) {
-    SpvModule m(true);
-    uint32_t in_c0 = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_c0, DecLocation, 0u); m.relaxed(in_c0, true);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
-    m.store_var(o_col, emit_maybe_ps_srgb_encode(m, m.load_var(m.t_v4f32_, in_c0, true)));
+static void build_fs_vcol(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
+    uint32_t in_c0 = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_c0, DecLocation, 0u); m.relaxed(in_c0, fp16);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
+    m.store_var(o_col, emit_maybe_ps_srgb_encode(m, m.load_var(m.t_v4f32_, in_c0, fp16)));
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_white(std::vector<uint32_t> &out) {
-    SpvModule m(true);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
+static void build_fs_white(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
     m.store_var(o_col, emit_maybe_ps_srgb_encode(m, m.const_v4f32_splat(1.0f)));
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_local_copy(std::vector<uint32_t> &out) {
-    SpvModule m(true);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
-    uint32_t ia    = m.add_input_attachment(2u, 1u, true, 0u);
+static void build_fs_local_copy(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
+    uint32_t ia    = m.add_input_attachment(2u, 1u, fp16, 0u);
     uint32_t img   = m.load_var(m.subpass_img_type(), ia);
     uint32_t col   = m.alloc_id();
     emit_inst(m.sec_body_, SpvOpImageRead, {m.t_v4f32_, col, img, m.const_v2i32(0, 0)});
-    m.relaxed(col, true);
+    m.relaxed(col, fp16);
     m.store_var(o_col, col);
     m.finalize(EM_Fragment, out);
 }
 
 /* Single-pass depth-aware mobile DoF replacement for CPostEffectFunctorRenderHexDOFBase@ktgl */
-static void build_fs_hex_dof_fast(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_fs_hex_dof_fast(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     uint32_t in_uv  = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_uv, DecLocation, 2u);
-    uint32_t o_col  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
+    uint32_t o_col  = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
     uint32_t ubo    = m.add_ubo(0u, 1u, 1u); /* c0={inv_w, inv_h, focus_z, blur_radius} */
     uint32_t s_col  = m.add_sampler(1u, 0u, Dim2D);
     uint32_t s_dep  = m.add_sampler(1u, 1u, Dim2D);
@@ -2834,7 +2835,7 @@ static void build_fs_hex_dof_fast(std::vector<uint32_t> &out) {
         m.binop(SpvOpFMul, m.t_f32_, m.ext(GLSL_FAbs, m.t_f32_, {m.binop(SpvOpFSub, m.t_f32_, dval, focus)}), scale),
         m.const_f32(0.0f), m.const_f32(1.0f)});
 
-    uint32_t c0 = sample_2d_lod0(m, sc, uv, true);
+    uint32_t c0 = sample_2d_lod0(m, sc, uv, fp16);
     static const float kHex[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.5f, 0.866f}, {-0.5f, -0.866f}};
     uint32_t acc = c0;
     for (int i = 0; i < 4; ++i) {
@@ -2843,10 +2844,10 @@ static void build_fs_hex_dof_fast(std::vector<uint32_t> &out) {
             m.binop(SpvOpFMul, m.t_f32_, ih, m.binop(SpvOpFMul, m.t_f32_, coc, m.const_f32(kHex[i][1] * 2.0f))));
         uint32_t tuv = m.ext(GLSL_NClamp, m.t_v2f32_, {m.binop(SpvOpFAdd, m.t_v2f32_, uv, r_off),
                                                        m.const_v2f32(0.0f, 0.0f), m.const_v2f32(1.0f, 1.0f)});
-        acc = m.binop(SpvOpFAdd, m.t_v4f32_, acc, sample_2d_lod0(m, sc, tuv, true), true);
+        acc = m.binop(SpvOpFAdd, m.t_v4f32_, acc, sample_2d_lod0(m, sc, tuv, fp16), fp16);
     }
-    uint32_t blurred = m.binop(SpvOpVectorTimesScalar, m.t_v4f32_, acc, m.const_f32(0.2f), true);
-    uint32_t out_c   = m.ext(GLSL_FMix, m.t_v4f32_, {c0, blurred, m.splat_v4(coc, true)}, true);
+    uint32_t blurred = m.binop(SpvOpVectorTimesScalar, m.t_v4f32_, acc, m.const_f32(0.2f), fp16);
+    uint32_t out_c   = m.ext(GLSL_FMix, m.t_v4f32_, {c0, blurred, m.splat_v4(coc, fp16)}, fp16);
     m.store_var(o_col, out_c);
     m.finalize(EM_Fragment, out);
 }
@@ -2928,11 +2929,11 @@ static void build_fs_sgsr2_convert(std::vector<uint32_t> &out) {
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_sgsr2_upscale(std::vector<uint32_t> &out) {
-    SpvModule m(true);
+static void build_fs_sgsr2_upscale(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
     uint32_t in_uv = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_uv, DecLocation, 2u);
-    uint32_t o_shp = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_shp, DecLocation, 0u); m.relaxed(o_shp, true);
-    uint32_t o_hst = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_hst, DecLocation, 1u); m.relaxed(o_hst, true);
+    uint32_t o_shp = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_shp, DecLocation, 0u); m.relaxed(o_shp, fp16);
+    uint32_t o_hst = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_hst, DecLocation, 1u); m.relaxed(o_hst, fp16);
     uint32_t ubo   = m.add_ubo(0u, 1u, 4u);
     uint32_t s_col = m.add_sampler(1u, 0u, Dim2D);
     uint32_t s_mvd = m.add_sampler(1u, 1u, Dim2D);
@@ -2945,9 +2946,9 @@ static void build_fs_sgsr2_upscale(std::vector<uint32_t> &out) {
     uint32_t isw = m.extract(m.t_f32_, c0, 0), ish = m.extract(m.t_f32_, c0, 1);
     uint32_t jit = m.shuffle(m.t_v2f32_, c1, c1, {0u, 1u});
     uint32_t cut = m.extract(m.t_f32_, c1, 2);
-    uint32_t sharp = m.extract(m.t_f32_, c1, 3, true);
-    uint32_t alpha_base = m.extract(m.t_f32_, c2, 2, true);
-    uint32_t gamma      = m.extract(m.t_f32_, c2, 3, true);
+    uint32_t sharp = m.extract(m.t_f32_, c1, 3, fp16);
+    uint32_t alpha_base = m.extract(m.t_f32_, c2, 2, fp16);
+    uint32_t gamma      = m.extract(m.t_f32_, c2, 3, fp16);
     uint32_t uvs_raw = m.shuffle(m.t_v2f32_, c3, c3, {0u, 1u});
     uint32_t uvs_ok  = m.binop(SpvOpFOrdGreaterThan, m.t_v2b_, uvs_raw, m.const_v2f32(0.0f, 0.0f));
     uint32_t uv_s    = m.select_val(m.t_v2f32_, uvs_ok, uvs_raw, m.const_v2f32(1.0f, 1.0f));
@@ -2966,8 +2967,8 @@ static void build_fs_sgsr2_upscale(std::vector<uint32_t> &out) {
             m.binop(SpvOpFMul, m.t_f32_, isw, m.const_f32(ox)),
             m.binop(SpvOpFMul, m.t_f32_, ish, m.const_f32(oy))));
         uint32_t stuv = m.ext(GLSL_NClamp, m.t_v2f32_, {m.binop(SpvOpFMul, m.t_v2f32_, tuv, uv_s), m.const_v2f32(0.0f, 0.0f), uv_max});
-        uint32_t v = sample_2d_lod0(m, ic, stuv, true);
-        return m.shuffle(m.t_v3f32_, v, v, {0u, 1u, 2u}, true);
+        uint32_t v = sample_2d_lod0(m, ic, stuv, fp16);
+        return m.shuffle(m.t_v3f32_, v, v, {0u, 1u, 2u}, fp16);
     };
     uint32_t cur_c = ctap(0.0f, 0.0f);
     uint32_t cN = ctap(0.0f, -1.0f), cS = ctap(0.0f, 1.0f), cW = ctap(-1.0f, 0.0f), cE = ctap(1.0f, 0.0f);
@@ -2975,71 +2976,71 @@ static void build_fs_sgsr2_upscale(std::vector<uint32_t> &out) {
     uint32_t m1 = m.const_v3f32_splat(0.0f), m2 = m.const_v3f32_splat(0.0f);
     uint32_t taps5[5] = {cur_c, cN, cS, cW, cE};
     for (int i = 0; i < 5; ++i) {
-        uint32_t ycc = rgb_to_ycocg(m, taps5[i], true);
-        m1 = m.binop(SpvOpFAdd, m.t_v3f32_, m1, ycc, true);
-        m2 = m.binop(SpvOpFAdd, m.t_v3f32_, m2, m.binop(SpvOpFMul, m.t_v3f32_, ycc, ycc, true), true);
+        uint32_t ycc = rgb_to_ycocg(m, taps5[i], fp16);
+        m1 = m.binop(SpvOpFAdd, m.t_v3f32_, m1, ycc, fp16);
+        m2 = m.binop(SpvOpFAdd, m.t_v3f32_, m2, m.binop(SpvOpFMul, m.t_v3f32_, ycc, ycc, fp16), fp16);
     }
     uint32_t inv5 = m.const_f32(0.2f);
-    uint32_t mu   = m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, m1, inv5, true);
-    uint32_t var  = m.ext(GLSL_NMax, m.t_v3f32_, {m.binop(SpvOpFSub, m.t_v3f32_, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, m2, inv5, true),
-                                                          m.binop(SpvOpFMul, m.t_v3f32_, mu, mu, true), true),
-                                                  m.const_v3f32_splat(0.0f)}, true);
-    uint32_t sd   = m.ext(GLSL_Sqrt, m.t_v3f32_, {var}, true);
-    uint32_t bmin = m.binop(SpvOpFSub, m.t_v3f32_, mu, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, sd, gamma, true), true);
-    uint32_t bmax = m.binop(SpvOpFAdd, m.t_v3f32_, mu, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, sd, gamma, true), true);
+    uint32_t mu   = m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, m1, inv5, fp16);
+    uint32_t var  = m.ext(GLSL_NMax, m.t_v3f32_, {m.binop(SpvOpFSub, m.t_v3f32_, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, m2, inv5, fp16),
+                                                          m.binop(SpvOpFMul, m.t_v3f32_, mu, mu, fp16), fp16),
+                                                  m.const_v3f32_splat(0.0f)}, fp16);
+    uint32_t sd   = m.ext(GLSL_Sqrt, m.t_v3f32_, {var}, fp16);
+    uint32_t bmin = m.binop(SpvOpFSub, m.t_v3f32_, mu, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, sd, gamma, fp16), fp16);
+    uint32_t bmax = m.binop(SpvOpFAdd, m.t_v3f32_, mu, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, sd, gamma, fp16), fp16);
 
     uint32_t mv_uv = m.ext(GLSL_NClamp, m.t_v2f32_, {m.binop(SpvOpFMul, m.t_v2f32_, uv_unjit, uv_s), m.const_v2f32(0.0f, 0.0f), uv_max});
     uint32_t mvd   = sample_2d_lod0(m, imv, mv_uv, false);
     uint32_t mv    = m.shuffle(m.t_v2f32_, mvd, mvd, {0u, 1u});
     uint32_t conf  = m.extract(m.t_f32_, mvd, 3);
     uint32_t prev_uv = m.binop(SpvOpFAdd, m.t_v2f32_, uv, mv);
-    uint32_t hs4     = sample_2d_lod0(m, ihs, m.ext(GLSL_NClamp, m.t_v2f32_, {prev_uv, m.const_v2f32(0.0f, 0.0f), m.const_v2f32(1.0f, 1.0f)}), true);
-    uint32_t hs3     = m.shuffle(m.t_v3f32_, hs4, hs4, {0u, 1u, 2u}, true);
-    uint32_t hs_ycc  = rgb_to_ycocg(m, hs3, true);
-    uint32_t clipped_rgb = ycocg_to_rgb(m, m.ext(GLSL_NClamp, m.t_v3f32_, {hs_ycc, bmin, bmax}, true), true);
+    uint32_t hs4     = sample_2d_lod0(m, ihs, m.ext(GLSL_NClamp, m.t_v2f32_, {prev_uv, m.const_v2f32(0.0f, 0.0f), m.const_v2f32(1.0f, 1.0f)}), fp16);
+    uint32_t hs3     = m.shuffle(m.t_v3f32_, hs4, hs4, {0u, 1u, 2u}, fp16);
+    uint32_t hs_ycc  = rgb_to_ycocg(m, hs3, fp16);
+    uint32_t clipped_rgb = ycocg_to_rgb(m, m.ext(GLSL_NClamp, m.t_v3f32_, {hs_ycc, bmin, bmax}, fp16), fp16);
 
     uint32_t mv_len  = m.binop(SpvOpFAdd, m.t_f32_, m.ext(GLSL_FAbs, m.t_f32_, {m.extract(m.t_f32_, mv, 0)}),
                                m.ext(GLSL_FAbs, m.t_f32_, {m.extract(m.t_f32_, mv, 1)}));
     uint32_t mot_damp = m.ext(GLSL_NClamp, m.t_f32_, {m.binop(SpvOpFSub, m.t_f32_, m.const_f32(1.0f), m.binop(SpvOpFMul, m.t_f32_, mv_len, m.const_f32(10.0f))),
-                                                      m.const_f32(0.35f), m.const_f32(1.0f)}, true);
-    uint32_t valid   = m.binop(SpvOpFMul, m.t_f32_, conf, m.binop(SpvOpFSub, m.t_f32_, m.const_f32(1.0f), m.ext(GLSL_NClamp, m.t_f32_, {cut, m.const_f32(0.0f), m.const_f32(1.0f)})), true);
-    uint32_t blend_a = m.ext(GLSL_NClamp, m.t_f32_, {m.binop(SpvOpFMul, m.t_f32_, alpha_base, m.binop(SpvOpFMul, m.t_f32_, mot_damp, valid, true), true),
-                                                     m.const_f32(0.0f), m.const_f32(0.90f)}, true);
+                                                      m.const_f32(0.35f), m.const_f32(1.0f)}, fp16);
+    uint32_t valid   = m.binop(SpvOpFMul, m.t_f32_, conf, m.binop(SpvOpFSub, m.t_f32_, m.const_f32(1.0f), m.ext(GLSL_NClamp, m.t_f32_, {cut, m.const_f32(0.0f), m.const_f32(1.0f)})), fp16);
+    uint32_t blend_a = m.ext(GLSL_NClamp, m.t_f32_, {m.binop(SpvOpFMul, m.t_f32_, alpha_base, m.binop(SpvOpFMul, m.t_f32_, mot_damp, valid, fp16), fp16),
+                                                     m.const_f32(0.0f), m.const_f32(0.90f)}, fp16);
     uint32_t unsharp = m.ext(GLSL_NClamp, m.t_v3f32_, {
-        m.ext(GLSL_FMix, m.t_v3f32_, {cur_c, clipped_rgb, m.make_v3(blend_a, blend_a, blend_a, true)}, true),
-        m.const_v3f32_splat(0.0f), m.const_v3f32_splat(1.0f)}, true);
+        m.ext(GLSL_FMix, m.t_v3f32_, {cur_c, clipped_rgb, m.make_v3(blend_a, blend_a, blend_a, fp16)}, fp16),
+        m.const_v3f32_splat(0.0f), m.const_v3f32_splat(1.0f)}, fp16);
 
-    m.store_var(o_hst, m.make_v4(m.extract(m.t_f32_, unsharp, 0, true), m.extract(m.t_f32_, unsharp, 1, true),
-                                 m.extract(m.t_f32_, unsharp, 2, true), m.const_f32(1.0f), true));
+    m.store_var(o_hst, m.make_v4(m.extract(m.t_f32_, unsharp, 0, fp16), m.extract(m.t_f32_, unsharp, 1, fp16),
+                                 m.extract(m.t_f32_, unsharp, 2, fp16), m.const_f32(1.0f), fp16));
 
     uint32_t avg4 = m.binop(SpvOpVectorTimesScalar, m.t_v3f32_,
-        m.binop(SpvOpFAdd, m.t_v3f32_, m.binop(SpvOpFAdd, m.t_v3f32_, cN, cS, true), m.binop(SpvOpFAdd, m.t_v3f32_, cW, cE, true), true),
-        m.const_f32(0.25f), true);
-    uint32_t hp   = m.binop(SpvOpFSub, m.t_v3f32_, cur_c, avg4, true);
-    uint32_t nmin = m.ext(GLSL_NMin, m.t_v3f32_, {cur_c, m.ext(GLSL_NMin, m.t_v3f32_, {m.ext(GLSL_NMin, m.t_v3f32_, {cN, cS}, true), m.ext(GLSL_NMin, m.t_v3f32_, {cW, cE}, true)}, true)}, true);
-    uint32_t nmax = m.ext(GLSL_NMax, m.t_v3f32_, {cur_c, m.ext(GLSL_NMax, m.t_v3f32_, {m.ext(GLSL_NMax, m.t_v3f32_, {cN, cS}, true), m.ext(GLSL_NMax, m.t_v3f32_, {cW, cE}, true)}, true)}, true);
-    uint32_t shp  = m.ext(GLSL_NClamp, m.t_v3f32_, {m.binop(SpvOpFAdd, m.t_v3f32_, unsharp, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, hp, sharp, true), true),
-                                                    nmin, nmax}, true);
-    shp = m.ext(GLSL_NClamp, m.t_v3f32_, {shp, m.const_v3f32_splat(0.0f), m.const_v3f32_splat(1.0f)}, true);
-    m.store_var(o_shp, m.make_v4(m.extract(m.t_f32_, shp, 0, true), m.extract(m.t_f32_, shp, 1, true),
-                                 m.extract(m.t_f32_, shp, 2, true), m.const_f32(1.0f), true));
+        m.binop(SpvOpFAdd, m.t_v3f32_, m.binop(SpvOpFAdd, m.t_v3f32_, cN, cS, fp16), m.binop(SpvOpFAdd, m.t_v3f32_, cW, cE, fp16), fp16),
+        m.const_f32(0.25f), fp16);
+    uint32_t hp   = m.binop(SpvOpFSub, m.t_v3f32_, cur_c, avg4, fp16);
+    uint32_t nmin = m.ext(GLSL_NMin, m.t_v3f32_, {cur_c, m.ext(GLSL_NMin, m.t_v3f32_, {m.ext(GLSL_NMin, m.t_v3f32_, {cN, cS}, fp16), m.ext(GLSL_NMin, m.t_v3f32_, {cW, cE}, fp16)}, fp16)}, fp16);
+    uint32_t nmax = m.ext(GLSL_NMax, m.t_v3f32_, {cur_c, m.ext(GLSL_NMax, m.t_v3f32_, {m.ext(GLSL_NMax, m.t_v3f32_, {cN, cS}, fp16), m.ext(GLSL_NMax, m.t_v3f32_, {cW, cE}, fp16)}, fp16)}, fp16);
+    uint32_t shp  = m.ext(GLSL_NClamp, m.t_v3f32_, {m.binop(SpvOpFAdd, m.t_v3f32_, unsharp, m.binop(SpvOpVectorTimesScalar, m.t_v3f32_, hp, sharp, fp16), fp16),
+                                                    nmin, nmax}, fp16);
+    shp = m.ext(GLSL_NClamp, m.t_v3f32_, {shp, m.const_v3f32_splat(0.0f), m.const_v3f32_splat(1.0f)}, fp16);
+    m.store_var(o_shp, m.make_v4(m.extract(m.t_f32_, shp, 0, fp16), m.extract(m.t_f32_, shp, 1, fp16),
+                                 m.extract(m.t_f32_, shp, 2, fp16), m.const_f32(1.0f), fp16));
     m.finalize(EM_Fragment, out);
 }
 
-static void build_fs_ffp_modulate(std::vector<uint32_t> &out) {
-    SpvModule m(true);
-    uint32_t in_c0 = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_c0, DecLocation, 0u); m.relaxed(in_c0, true);
+static void build_fs_ffp_modulate(std::vector<uint32_t> &out, bool fp16) {
+    SpvModule m(fp16);
+    uint32_t in_c0 = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_c0, DecLocation, 0u); m.relaxed(in_c0, fp16);
     uint32_t in_uv = m.add_global_var(SC_Input, m.t_v4f32_);  m.decorate(in_uv, DecLocation, 2u);
-    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, true);
+    uint32_t o_col = m.add_global_var(SC_Output, m.t_v4f32_); m.decorate(o_col, DecLocation, 0u); m.relaxed(o_col, fp16);
     uint32_t samp  = m.add_sampler(1u, 0u, Dim2D);
 
-    uint32_t c0    = m.load_var(m.t_v4f32_, in_c0, true);
+    uint32_t c0    = m.load_var(m.t_v4f32_, in_c0, fp16);
     uint32_t uv4   = m.load_var(m.t_v4f32_, in_uv);
     uint32_t uv2   = m.shuffle(m.t_v2f32_, uv4, uv4, {0u, 1u});
     uint32_t si    = m.load_var(m.sampled_img_type(Dim2D), samp);
     uint32_t tex   = m.alloc_id();
     emit_inst(m.sec_body_, SpvOpImageSampleImplicitLod, {m.t_v4f32_, tex, si, uv2});
-    m.relaxed(tex, true);
+    m.relaxed(tex, fp16);
 
     /* ps_bool_mask flags for D3D9 TSS stage 0:
      *   bit 0 (0x01): RGB = arg only (no texture RGB)
@@ -3059,14 +3060,14 @@ static void build_fs_ffp_modulate(std::vector<uint32_t> &out) {
         uint32_t b = m.binop(SpvOpBitwiseAnd, m.t_u32_,
             m.binop(SpvOpShiftRightLogical, m.t_u32_, tf_u32, m.const_u32(shift)),
             m.const_u32(0xFFu));
-        return m.binop(SpvOpFMul, m.t_f32_, m.unop(SpvOpConvertUToF, m.t_f32_, b), m.const_f32(1.0f / 255.0f), true);
+        return m.binop(SpvOpFMul, m.t_f32_, m.unop(SpvOpConvertUToF, m.t_f32_, b), m.const_f32(1.0f / 255.0f), fp16);
     };
     /* D3DCOLOR / D3DRS_TEXTUREFACTOR layout is 0xAARRGGBB */
     uint32_t tf_r = tf_ch(16u);
     uint32_t tf_g = tf_ch(8u);
     uint32_t tf_b = tf_ch(0u);
     uint32_t tf_a = tf_ch(24u);
-    uint32_t tf_rgb = m.make_v3(tf_r, tf_g, tf_b, true);
+    uint32_t tf_rgb = m.make_v3(tf_r, tf_g, tf_b, fp16);
 
     uint32_t rgb_diff = bit_set(1u);
     uint32_t rgb_tex  = bit_set(2u);
@@ -3075,19 +3076,19 @@ static void build_fs_ffp_modulate(std::vector<uint32_t> &out) {
     uint32_t rgb_tf   = bit_set(16u);
     uint32_t a_tf     = bit_set(32u);
 
-    uint32_t tex3  = m.shuffle(m.t_v3f32_, tex, tex, {0u, 1u, 2u}, true);
-    uint32_t c03   = m.shuffle(m.t_v3f32_, c0, c0, {0u, 1u, 2u}, true);
-    uint32_t arg3  = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_tf, rgb_tf, rgb_tf), tf_rgb, c03, true);
-    uint32_t mod3  = m.binop(SpvOpFMul, m.t_v3f32_, tex3, arg3, true);
-    uint32_t out3  = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_tex, rgb_tex, rgb_tex), tex3, mod3, true);
-    out3           = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_diff, rgb_diff, rgb_diff), arg3, out3, true);
+    uint32_t tex3  = m.shuffle(m.t_v3f32_, tex, tex, {0u, 1u, 2u}, fp16);
+    uint32_t c03   = m.shuffle(m.t_v3f32_, c0, c0, {0u, 1u, 2u}, fp16);
+    uint32_t arg3  = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_tf, rgb_tf, rgb_tf), tf_rgb, c03, fp16);
+    uint32_t mod3  = m.binop(SpvOpFMul, m.t_v3f32_, tex3, arg3, fp16);
+    uint32_t out3  = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_tex, rgb_tex, rgb_tex), tex3, mod3, fp16);
+    out3           = m.select_val(m.t_v3f32_, m.make_v3_bool(rgb_diff, rgb_diff, rgb_diff), arg3, out3, fp16);
 
-    uint32_t tex_a = m.extract(m.t_f32_, tex, 3, true);
-    uint32_t c0_a  = m.extract(m.t_f32_, c0, 3, true);
-    uint32_t arg_a = m.select_val(m.t_f32_, a_tf, tf_a, c0_a, true);
-    uint32_t mod_a = m.binop(SpvOpFMul, m.t_f32_, tex_a, arg_a, true);
-    uint32_t out_a = m.select_val(m.t_f32_, a_tex, tex_a, mod_a, true);
-    out_a          = m.select_val(m.t_f32_, a_diff, arg_a, out_a, true);
+    uint32_t tex_a = m.extract(m.t_f32_, tex, 3, fp16);
+    uint32_t c0_a  = m.extract(m.t_f32_, c0, 3, fp16);
+    uint32_t arg_a = m.select_val(m.t_f32_, a_tf, tf_a, c0_a, fp16);
+    uint32_t mod_a = m.binop(SpvOpFMul, m.t_f32_, tex_a, arg_a, fp16);
+    uint32_t out_a = m.select_val(m.t_f32_, a_tex, tex_a, mod_a, fp16);
+    out_a          = m.select_val(m.t_f32_, a_diff, arg_a, out_a, fp16);
 
     /* Alpha test (ps_alpha_func low nibble at index 9, ps_alpha_ref at index 4) */
     uint32_t af = m.binop(SpvOpBitwiseAnd, m.t_u32_,
@@ -3122,8 +3123,8 @@ static void build_fs_ffp_modulate(std::vector<uint32_t> &out) {
     m.emit_branch(merge_lbl);
     m.emit_label(merge_lbl);
 
-    uint32_t out4 = m.make_v4(m.extract(m.t_f32_, out3, 0, true), m.extract(m.t_f32_, out3, 1, true),
-                              m.extract(m.t_f32_, out3, 2, true), out_a, true);
+    uint32_t out4 = m.make_v4(m.extract(m.t_f32_, out3, 0, fp16), m.extract(m.t_f32_, out3, 1, fp16),
+                              m.extract(m.t_f32_, out3, 2, fp16), out_a, fp16);
     m.store_var(o_col, emit_maybe_ps_srgb_encode(m, out4));
     m.finalize(EM_Fragment, out);
 }
@@ -3440,6 +3441,7 @@ extern "C" dw8_vk_spv_options_t dw8_vk_default_prewarm_opts(void) {
     std::memset(&opts, 0, sizeof(opts));
     opts.ps_allowed_loc_mask = 0xFFFFFFFFu;
     opts.ps_fp32_rt_mask     = 0xFu;
+    opts.disable_fp16        = 1;
     opts.strict_fp16_taint   = 1;
     opts.water_refl_fp32     = 1;
     return opts;
@@ -3567,25 +3569,27 @@ extern "C" int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
     return 0;
 }
 
-extern "C" int dw8_vk_build_builtin_spv(dw8_vk_builtin_spv_kind_t kind,
-                                        uint32_t **out_words,
-                                        uint32_t *out_word_count) {
+extern "C" int dw8_vk_build_builtin_spv_ex(dw8_vk_builtin_spv_kind_t kind,
+                                           int allow_fp16,
+                                           uint32_t **out_words,
+                                           uint32_t *out_word_count) {
     if (!out_words || !out_word_count) return -1;
+    const bool fp16 = (allow_fp16 != 0);
     std::vector<uint32_t> words;
     switch (kind) {
-        case DW8_VK_BUILTIN_VS_PASSTHRU_RHW:    build_vs_passthru_rhw(words); break;
-        case DW8_VK_BUILTIN_VS_FULLSCREEN_QUAD: build_vs_fullscreen_or_stretch(words, false); break;
-        case DW8_VK_BUILTIN_VS_STRETCH_RECT:    build_vs_fullscreen_or_stretch(words, true); break;
-        case DW8_VK_BUILTIN_FS_BLIT_COPY:       build_fs_blit_copy(words); break;
-        case DW8_VK_BUILTIN_FS_SGSR_V1_5TAP:    build_fs_sgsr_v1_5tap(words); break;
-        case DW8_VK_BUILTIN_FS_NULL:            build_fs_null(words); break;
-        case DW8_VK_BUILTIN_FS_VCOL:            build_fs_vcol(words); break;
-        case DW8_VK_BUILTIN_FS_WHITE:           build_fs_white(words); break;
-        case DW8_VK_BUILTIN_FS_LOCAL_COPY:      build_fs_local_copy(words); break;
-        case DW8_VK_BUILTIN_FS_HEX_DOF_FAST:    build_fs_hex_dof_fast(words); break;
+        case DW8_VK_BUILTIN_VS_PASSTHRU_RHW:    build_vs_passthru_rhw(words, fp16); break;
+        case DW8_VK_BUILTIN_VS_FULLSCREEN_QUAD: build_vs_fullscreen_or_stretch(words, false, fp16); break;
+        case DW8_VK_BUILTIN_VS_STRETCH_RECT:    build_vs_fullscreen_or_stretch(words, true, fp16); break;
+        case DW8_VK_BUILTIN_FS_BLIT_COPY:       build_fs_blit_copy(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_SGSR_V1_5TAP:    build_fs_sgsr_v1_5tap(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_NULL:            build_fs_null(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_VCOL:            build_fs_vcol(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_WHITE:           build_fs_white(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_LOCAL_COPY:      build_fs_local_copy(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_HEX_DOF_FAST:    build_fs_hex_dof_fast(words, fp16); break;
         case DW8_VK_BUILTIN_FS_SGSR2_CONVERT:   build_fs_sgsr2_convert(words); break;
-        case DW8_VK_BUILTIN_FS_SGSR2_UPSCALE:   build_fs_sgsr2_upscale(words); break;
-        case DW8_VK_BUILTIN_FS_FFP_MODULATE:    build_fs_ffp_modulate(words); break;
+        case DW8_VK_BUILTIN_FS_SGSR2_UPSCALE:   build_fs_sgsr2_upscale(words, fp16); break;
+        case DW8_VK_BUILTIN_FS_FFP_MODULATE:    build_fs_ffp_modulate(words, fp16); break;
         case DW8_VK_BUILTIN_FS_CAS:             build_fs_cas(words); break;
         case DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS:  build_fs_spatial_cr_cas(words); break;
         default: return -2;
@@ -3596,6 +3600,12 @@ extern "C" int dw8_vk_build_builtin_spv(dw8_vk_builtin_spv_kind_t kind,
     *out_words = heap;
     *out_word_count = static_cast<uint32_t>(words.size());
     return 0;
+}
+
+extern "C" int dw8_vk_build_builtin_spv(dw8_vk_builtin_spv_kind_t kind,
+                                        uint32_t **out_words,
+                                        uint32_t *out_word_count) {
+    return dw8_vk_build_builtin_spv_ex(kind, 0, out_words, out_word_count);
 }
 
 extern "C" void dw8_vk_free_shader_info(dw8_vk_shader_info_t *info) {

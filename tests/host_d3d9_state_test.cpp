@@ -1830,6 +1830,64 @@ int main(int argc, char **argv) {
         dw8_vk_set_gamma_ramp(0u, nullptr);
     }
 
+    /* Stage 1a: Pure FP32 default, P1-4 trimmed PS module cache & uploaded_mip_mask view clamp */
+    {
+        CHECK_M26B(dw8::vk::make_runtime_spv_options(false).disable_fp16 == 1,
+                   "Stage 1a pure FP32 default (disable_fp16 == 1)");
+
+        /* P1-4: position-only VS paired with PS reading texcoord0 -> trimmed PS cached */
+        constexpr uint32_t kVsPosOnly = 0x726B0101u;
+        constexpr uint32_t kPsNeedsUv = 0x726B0102u;
+        const uint32_t vs_pos_only[] = {
+            0xFFFE0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0), d3d_dst(1, 0),          /* dcl_position v0 */
+            d3d_op(0x001F, 2), d3d_dcl_usage(0, 0), d3d_dst(6, 0),          /* dcl_position o0 */
+            d3d_op(0x0001, 2), d3d_dst(6, 0), d3d_src(1, 0),                /* mov o0, v0 */
+            0x0000FFFFu
+        };
+        const uint32_t ps_needs_uv[] = {
+            0xFFFF0300u,
+            d3d_op(0x001F, 2), d3d_dcl_usage(5, 0), d3d_dst(1, 0),          /* dcl_texcoord0 v0 */
+            d3d_op(0x0001, 2), d3d_dst(8, 0), d3d_src(1, 0),                /* mov oC0, v0 */
+            0x0000FFFFu
+        };
+        CHECK_M26B(dw8_vk_create_shader(kVsPosOnly, vs_pos_only, static_cast<uint32_t>(sizeof(vs_pos_only) / 4u), 0) == 1 &&
+                   dw8_vk_create_shader(kPsNeedsUv, ps_needs_uv, static_cast<uint32_t>(sizeof(ps_needs_uv) / 4u), 1) == 1,
+                   "create Stage 1a P1-4 VS/PS");
+        dw8_vk_set_render_target(0u, 0u);
+        dw8_vk_set_depth_stencil(0u);
+        dw8_vk_set_vertex_decl(kVdeclPosUv);
+        dw8_vk_set_shader(kVsPosOnly, 0);
+        dw8_vk_set_shader(kPsNeedsUv, 1);
+        dw8_vk_begin_scene();
+        draw_quad_ndc(-0.5f, -0.5f, 0.5f, 0.5f);
+        dw8_vk_end_scene();
+        auto pit = b.shaders.find(kPsNeedsUv);
+        CHECK_M26B(pit != b.shaders.end() && !pit->second.trimmed_ps_modules.empty(),
+                   "P1-4 lazily compiled and cached trimmed PS module");
+        dw8_vk_set_shader(0u, 0);
+        dw8_vk_set_shader(0u, 1);
+        dw8_vk_release_resource(kVsPosOnly);
+        dw8_vk_release_resource(kPsNeedsUv);
+
+        /* Mip view clamp: A8 (1B/px, no box-filter seeding) 8x8 with 3 levels */
+        constexpr uint32_t kMipTex = 0x726B0103u;
+        CHECK_M26B(dw8_vk_create_texture(kMipTex, 8u, 8u, 3u, 0u, 28u /* D3DFMT_A8 */, 0u) == 1,
+                   "create 8x8x3 D3DFMT_A8 texture for mip clamp test");
+        std::vector<uint8_t> m0(8 * 8, 0x80u), m1(4 * 4, 0xA0u), m2(2 * 2, 0xC0u);
+        auto mit = b.textures.find(kMipTex);
+        CHECK_M26B(mit != b.textures.end() && mit->second.active_view_levels == 1u,
+                   "initial mip view clamped to 1 before upload");
+        CHECK_M26B(dw8_vk_upload_texture_level(kMipTex, 0u, m0.data(), 8u, 8u, 8u, 28u) == 1, "upload mip 0");
+        CHECK_M26B(b.textures[kMipTex].active_view_levels == 1u, "mip view stays 1 after level 0 only");
+        CHECK_M26B(dw8_vk_upload_texture_level(kMipTex, 2u, m2.data(), 2u, 2u, 2u, 28u) == 1, "upload mip 2 (gap)");
+        CHECK_M26B(b.textures[kMipTex].active_view_levels == 1u, "mip view stays 1 with gap at level 1");
+        CHECK_M26B(dw8_vk_upload_texture_level(kMipTex, 1u, m1.data(), 4u, 4u, 4u, 28u) == 1, "upload mip 1");
+        CHECK_M26B(b.textures[kMipTex].active_view_levels == 3u, "mip view expands to 3 once contiguous");
+        dw8_vk_release_resource(kMipTex);
+        std::printf("  [Stage 1a] pure_fp32_default=1 p14_trimmed_ps=OK mip_view_clamp=1->1->1->3\n");
+    }
+
     const uint64_t vuids = dw8_vk_get_vuid_count();
     dw8_vk_telemetry_t tel{};
     dw8_vk_get_frame_telemetry(&tel);

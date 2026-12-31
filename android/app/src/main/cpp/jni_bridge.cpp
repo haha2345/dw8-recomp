@@ -1370,19 +1370,27 @@ Java_com_dw8recomp_MainActivity_nativeSetSurface(
         }
     }
 
-    // Wait briefly for in-flight JNI begin/end_present callers, then release all locks
-    // before invoking surface_lease, Vulkan idle, or FAudio pause APIs.
+    // Exempt watchdog before waiting for in-flight presents, then perform a bounded
+    // safe drain so we never tear down prev_win underneath an active Present call.
+    dw8_watchdog_set_exempt(DW8_WD_EXEMPT_SURFACE_LOST, 1);
     {
         std::unique_lock<std::mutex> surf_lk(g_surface_mutex);
         g_surface_alive.store(false, std::memory_order_release);
         g_surface_ready = false;
         g_surface_cv.notify_all();
-        const bool drained = g_surface_cv.wait_for(
+        const bool fast_drained = g_surface_cv.wait_for(
             surf_lk, std::chrono::milliseconds(15),
             [] { return g_active_presents == 0; });
-        if (!drained) {
-            DW8_JNI_LOGW("nativeSetSurface: fast-drain 15ms elapsed with %u active present(s)",
+        if (!fast_drained) {
+            DW8_JNI_LOGW("nativeSetSurface: fast-drain 15ms elapsed with %u active present(s); waiting up to 2000ms",
                          g_active_presents);
+            const bool safe_drained = g_surface_cv.wait_for(
+                surf_lk, std::chrono::milliseconds(2000),
+                [] { return g_active_presents == 0; });
+            if (!safe_drained) {
+                DW8_JNI_LOGE("nativeSetSurface: safe-drain 2000ms timed out with %u active present(s) still running",
+                             g_active_presents);
+            }
         }
     }
 
