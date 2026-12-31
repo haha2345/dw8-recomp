@@ -19,6 +19,7 @@ format (`0xB7F49` = 753,481 bytes when `[0x00AAEFB8 + 0x44] == 0`):
          - `+0x218` (`12 B`,  90 bits):   Animals / Guardians (`L_007FE6A0`)
          - `+0x224` (`252 B`, 2000 bits): All 2000 Weapons in Gallery (`L_007FE620`)
          - `+0x320` (`12 B`,  80 bits):   Officer Bios (`L_007FE5A0`)
+         - `+0x32C` (`76 B`, 600 bits):   Story Stage Tree Unlock Bitmap (`L_00662DD0` / `L_00810410`)
          - `+0x7F0` (`128 B`, 1000 bits): Events / Cutscenes (`L_007FE1D0`)
          - `+0x870` (`128 B`, 1000 bits): All 110 BGM tracks (`L_007F6EB0`)
          - `+0x8F0` (`12 B`,  82 bits):   All 47 HD FMVs + Endings (`L_007FE150`)
@@ -304,6 +305,7 @@ def build_unlocked_100pct_plaintext() -> bytes:
     _set_bit_range_u32_bitmap(buf, g + 0x218, 90)    # All 90 Animals / Guardians (L_007FE6A0)
     _set_bit_range_u32_bitmap(buf, g + 0x224, 2000)  # All 2000 Weapons in Weapon Gallery (L_007FE620)
     _set_bit_range_u32_bitmap(buf, g + 0x320, 80)    # Officer Encyclopedia Bios (L_007FE5A0)
+    _set_bit_range_u32_bitmap(buf, g + 0x32C, 600)   # Story Stage Tree 600-bit unlock bitmap (L_00662DD0 / L_00810410)
     _set_bit_range_u32_bitmap(buf, g + 0x7F0, 1000)  # All Gallery Events / Cutscenes (L_007FE1D0)
     _set_bit_range_u32_bitmap(buf, g + 0x870, 1000)  # All 110 BGM Tracks (L_007F6EB0)
     _set_bit_range_u32_bitmap(buf, g + 0x8F0, 82)    # All 47 HD FMVs + Story/IF/XL Endings (L_007FE150)
@@ -397,12 +399,14 @@ def audit_plaintext_unlocks(plain: bytes) -> Dict[str, Any]:
     hd_fmv_bits_47 = _count_bits_u32_bitmap(plain, g + 0x8F0, 47)
     bgm_bits_110 = _count_bits_u32_bitmap(plain, g + 0x870, 110)
     weapon_gallery_2000 = _count_bits_u32_bitmap(plain, g + 0x224, 2000)
+    story_stage_tree_600 = _count_bits_u32_bitmap(plain, g + 0x32C, 600)
     events_1000 = _count_bits_u32_bitmap(plain, g + 0x7F0, 1000)
 
     return {
         "unlocked_playable_officers": unlocked_officers,
         "unlocked_npc_slots": npc_unlocked,
         "stage_unlock_bitmap_bits": stage_bits_600,
+        "story_stage_tree_bits": story_stage_tree_600,
         "cleared_stages_both_sides": cleared_stages,
         "story_factions_mask": f"0x{factions_mask & 0xFFFF:04X}",
         "owned_ex_weapon_categories": owned_ex_categories,
@@ -449,6 +453,7 @@ def verify_save_fixture(path: Path) -> Dict[str, Any]:
         "officers_82": unlocks["unlocked_playable_officers"] == 82,
         "npc_0": unlocks["unlocked_npc_slots"] == 0,
         "stage_bits_600": unlocks["stage_unlock_bitmap_bits"] == 600,
+        "story_stage_tree_600": unlocks["story_stage_tree_bits"] == 600,
         "cleared_stages_903": unlocks["cleared_stages_both_sides"] == 903,
         "story_factions_16": unlocks["story_factions_mask"] == "0xFFFF",
         "ex_weapons_82": unlocks["owned_ex_weapon_categories"] == 82,

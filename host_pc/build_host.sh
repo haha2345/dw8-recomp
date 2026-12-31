@@ -215,10 +215,14 @@ ${CC} ${CFLAGS} -funsigned-char ${LDFLAGS_GC} "${REPO_ROOT}/tools/sim/y700_twin_
     "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
     -o "${BUILD_DIR}/y700_twin_selftest" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
+LIFTED_WRAP_FLAGS="-Wl,--wrap=L_008AEFA0 -Wl,--wrap=L_008B0500 -Wl,--wrap=L_0086BBF0 -Wl,--wrap=L_0086BAF0 -Wl,--wrap=L_0086BA50 -Wl,--wrap=L_0083B450 -Wl,--wrap=L_008B8410 -Wl,--wrap=L_008B8C00 -Wl,--wrap=L_0086BC90 -Wl,--wrap=L_008A89A0"
+if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
+    LIFTED_WRAP_FLAGS="${LIFTED_WRAP_FLAGS} -Wl,--wrap=L_00901580"
+fi
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
 if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
-    ${CC} ${CFLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_OBJ} \
+    ${CC} ${CFLAGS} ${LDFLAGS_GC} ${LIFTED_WRAP_FLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_OBJ} \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
         -o "${BUILD_DIR}/dw8_host" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
@@ -277,7 +281,7 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
             ${CC} ${FULL_C_FLAGS} -c "${REPO_ROOT}/host_pc/dw8_combat_bot.c" -o "${BUILD_DIR}/obj_full/dw8_combat_bot.c.o"
             HOST_DET_FULL_OBJ="${BUILD_DIR}/obj_full/dw8_det_runtime.c.o ${BUILD_DIR}/obj_full/dw8_mem_scan.c.o ${BUILD_DIR}/obj_full/dw8_nav_bot.c.o ${BUILD_DIR}/obj_full/dw8_test_bot.c.o ${BUILD_DIR}/obj_full/dw8_combat_bot.c.o"
         fi
-        ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_FULL_OBJ} \
+        ${CC} ${FULL_C_FLAGS} ${LDFLAGS_GC} ${LIFTED_WRAP_FLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_FULL_OBJ} \
             "${LIFTED_LIB}" \
             "${BUILD_DIR}/libdw8_runtime_full.a" \
             "${BUILD_DIR}/libdw8_debug_obs.a" \
@@ -322,7 +326,7 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
     fi
     # Force-pull archive members satisfying Phase A weak hooks from vk_adreno/shims
     PHASE_A_FORCE_SYMS="-Wl,-u,dw8_atomic_write_file -Wl,-u,dw8_android_acquire_window_for_present -Wl,-u,dw8_watchdog_heartbeat -Wl,-u,dw8_crash_register_vk_breadcrumbs -Wl,-u,dw8_hitch_record"
-    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} -rdynamic ${PHASE_A_FORCE_SYMS} "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_Y700_OBJ} \
+    ${CC} ${Y700_C_FLAGS} ${LDFLAGS_GC} ${LIFTED_WRAP_FLAGS} -rdynamic ${PHASE_A_FORCE_SYMS} "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_Y700_OBJ} \
         "${LIFTED_LIB}" \
         "${BUILD_DIR}/libdw8_runtime_y700.a" \
         "${BUILD_DIR}/libdw8_debug_obs.a" \

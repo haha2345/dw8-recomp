@@ -1327,6 +1327,7 @@ void destroy_device_objects(AdrenoBackend &b, bool keep_cpu_shadows) {
         if (f.render_done != VK_NULL_HANDLE) b.vk.pfn_vkDestroySemaphore(b.device, f.render_done, nullptr);
         if (f.in_flight != VK_NULL_HANDLE) b.vk.pfn_vkDestroyFence(b.device, f.in_flight, nullptr);
         if (f.cmd_pool != VK_NULL_HANDLE) b.vk.pfn_vkDestroyCommandPool(b.device, f.cmd_pool, nullptr);
+        f.retired_cmds.clear();
         f.dyn_ubo_buf = VK_NULL_HANDLE;
         f.dyn_ubo_mem = VK_NULL_HANDLE;
         f.img_avail = VK_NULL_HANDLE;
@@ -2474,6 +2475,26 @@ void destroy_texture_obj(AdrenoBackend &b, TextureObj &t) {
     t.color_dirty_x1 = 0;
     t.color_dirty_y1 = 0;
     t.color_copy_dirty = 1;
+    for (uint32_t fi = 0; fi < DW8_VK_MAX_FRAMES_IN_FLIGHT; ++fi) {
+        if (t.rb_ptr[fi] != nullptr && t.rb_mem[fi] != VK_NULL_HANDLE && b.vk.pfn_vkUnmapMemory) {
+            b.vk.pfn_vkUnmapMemory(b.device, t.rb_mem[fi]);
+        }
+        t.rb_ptr[fi] = nullptr;
+        if (t.rb_buf[fi] != VK_NULL_HANDLE && b.vk.pfn_vkDestroyBuffer) {
+            b.vk.pfn_vkDestroyBuffer(b.device, t.rb_buf[fi], nullptr);
+            t.rb_buf[fi] = VK_NULL_HANDLE;
+        }
+        if (t.rb_mem[fi] != VK_NULL_HANDLE && b.vk.pfn_vkFreeMemory) {
+            b.vk.pfn_vkFreeMemory(b.device, t.rb_mem[fi], nullptr);
+            t.rb_mem[fi] = VK_NULL_HANDLE;
+        }
+        t.rb_slot_valid[fi] = 0u;
+    }
+    t.rb_cap = 0u;
+    t.rb_auto_stage = 0u;
+    t.rb_dirty_in_open_cmd = 0u;
+    t.rb_latest_submitted_slot = -1;
+    t.rb_latest_completed_slot = -1;
     if (t.sample_view != VK_NULL_HANDLE && b.vk.pfn_vkDestroyImageView) {
         b.vk.pfn_vkDestroyImageView(b.device, t.sample_view, nullptr);
         t.sample_view = VK_NULL_HANDLE;
@@ -2497,6 +2518,12 @@ void destroy_texture_obj(AdrenoBackend &b, TextureObj &t) {
 }
 
 void flush_deferred_destroys(AdrenoBackend &b, FrameSync &fs) {
+    if (!fs.retired_cmds.empty() && fs.cmd_pool != VK_NULL_HANDLE && b.vk.pfn_vkFreeCommandBuffers) {
+        b.vk.pfn_vkFreeCommandBuffers(b.device, fs.cmd_pool,
+                                      static_cast<uint32_t>(fs.retired_cmds.size()),
+                                      fs.retired_cmds.data());
+    }
+    fs.retired_cmds.clear();
     for (VkImageView iv : fs.deferred_views) {
         if (iv != VK_NULL_HANDLE && b.vk.pfn_vkDestroyImageView) {
             b.vk.pfn_vkDestroyImageView(b.device, iv, nullptr);
@@ -3941,7 +3968,12 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
                             }
                         }
                         for (uint32_t k = 0; k < cnt; ++k) {
-                            const PsoKey &pk = manifest_keys[k];
+                            PsoKey pk = manifest_keys[k];
+                            if (b.sim_mode && hdr[1] == DW8_VK_DRIVER_VERSION && drv_ver != DW8_VK_DRIVER_VERSION &&
+                                pk.depth_format == static_cast<uint32_t>(VK_FORMAT_D24_UNORM_S8_UINT) &&
+                                b.depth_vk_fmt != VK_FORMAT_D24_UNORM_S8_UINT) {
+                                pk.depth_format = static_cast<uint32_t>(b.depth_vk_fmt);
+                            }
                             auto &vattrs = manifest_attrs[k];
                             for (size_t ai = 0; ai < vattrs.size(); ++ai) {
                                 if (vattrs[ai].stream >= 4u) continue;

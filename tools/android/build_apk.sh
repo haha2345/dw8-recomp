@@ -467,6 +467,16 @@ else
     "$CLANG_CXX" -static $ISA_BASE_FLAGS $PGO_LTO "$PGO_GEN_FLAG" \
         -Wl,--build-id=sha1 \
         -Wl,--gc-sections \
+        -Wl,--wrap=L_008AEFA0 \
+        -Wl,--wrap=L_008B0500 \
+        -Wl,--wrap=L_0086BBF0 \
+        -Wl,--wrap=L_0086BAF0 \
+        -Wl,--wrap=L_0086BA50 \
+        -Wl,--wrap=L_0083B450 \
+        -Wl,--wrap=L_008B8410 \
+        -Wl,--wrap=L_008B8C00 \
+        -Wl,--wrap=L_0086BC90 \
+        -Wl,--wrap=L_008A89A0 \
         -Wl,--start-group "$BUILD_ROOT/libdw8_lifted_arm64_pgo.a" "$PGO_RT_LIB" -Wl,--end-group \
         -static-libstdc++ -lz -lm -ldl \
         -o "$PGO_HARNESS_BIN"
@@ -554,7 +564,7 @@ BOLT_LOG_PATH="$CMAKE_DIR/bolt.log"
 FDATA_PATH="$PGO_DIR/dw8_recomp.fdata"
 if [[ "$ENABLE_BOLT" == "1" ]]; then
     echo "[4/8] Generating BOLT .fdata and running llvm-bolt (mode=$EFFECTIVE_BOLT_MODE) on libdw8recomp.so..."
-    if ! "$READELF_BIN" -S "$CMAKE_DIR/libdw8recomp.so.prebolt" | grep -q '\.rela\.text'; then
+    if ! (set +o pipefail; "$READELF_BIN" -S "$CMAKE_DIR/libdw8recomp.so.prebolt" | grep -q '\.rela\.text'); then
         echo "[ERR] .rela.text section missing in libdw8recomp.so.prebolt (-Wl,--emit-relocs required for BOLT)"
         exit 1
     fi
@@ -576,7 +586,7 @@ if [[ "$ENABLE_BOLT" == "1" ]]; then
     )
     if [[ "$EFFECTIVE_BOLT_MODE" == "functions" ]]; then
         # NDK 28 (LLVM 19) uses boolean --icf / --icf=1; LLVM 20+ uses --icf=safe.
-        if "$BOLT_BIN" --help-hidden 2>&1 | grep -q -- '--icf=<value>'; then
+        if (set +o pipefail; "$BOLT_BIN" --help-hidden 2>&1 | grep -q -- '--icf=<value>'); then
             BOLT_ARGS+=(--icf=safe)
         else
             BOLT_ARGS+=(--icf=1)
@@ -1180,12 +1190,12 @@ fi
 
 APK_LIST="$(unzip -l "$OUT_APK")"
 for entry in "${REQUIRED_ENTRIES[@]}"; do
-    if ! printf '%s\n' "$APK_LIST" | grep -q "[[:space:]]${entry}$"; then
+    if ! (set +o pipefail; printf '%s\n' "$APK_LIST" | grep -q "[[:space:]]${entry}$"); then
         echo "[ERR] Missing expected APK entry: $entry"
         exit 1
     fi
 done
-if printf '%s\n' "$APK_LIST" | grep -qiE "turnip|libdxvk_d3d9|libhook_impl|adrenotools|Launch\.exe|LINKDATA|\.dpk|\.bin$"; then
+if (set +o pipefail; printf '%s\n' "$APK_LIST" | grep -qiE "turnip|libdxvk_d3d9|libhook_impl|adrenotools|Launch\.exe|LINKDATA|\.dpk|\.bin$"); then
     echo "[ERR] Forbidden RP6/Turnip/DXVK or commercial game asset found in APK!"
     exit 1
 fi

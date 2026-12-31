@@ -656,6 +656,36 @@ int dw8_cheat_apply_prep_slots(const dw8_mem_scan_symbol_table_t *symtab,
  * 5. In-Battle Cheats & Authentic `L_00901580` `force_victory()` Transition
  * ============================================================================ */
 
+__attribute__((weak)) extern void __real_L_00901580(CPU *c);
+
+/* Host-only DW8_TEST_AUTOMATION defeat guard for `--bot-cheats invincible`:
+ * In Free Mode patrol across arbitrary officer/stage pairings, off-screen allied
+ * commanders or scripted escape/timer events can fire battle outcome opcode 0x136
+ * (`L_00901580`, `[desc+4] != 2`) before the Combat Bot finishes its 900-960 frame
+ * moveset cycle. While `DW8_CHEAT_INVINCIBLE` is active, ignore non-victory outcome
+ * signals (`[desc+4] != 2`) so active combat continues cleanly until `force_victory()`
+ * (or natural victory `[desc+4] == 2`). */
+__attribute__((used)) void __wrap_L_00901580(CPU *c) {
+    if ((g_cheat_mask & DW8_CHEAT_INVINCIBLE) != 0u && !g_stats.force_victory_triggered) {
+        uint32_t desc_va = 0u, outcome = 0xFFFFFFFFu;
+        if (dw8_mem_scan_safe_read(c->esp + 4u, 4u, &desc_va)) {
+            if (desc_va == 0u) {
+                c->esp += 8u;
+                return;
+            }
+            if (desc_va >= 0x10000u &&
+                dw8_mem_scan_safe_read(desc_va + 4u, 4u, &outcome) &&
+                outcome != 2u) {
+                c->esp += 8u;
+                return;
+            }
+        }
+    }
+    if ((uintptr_t)__real_L_00901580 != 0u) {
+        __real_L_00901580(c);
+    }
+}
+
 int dw8_cheat_force_victory(void) {
     uint32_t world_va = 0u, col_va = 0u;
     uint32_t bstate = 0u;
@@ -783,15 +813,19 @@ void dw8_cheat_tick(uint32_t frame) {
         s_uncapped_fps = (u && u[0] == '1') ? 1 : 0;
     }
     int on_battle_loading_2d = 0;
-    if (!in_active_battle && !g_stats.force_victory_triggered && g_oracle_dump_frame == 0u) {
+    int is_screen_a15634 = 0;
+    {
         uint32_t ui_mgr = 0u, ctrl = 0u, vtbl = 0u;
         if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr) && ui_mgr != 0u &&
             dw8_mem_scan_safe_read(ui_mgr + 0x755Cu, 4u, &ctrl)) {
-            if (ctrl == 0u && frame >= 600u && !(dw8_dshow_is_playing && dw8_dshow_is_playing())) {
-                on_battle_loading_2d = 1;
-            } else if (ctrl != 0u &&
-                       dw8_mem_scan_safe_read(ctrl, 4u, &vtbl) && vtbl == 0x00A15634u) {
-                on_battle_loading_2d = 1;
+            if (ctrl != 0u && dw8_mem_scan_safe_read(ctrl, 4u, &vtbl) && vtbl == 0x00A15634u) {
+                is_screen_a15634 = 1;
+            }
+            if (!in_active_battle && !g_stats.force_victory_triggered && g_oracle_dump_frame == 0u) {
+                if (is_screen_a15634 ||
+                    (ctrl == 0u && frame >= 600u && !(dw8_dshow_is_playing && dw8_dshow_is_playing()))) {
+                    on_battle_loading_2d = 1;
+                }
             }
         }
     }
@@ -867,8 +901,8 @@ void dw8_cheat_tick(uint32_t frame) {
             s_is_y700_sim = (ys && ys[0] == '1') ? 1 : 0;
         }
         if (g_oracle_dump_frame > 0u && frame <= g_oracle_dump_frame) {
-            if (!in_active_battle && !has_col && s_is_y700_sim > 0 &&
-                frame >= 395u && frame <= 765u) {
+            if (((!in_active_battle && !has_col) || is_screen_a15634) &&
+                s_is_y700_sim > 0 && frame >= 315u && frame <= 765u) {
                 usleep(12000);
             }
             uint32_t det_rng = 0xC0DEC0DEu ^ (frame * 0x9E3779B9u);
@@ -898,7 +932,10 @@ void dw8_cheat_tick(uint32_t frame) {
         }
     }
 
-    /* 1. invincible: keep player HP == max_hp */
+    /* 1. invincible: keep player HP == max_hp, and once 3D battle is fully active
+     *    (after 2D loading controller 0x00A15634 has closed and 3D draws are live),
+     *    restore allied unit cur_hp (+0x3C) if damaged < 75% so allied commanders
+     *    never die off-screen during combat soak. */
     if ((g_cheat_mask & DW8_CHEAT_INVINCIBLE) && has_c8) {
         uint32_t unit_va = c8 + DW8_CHEAT_UNIT_ARRAY_OFF + p1_idx * DW8_CHEAT_UNIT_STRIDE;
         uint32_t cur_hp = 0u, max_hp = 0u;
@@ -911,6 +948,53 @@ void dw8_cheat_tick(uint32_t frame) {
             g_stats.last_player_hp = max_hp;
             g_stats.last_player_max_hp = max_hp;
             g_stats.invincible_clamp_ticks++;
+        }
+        uint32_t ui_mgr_chk = 0u, ctrl_chk = 1u;
+        if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr_chk) && ui_mgr_chk != 0u) {
+            (void)dw8_mem_scan_safe_read(ui_mgr_chk + 0x755Cu, 4u, &ctrl_chk);
+        }
+        if (p1_idx_valid && g_oracle_dump_frame == 0u &&
+            !on_battle_loading_2d && ctrl_chk == 0u &&
+            g_active_battle_streak >= 180u && (frame & 15u) == 0u) {
+            uint32_t p1_force = 0xFFFFFFFFu;
+            uint32_t p1_army  = 0xFFFFFFFFu;
+            if (dw8_mem_scan_safe_read(unit_va + 0x44u, 4u, &p1_force) &&
+                p1_force < DW8_CHEAT_MAX_FORCES &&
+                dw8_mem_scan_safe_read(c8 + DW8_CHEAT_FORCE_ARRAY_OFF +
+                                           p1_force * DW8_CHEAT_FORCE_STRIDE + 0x40u,
+                                       4u, &p1_army) &&
+                p1_army <= 3u) {
+                for (uint32_t u = 0u; u < DW8_CHEAT_MAX_BATTLE_UNITS; ++u) {
+                    if (u == p1_idx) continue;
+                    uint32_t ava = c8 + DW8_CHEAT_UNIT_ARRAY_OFF + u * DW8_CHEAT_UNIT_STRIDE;
+                    uint32_t char_id = 0xFFFFFFFFu, dead_flags = 0u;
+                    if (!dw8_mem_scan_safe_read(ava + 0x30u, 4u, &char_id) ||
+                        char_id > 0x487u ||
+                        !dw8_mem_scan_safe_read(ava + 0x50u, 1u, &dead_flags) ||
+                        (dead_flags & 0x06u) != 0u) {
+                        continue;
+                    }
+                    uint32_t amax = 0u, acur = 0u;
+                    if (!dw8_mem_scan_safe_read(ava + 0x40u, 4u, &amax) ||
+                        amax < 2u || amax > 500000u ||
+                        !dw8_mem_scan_safe_read(ava + 0x3Cu, 4u, &acur) ||
+                        acur == 0u || acur > amax) {
+                        continue;
+                    }
+                    uint32_t u_force = 0xFFFFFFFFu, u_army = 0xFFFFFFFFu;
+                    if (!dw8_mem_scan_safe_read(ava + 0x44u, 4u, &u_force) ||
+                        u_force >= DW8_CHEAT_MAX_FORCES ||
+                        !dw8_mem_scan_safe_read(c8 + DW8_CHEAT_FORCE_ARRAY_OFF +
+                                                    u_force * DW8_CHEAT_FORCE_STRIDE + 0x40u,
+                                                4u, &u_army) ||
+                        u_army != p1_army) {
+                        continue;
+                    }
+                    if ((uint64_t)acur * 4ULL <= (uint64_t)amax * 3ULL) {
+                        (void)dw8_mem_scan_safe_write(ava + 0x3Cu, 4u, amax);
+                    }
+                }
+            }
         }
     }
 

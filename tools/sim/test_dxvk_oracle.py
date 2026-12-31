@@ -179,6 +179,43 @@ class TestDxvkOracleFaultInjection(unittest.TestCase):
             res = json.loads(proc.stdout)
             self.assertEqual(res["verdict"], "RESOLUTION_MISMATCH")
 
+    def test_small_3x3_corrupt_cluster_on_flat_sky_still_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ref = _make_clean_scene(1920, 1200)
+            bad = ref.copy()
+            bad[64:67, 64:67, :] = 20  # 9-pixel (3x3) dark glitch cluster on bright sky
+            p1 = _save_png(ref, Path(td) / "ref.png")
+            p2 = _save_png(bad, Path(td) / "bad3x3.png")
+            rc, res = ora.compare_images(p1, p2)
+            self.assertEqual(rc, 1, res)
+            self.assertEqual(res["verdict"], "VISUAL_ARTIFACT_FAIL")
+            self.assertGreaterEqual(res["bad_patch_count"], 1)
+
+    def test_1px_black_crack_and_flat_sky_streak_still_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ref = _make_clean_scene(1920, 1200)
+            # (a) 1x10 pure-black crack even near an existing ridge -> MUST FAIL
+            ref_ridge = ref.copy()
+            ref_ridge[192:224, 296:328, :] = 42
+            ref_ridge[206, 309:312, :] = 83
+            ref_ridge[207, 296:312, :] = 56
+            bad_crack = ref_ridge.copy()
+            bad_crack[206, 299:309, :] = 6  # 1-px black seam crack (MAE < 2.5)
+            pr = _save_png(ref_ridge, Path(td) / "ref_ridge.png")
+            pc = _save_png(bad_crack, Path(td) / "bad_crack.png")
+            rc_c, res_c = ora.compare_images(pr, pc)
+            self.assertEqual(rc_c, 1, res_c)
+            self.assertEqual(res_c["verdict"], "VISUAL_ARTIFACT_FAIL")
+
+            # (b) 1x10 foreign streak on flat sky (MAE < 2.5, no existing edge in ref) -> MUST FAIL
+            bad_streak = ref.copy()
+            bad_streak[102, 100:110, :] = np.clip(ref[102, 100:110, :].astype(int) + 45, 0, 255).astype(np.uint8)
+            p1 = _save_png(ref, Path(td) / "ref_flat.png")
+            ps = _save_png(bad_streak, Path(td) / "bad_streak.png")
+            rc_s, res_s = ora.compare_images(p1, ps)
+            self.assertEqual(rc_s, 1, res_s)
+            self.assertEqual(res_s["verdict"], "VISUAL_ARTIFACT_FAIL")
+
 
 class TestDxvkOraclePositiveControl(unittest.TestCase):
     def test_identical_1200p_passes(self) -> None:
@@ -208,6 +245,37 @@ class TestDxvkOraclePositiveControl(unittest.TestCase):
             self.assertGreaterEqual(res["psnr_db"], 40.0)
             self.assertEqual(res["bad_patch_count"], 0)
 
+    def test_single_pixel_alphatest_leaf_edge_rounding_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ref = _make_clean_scene(1920, 1200)
+            # Binary alpha-test foliage tip on bright sky where 2 boundary pixels round by 1 sub-texel
+            ref[0:8, 0:6, :] = 22
+            test = ref.copy()
+            test[8, 2, :] = 22
+            test[7, 6, :] = 22
+            p1 = _save_png(ref, Path(td) / "ref_leaf.png")
+            p2 = _save_png(test, Path(td) / "test_leaf.png")
+            rc, res = ora.compare_images(p1, p2)
+            self.assertEqual(rc, 0, res)
+            self.assertEqual(res["verdict"], "PASS")
+            self.assertEqual(res["bad_patch_count"], 0)
+
+    def test_shallow_slope_subpixel_ridge_1px_shift_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ref = _make_dark_night_scene(1920, 1200)
+            # Shallow 1/12-slope lit ridge crossing y=414 between 4-bit Lavapipe & 8-bit GPU subpixel grids
+            ref[408:424, 1784:1800, :] = 42
+            ref[414, 1797:1800, :] = 83
+            ref[415, 1784:1800, :] = 56
+            test = ref.copy()
+            test[414, 1787:1797, :] = 75
+            p1 = _save_png(ref, Path(td) / "ref_subpx.png")
+            p2 = _save_png(test, Path(td) / "test_subpx.png")
+            rc, res = ora.compare_images(p1, p2)
+            self.assertEqual(rc, 0, res)
+            self.assertEqual(res["verdict"], "PASS")
+            self.assertEqual(res["bad_patch_count"], 0)
+
     def test_smooth_dark_night_scene_zero_false_positives(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             dark_p = _save_png(_make_dark_night_scene(1920, 1200), Path(td) / "night.png")
@@ -216,6 +284,16 @@ class TestDxvkOraclePositiveControl(unittest.TestCase):
             self.assertEqual(res["verdict"], "PASS")
             self.assertEqual(len(res["black_triangle_regions"]), 0)
             self.assertEqual(res["blocky_seam_count"], 0)
+
+            # 1-px D3D9 outer edge border line at x=0 adjacent to dark night grass (luma ~10 at x=4) is NOT a 2D triangle
+            night_3040 = _make_dark_night_scene(3040, 1904)
+            night_3040[1200:1660, 0, :] = 2
+            night_3040[1300:1360, 4, :] = 10
+            b_p = _save_png(night_3040, Path(td) / "night_3040_1px_border.png")
+            rc_b, res_b = ora.scan_single_image(b_p)
+            self.assertEqual(rc_b, 0, res_b)
+            self.assertEqual(res_b["verdict"], "PASS")
+            self.assertEqual(len(res_b["black_triangle_regions"]), 0)
 
 
 if __name__ == "__main__":

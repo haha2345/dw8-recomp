@@ -38,6 +38,7 @@ __attribute__((weak)) extern int dw8_combat_global_is_active(void);
 #define DW8_NAV_MAX_CANONICAL_OFFICER 82u
 #define DW8_NAV_WPN_INV_STRIDE        0x34u
 #define DW8_NAV_DEFAULT_SYMBOLS_PATH  "tests/fixtures/dw8_guest_symbols.json"
+#define DW8_NAV_SCREEN_STORY_STAGE_SEL 0x00A151F8u
 
 /* ============================================================================
  * 1. Goal & Verdict String Helpers
@@ -1032,6 +1033,100 @@ dw8_nav_verdict_t dw8_nav_bot_step(dw8_nav_bot_t *bot, uint32_t frame) {
                 bot->status.cursor_corrections++;
             }
             return DW8_NAV_VERDICT_IN_PROGRESS;
+        }
+    }
+
+    /* Priority 7c: Story Stage Select Grid & Play-Mode Popup (0x00A151F8, L_00747DD0 / L_00747780 / L_00747490)
+     * Entered directly by "Other" (他传, faction==4) Story Mode:
+     *   - [ctrl + 0x38C] == 0: 28-node stage grid ([ctrl + 0x384] slot, [ctrl + 0x368 + s] u8 unlocked,
+     *                          [ctrl + 0x20 + s*4] u32 stage_id).
+     *   - [ctrl + 0x38C] == 1: Play-Mode popup ([[ctrl + 0x10] + 0x24] cursor; slot 1 enters Officer Select
+     *                          without triggering overwrite-save confirmation dialog).
+     *   - [ctrl + 0x38C] == 3: Embedded Officer Select ([ctrl + 0x8660], vtable 0x00A1503C). */
+    if (obs.ui_screen_ok && obs.ui_screen_id == DW8_NAV_SCREEN_STORY_STAGE_SEL &&
+        (bot->cfg.goal == DW8_NAV_GOAL_STORY_BATTLE || bot->cfg.goal == DW8_NAV_GOAL_STORY_PREP)) {
+        uint32_t ui_mgr = 0u, ctrl = 0u, sub = 0u, wptr = 0u;
+        if (dw8_mem_scan_safe_read(0x00AC20BCu, 4u, &ui_mgr) && ui_mgr != 0u &&
+            dw8_mem_scan_safe_read(ui_mgr + 0x755Cu, 4u, &ctrl) && ctrl != 0u &&
+            dw8_mem_scan_safe_read(ctrl + 0x38Cu, 4u, &sub)) {
+            (void)dw8_mem_scan_safe_read(ctrl + 0x10u, 4u, &wptr);
+            if (sub == 0u) {
+                uint32_t cur_slot = 0u;
+                (void)dw8_mem_scan_safe_read(ctrl + 0x384u, 4u, &cur_slot);
+                uint32_t unlocked_slots[28];
+                uint32_t n_unlocked = 0u;
+                int exact_slot = -1;
+                for (uint32_t s = 0u; s < 28u; ++s) {
+                    uint32_t unl = 0u, stg = 0xFFFFFFFFu;
+                    if (dw8_mem_scan_safe_read(ctrl + 0x368u + s, 1u, &unl) && (unl & 0xFFu) != 0u) {
+                        unlocked_slots[n_unlocked++] = s;
+                        if (bot->cfg.prep.has_stage_id &&
+                            dw8_mem_scan_safe_read(ctrl + 0x20u + s * 4u, 4u, &stg) &&
+                            stg == bot->cfg.prep.stage_id && exact_slot < 0) {
+                            exact_slot = (int)s;
+                        }
+                    }
+                }
+                if (n_unlocked > 0u) {
+                    uint32_t target_slot = (exact_slot >= 0)
+                                               ? (uint32_t)exact_slot
+                                               : unlocked_slots[bot->cfg.prep.has_stage_id
+                                                                    ? (bot->cfg.prep.stage_id % n_unlocked)
+                                                                    : 0u];
+                    if (cur_slot != target_slot) {
+                        (void)dw8_mem_scan_safe_write(ctrl + 0x384u, 4u, target_slot);
+                        if (wptr != 0u) {
+                            (void)dw8_mem_scan_safe_write(wptr + 0x1Cu, 4u, target_slot);
+                        }
+                        cur_slot = target_slot;
+                    }
+                }
+                if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                            obs.ui_screen_id, cur_slot,
+                                            "story_stage_grid_confirm")) {
+                    bot->confirm_fires_on_screen = 0u;
+                }
+                return DW8_NAV_VERDICT_IN_PROGRESS;
+            }
+            if (sub == 1u) {
+                uint32_t pcur = 0u;
+                if (wptr != 0u) {
+                    (void)dw8_mem_scan_safe_read(wptr + 0x24u, 4u, &pcur);
+                }
+                if (pcur == 0u && bot->confirm_fires_on_screen == 0u) {
+                    if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_DOWN,
+                                                obs.ui_screen_id, pcur,
+                                                "story_stage_popup_select_free_play")) {
+                        bot->status.cursor_corrections++;
+                        bot->confirm_fires_on_screen = 1u;
+                    }
+                    return DW8_NAV_VERDICT_IN_PROGRESS;
+                }
+                if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                            obs.ui_screen_id, pcur,
+                                            "story_stage_popup_confirm")) {
+                    bot->confirm_fires_on_screen++;
+                }
+                return DW8_NAV_VERDICT_IN_PROGRESS;
+            }
+            if (sub == 3u) {
+                if (!bot->status.prep_slots_written && bot->cfg.prep.has_officer_id) {
+                    uint32_t eff_off = bot->cfg.prep.officer_id;
+                    if (bot->cfg.prep.has_weapon_0) {
+                        (void)write_officer_weapon_slot(&bot->symtab, eff_off, 0, bot->cfg.prep.weapon_id_0);
+                    }
+                    if (bot->cfg.prep.has_weapon_1) {
+                        (void)write_officer_weapon_slot(&bot->symtab, eff_off, 1, bot->cfg.prep.weapon_id_1);
+                    }
+                    bot->status.prep_slots_written = 1;
+                }
+                if (dw8_nav_bot_request_key(bot, frame, DW8_NAV_DIK_RETURN,
+                                            obs.ui_screen_id, obs.menu_cursor,
+                                            "story_officer_select_confirm")) {
+                    bot->confirm_fires_on_screen++;
+                }
+                return DW8_NAV_VERDICT_IN_PROGRESS;
+            }
         }
     }
 

@@ -106,6 +106,9 @@ int dw8_vk_set_depth_stencil(uint32_t ds_surf_id);
 int dw8_vk_stretch_rect(uint32_t src_surf_id, const int32_t *src_rect,
                         uint32_t dst_surf_id, const int32_t *dst_rect,
                         uint32_t filter);
+int dw8_vk_get_render_target_data(uint32_t rt_surf_id, void *dst_pixels,
+                                  uint32_t dst_pitch, uint32_t dst_w,
+                                  uint32_t dst_h, uint32_t dst_d3d_fmt);
 int dw8_vk_color_fill(uint32_t dst_surf_id, const int32_t *rect, uint32_t color_argb);
 int dw8_vk_set_viewport(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                         float min_z, float max_z);

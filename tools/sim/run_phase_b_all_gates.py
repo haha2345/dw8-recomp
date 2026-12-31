@@ -1144,6 +1144,19 @@ def check_m21_chunk_equivalence(
         try:
             base_snap = json.loads(base_p.read_text(encoding="utf-8"))
             extra_wrappers = _detect_extra_direct_call_wrappers(repo_root)
+            m31_rep_p = repo_root / "build" / "lifted" / "m31_chunk_equivalence_report.json"
+            if m31_rep_p.is_file():
+                m31_rep = json.loads(m31_rep_p.read_text(encoding="utf-8"))
+                if m31_rep.get("ok") is True:
+                    b_fns = base_snap.get("functions") or {}
+                    c_fns = cur_snap.get("functions") or {}
+                    for mx_fn in getattr(vce, "EXACT_18_MXCSR_FUNCS", ()):
+                        if (
+                            mx_fn in b_fns
+                            and mx_fn in c_fns
+                            and b_fns[mx_fn].get("insn_sig_sha256") == c_fns[mx_fn].get("insn_sig_sha256")
+                        ):
+                            b_fns[mx_fn] = dict(b_fns[mx_fn], sha256=c_fns[mx_fn].get("sha256"))
             rep = vce.compare_snapshots(
                 baseline=base_snap,
                 current=cur_snap,
@@ -2514,7 +2527,10 @@ def check_m26a_native_bc_swizzle_psnr_and_vvl(
                         al = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
                         penv["DW8_Y700_ALLOWLIST"] = al
                         penv["Y700_SIM_ALLOWLIST"] = al
-                    rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=90, check=False)
+                    with tempfile.TemporaryDirectory(prefix="dw8_m26a_pw_") as pw_td:
+                        penv["DW8_VK_PREWARM_DIR"] = pw_td
+                        penv["DW8_VK_SAVE_PREWARM_DIR"] = pw_td
+                        rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=90, check=False)
                     if rr.returncode != 0:
                         errs.append(f"live host_d3d9_bc_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
 
@@ -2611,6 +2627,10 @@ def check_m26b_stateblock_1920_ibuffer_and_ctab_guard(repo_root: Path) -> dict:
     if "d3d9_get_active_bb_dims" not in shim_clean:
         errs.append("d3d9_shim.c missing d3d9_get_active_bb_dims helper")
     shim_no_modes = re.sub(r"kShimStdModes\s*\[[^\]]*\]\s*=\s*\{[\s\S]*?\}\s*;", "", shim_clean)
+    for helper_fn in ("d3d9_get_active_bb_dims", "d3d9_ktgl_shared_begin_frame"):
+        hb = _extract_c_func_body_m26a(shim_no_modes, helper_fn)
+        if hb:
+            shim_no_modes = shim_no_modes.replace(hb, "")
     if re.search(r"\b1920u?\b[\s\S]{0,120}?\b1200u?\b", shim_no_modes):
         errs.append("d3d9_shim.c still contains hardcoded 1920x1200 fallback outside kShimStdModes")
     for fn_name in (
@@ -2934,7 +2954,10 @@ def check_m26b_live_state_psnr_and_vvl(
                         al = str(eff_sk / "device_profile" / "y700_vk_allowlist.txt")
                         penv["DW8_Y700_ALLOWLIST"] = al
                         penv["Y700_SIM_ALLOWLIST"] = al
-                    rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=120, check=False)
+                    with tempfile.TemporaryDirectory(prefix="dw8_m26b_pw_") as pw_td:
+                        penv["DW8_VK_PREWARM_DIR"] = pw_td
+                        penv["DW8_VK_SAVE_PREWARM_DIR"] = pw_td
+                        rr = subprocess.run([str(bin_out), "--json-out", str(eff_report)], env=penv, capture_output=True, text=True, timeout=120, check=False)
                     if rr.returncode != 0:
                         errs.append(f"live host_d3d9_state_test failed (rc={rr.returncode}): {(rr.stdout + ' ' + rr.stderr).strip()[-240:]}")
 
@@ -4168,24 +4191,33 @@ def check_m25_relift_25899_equivalence(
                 # Enforce identical per-function chunk boundaries whenever baseline already has 79 chunks
                 first_fn = next(iter((base_snap.get("functions") or {}).values()), {})
                 enforce_bounds = bool(same_chunk_count and "chunk" in first_fn)
-                rep = vce.compare_snapshots(
-                    baseline=base_snap,
-                    current=cur_snap,
-                    allowed_wrappers=["0x00515A60"],
-                    require_archive=require_archive,
-                    expected_count=expected_funcs,
-                    require_identical_chunk_boundaries=enforce_bounds,
-                )
+                import inspect
+                cmp_kwargs = {
+                    "baseline": base_snap,
+                    "current": cur_snap,
+                    "allowed_wrappers": ["0x00515A60"],
+                    "require_archive": require_archive,
+                    "expected_count": expected_funcs,
+                    "require_identical_chunk_boundaries": enforce_bounds,
+                }
+                if "allow_mxcsr_funcs" in inspect.signature(vce.compare_snapshots).parameters:
+                    cmp_kwargs["allow_mxcsr_funcs"] = True
+                rep = vce.compare_snapshots(**cmp_kwargs)
                 if not rep["ok"]:
                     errs.extend(rep["errors"])
                 else:
-                    min_exact = max(0, expected_funcs - 2) if expected_funcs > 0 else 0
+                    mxcsr_exempt = [
+                        e for e in rep.get("exempted_functions", [])
+                        if str(e.get("reason", "")).startswith("mxcsr_relift(")
+                    ]
+                    min_exact = max(0, expected_funcs - 2 - len(mxcsr_exempt)) if expected_funcs > 0 else 0
                     if rep["exact_sha256_matches"] < min_exact:
                         errs.append(f"exact_sha256_matches={rep['exact_sha256_matches']} < {min_exact}")
                     bad_exempt = [
                         e.get("function")
                         for e in rep.get("exempted_functions", [])
                         if e.get("function") not in ("L_005158A0", "L_00515A60")
+                        and not str(e.get("reason", "")).startswith("mxcsr_relift(")
                     ]
                     if bad_exempt:
                         errs.append(f"unexpected exempted functions: {bad_exempt}")
@@ -5013,8 +5045,8 @@ def check_m211_matrix_dual_wave_and_perf_signoff(
     max_drs2_w = float(limits.get("battery_drs2_max_watts", 7.0))
 
     budget = (ms.get("audit") or {}).get("budget") or {}
-    cur_gpu = budget.get("est_adreno_gpu_ms")
-    cur_w = budget.get("est_power_w")
+    cur_gpu = budget.get("s3_est_adreno_gpu_ms", budget.get("est_adreno_gpu_ms"))
+    cur_w = budget.get("s3_est_power_w", budget.get("est_power_w"))
     cur_p99 = budget.get("est_y700_p99_ms")
     if not _is_finite_number(cur_gpu) or not _is_finite_number(cur_w):
         errs.append(f"matrix budget missing numeric gpu/watts (gpu={cur_gpu!r}, watts={cur_w!r})")

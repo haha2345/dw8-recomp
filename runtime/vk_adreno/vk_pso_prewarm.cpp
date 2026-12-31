@@ -573,6 +573,12 @@ bool load_user_learned_psos(AdrenoBackend &b, const char *prewarm_dir,
             (ent.options_hash32 == 0u || ent.options_hash32 != expected_opt_hash32)) {
             continue;
         }
+        if (b.sim_mode && b.phys_props.driverVersion != DW8_VK_DRIVER_VERSION &&
+            (ent.key.depth_format == static_cast<uint32_t>(VK_FORMAT_D24_UNORM_S8_UINT) ||
+             ent.key.depth_format == static_cast<uint32_t>(VK_FORMAT_D32_SFLOAT_S8_UINT)) &&
+            ent.key.depth_format != static_cast<uint32_t>(b.depth_vk_fmt)) {
+            ent.key.depth_format = static_cast<uint32_t>(b.depth_vk_fmt);
+        }
         b.learned_pso_attrs[ent.key] = ent.attrs;
         auto pit = b.prewarm_pso_attrs.find(ent.key);
         if (pit == b.prewarm_pso_attrs.end()) {

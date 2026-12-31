@@ -1281,7 +1281,9 @@ dw8_combat_verdict_t dw8_combat_bot_step(dw8_combat_bot_t *bot, uint32_t frame) 
             }
             if (!obs.in_active_battle) {
                 /* Nav reached 3D world, skip any remaining intro briefing until bstate == 6 */
-                if (obs.dshow_playing || obs.world_3d_ready) {
+                if (obs.ui_screen_ok && obs.ui_screen_id == 0x00A1A95Cu) {
+                    (void)results_press_key(bot, &obs, DW8_COMBAT_DIK_ESCAPE, "wait_battle_unpause");
+                } else if (obs.dshow_playing || obs.world_3d_ready) {
                     uint8_t sk = (bot->results_press_seq % 2u == 0u)
                                      ? DW8_COMBAT_DIK_SPACE
                                      : DW8_COMBAT_DIK_RETURN;
@@ -1354,7 +1356,9 @@ dw8_combat_verdict_t dw8_combat_bot_step(dw8_combat_bot_t *bot, uint32_t frame) 
             }
             if (!obs.in_active_battle) {
                 release_all_combat_inputs(bot);
-                if (obs.world_3d_ready) {
+                if (obs.ui_screen_ok && obs.ui_screen_id == 0x00A1A95Cu) {
+                    (void)results_press_key(bot, &obs, DW8_COMBAT_DIK_ESCAPE, "mid_battle_unpause");
+                } else if (obs.world_3d_ready) {
                     (void)results_press_key(bot, &obs, DW8_COMBAT_DIK_SPACE, "mid_battle_event_skip");
                 }
                 return DW8_COMBAT_VERDICT_IN_PROGRESS;

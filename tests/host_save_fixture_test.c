@@ -155,10 +155,11 @@ static void test_save_fixture_decrypt_and_100pct_unlocks(const char *fixture_pat
     assert(ex_cats == 82u);
     assert(count_plain_u32_bits(plain, 0x0000F1u + 0x224u, 2000u) == 2000u);
 
-    /* 4. 47/47 HD Gallery FMVs (82/82 movies) + 110/110 BGM */
+    /* 4. 47/47 HD Gallery FMVs (82/82 movies) + 110/110 BGM + 600/600 Story Stage Tree bits */
     assert(count_plain_u32_bits(plain, 0x0000F1u + 0x8F0u, 47u) == 47u);
     assert(count_plain_u32_bits(plain, 0x0000F1u + 0x8F0u, 82u) == 82u);
     assert(count_plain_u32_bits(plain, 0x0000F1u + 0x870u, 110u) == 110u);
+    assert(count_plain_u32_bits(plain, 0x0000F1u + 0x32Cu, 600u) == 600u);
 
     free(plain);
     free(raw);

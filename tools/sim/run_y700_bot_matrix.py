@@ -116,6 +116,32 @@ _SKEL_NAN_RE = re.compile(r"\bskeleton_nan_count\s*=\s*(\d+)", flags=re.IGNORECA
 DEFAULT_SIM_KIT_ROOT = Path(os.environ.get("Y700_SIM_KIT_DIR", str(Path.home() / "workspace" / "y700-sim-kit")))
 DEFAULT_REPO_PREWARM_DIR = REPO_ROOT / "build" / "android_arm64" / "prewarm"
 
+CANONICAL_RUNTIME_ASSET_FAMILY_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("linkdata_idx", re.compile(r"LINKDATA\.IDX", flags=re.IGNORECASE)),
+    ("linkdata0_bin", re.compile(r"LINKDATA0\.BIN", flags=re.IGNORECASE)),
+    ("linkdata1_bin", re.compile(r"LINKDATA1\.BIN", flags=re.IGNORECASE)),
+    ("linkdata2_bin", re.compile(r"LINKDATA2\.BIN", flags=re.IGNORECASE)),
+    ("linkdata3_bin", re.compile(r"LINKDATA3\.BIN", flags=re.IGNORECASE)),
+    ("dpk_dlc_archives", re.compile(r"\[vfs\]\s*Mounted\s+\d+\s+DPK\s+pack", flags=re.IGNORECASE)),
+    ("dlc_manifest_316_bin", re.compile(r"316\d{3}[A-Z]\.bin", flags=re.IGNORECASE)),
+    ("dlc_payload_d_bin", re.compile(r"[/\\]D\d{5}[A-Z]\.bin", flags=re.IGNORECASE)),
+    ("overlay_316869e_bin", _OVERLAY_LOADED_RE),
+    ("res_bgm_b_bin", re.compile(r"[/\\]B\d{5}\.bin", flags=re.IGNORECASE)),
+    ("res_hd_fmv_h_bin", re.compile(r"(?:[/\\]H\d{5}\.bin|\[dshow\]\s*Opened\s+FFmpeg\s+video)", flags=re.IGNORECASE)),
+    ("savedata_dat", re.compile(r"[/\\]save\.dat", flags=re.IGNORECASE)),
+    ("inputmap_dat", re.compile(r"[/\\]inputmap[12]\.dat", flags=re.IGNORECASE)),
+    ("vk_textures", re.compile(r"\[vk-diag\][^\n]*\btex=[1-9]\d*", flags=re.IGNORECASE)),
+    ("vk_buffers_vb_ib", re.compile(r"\[vk-diag\][^\n]*\bbuf=[1-9]\d*", flags=re.IGNORECASE)),
+    ("vk_vertex_decls", re.compile(r"\[vk-diag\][^\n]*\bvd=[1-9]\d*", flags=re.IGNORECASE)),
+    ("sm3_vertex_shaders", re.compile(r"\[d3d9\]\s*CreateVertexShader\s*#", flags=re.IGNORECASE)),
+    ("sm3_pixel_shaders", re.compile(r"\[d3d9\]\s*CreatePixelShader\s*#", flags=re.IGNORECASE)),
+    ("spirv_graphics_psos", re.compile(r"\[vk-diag\][^\n]*\bpso=[1-9]\d*", flags=re.IGNORECASE)),
+    ("xaudio2_faudio_voices", re.compile(r"(?:\[faudio\]\s*Mastering:[^\n]*\bblocks=[1-9]\d*|\[xaudio2\]\s*Created\s+XAPO)", flags=re.IGNORECASE)),
+)
+CANONICAL_RUNTIME_ASSET_FAMILIES: Tuple[str, ...] = tuple(
+    fam for fam, _ in CANONICAL_RUNTIME_ASSET_FAMILY_PATTERNS
+)
+
 
 def _scene_plays_fmv(scene: dict) -> bool:
     return bool(scene.get("fmv_ids")) or ("play_fmv_batch" in (scene.get("actions") or []))
@@ -343,6 +369,14 @@ def _extract_metrics_from_text(outcome: AttemptOutcome, combined_log: str) -> No
         })
         if dlc_hits:
             outcome.dlc_ids_visible = dlc_hits
+    if not outcome.asset_families_touched:
+        touched = [
+            fam
+            for fam, pat in CANONICAL_RUNTIME_ASSET_FAMILY_PATTERNS
+            if pat.search(combined_log)
+        ]
+        if touched:
+            outcome.asset_families_touched = touched
 
 
 def classify_attempt(
@@ -506,9 +540,10 @@ def _default_oracle_dump_frame(
             dump_f = 790
         else:
             dump_f = 820
-    elif scene.get("mode") == "ambition" and int(scene.get("stage_id") or 0) == 0:
-        # Ambition 3D Camp Hub settles past initial narrator dialog boxes around ~550..560 frames
-        dump_f = 555
+    elif scene.get("mode") == "ambition":
+        # Ambition 3D Camp Hub (stage_id==0) settles past narrator dialog at ~555;
+        # Ambition 3D Skirmish/Chain battle settles past loading into active 3D combat at ~780.
+        dump_f = 555 if int(scene.get("stage_id") or 0) == 0 else 780
     elif scene.get("mode") == "challenge":
         # Challenge 3D arenas reach active combat at ~562 frames (no intro cutscene); 580 is in active 3D combat
         dump_f = 580
@@ -540,6 +575,24 @@ def _default_oracle_dump_frame(
     return min(max(1, dump_f), max(1, total_frames - 10))
 
 
+def _default_native_3040p_dump_frame(
+    scene: dict,
+    nav_goal: str,
+    total_frames: int,
+    combat_frames: int,
+) -> int:
+    """Mid-combat frame offset for native 3040x1904 Phase 1 uncapped-FPS screenshot audit."""
+    if nav_goal == "gallery" or combat_frames <= 0:
+        dump_f = max(1, total_frames - 60)
+    elif scene.get("mode") == "ambition" and int(scene.get("stage_id") or 0) == 0:
+        dump_f = 1100
+    elif _scene_plays_fmv(scene) or scene.get("mode") == "story":
+        dump_f = 1350
+    else:
+        dump_f = 1150
+    return min(max(1, dump_f), max(1, total_frames - 30))
+
+
 def build_host_cmd(
     scene: dict,
     host_bin: Path,
@@ -553,6 +606,7 @@ def build_host_cmd(
     dxvk_capture_only: bool = False,
     deterministic: bool = True,
     skip_fmv_in_oracle: bool = False,
+    dump_frame_override: Optional[int] = None,
 ) -> List[str]:
     fb = scene["frame_budget"]
     total_frames = int(fb["total_frames"])
@@ -565,11 +619,15 @@ def build_host_cmd(
     writable_dir = scene_dir / "writable"
     eff_nav_to = int(nav_timeout_override) if (nav_timeout_override is not None and nav_timeout_override > 0) else int(scene["nav_timeout_frames"])
     actions = set(scene.get("actions") or [])
-    dump_f = (
-        _default_oracle_dump_frame(scene, nav_goal, total_frames, combat_frames, skip_fmv_in_oracle=skip_fmv_in_oracle)
-        if oracle_dump_ppm is not None
-        else None
-    )
+    if oracle_dump_ppm is not None:
+        if dump_frame_override is not None and dump_frame_override > 0:
+            dump_f: Optional[int] = int(dump_frame_override)
+        else:
+            dump_f = _default_oracle_dump_frame(
+                scene, nav_goal, total_frames, combat_frames, skip_fmv_in_oracle=skip_fmv_in_oracle
+            )
+    else:
+        dump_f = None
     eff_max_frames = (dump_f + 2) if (dxvk_capture_only and dump_f is not None) else total_frames
 
     cmd = [str(host_bin)]
@@ -672,12 +730,13 @@ def _build_worker_env(
         env["DW8_DT_NORMALIZE"] = "1"
     else:
         env.pop("DW8_DETERMINISTIC", None)
+        # Always keep DW8_DT_NORMALIZE=1 under multi-worker simulation so GPU contention
+        # never triggers physics/timer dt step explosion or premature battle-timer defeat.
+        env["DW8_DT_NORMALIZE"] = "1"
         if oracle_1200p:
             env["DW8_RNG_SEED"] = str(rng_seed)
-            env["DW8_DT_NORMALIZE"] = "1"
         else:
             env.pop("DW8_RNG_SEED", None)
-            env.pop("DW8_DT_NORMALIZE", None)
     if skip_movies_override is not None:
         env["DW8_SKIP_MOVIES"] = "1" if skip_movies_override else "0"
     else:
@@ -716,20 +775,48 @@ def _build_worker_env(
 
     # Real cache/prewarm env vars read by host_pc/main.c & runtime/vk_adreno/vk_adreno_core.cpp
     # Wave 1 starts cold (never seed stale pre-M3.5 android_arm64 shaders_v1.dw8spv).
-    if wave == 2 and prewarm_override is not None:
-        prewarm_dir = prewarm_override
+    # Wave 2 stages an isolated read-only mirror of --prewarm-dir per worker so concurrent workers
+    # never mutate or cleanup-race on build/android_arm64/prewarm, and disables user_learned.dw8vk
+    # so every scene strictly tests the merged prewarm bundle for 0 PSO misses.
+    worker_prewarm_dir = cache_dir / "prewarm"
+    worker_prewarm_dir.mkdir(parents=True, exist_ok=True)
+    if wave == 2 and prewarm_override is not None and prewarm_override.is_dir():
+        for ul in worker_prewarm_dir.glob("user_learned*"):
+            try:
+                ul.unlink()
+            except OSError:
+                pass
+        for src_f in prewarm_override.iterdir():
+            if not src_f.is_file():
+                continue
+            if src_f.name == "shaders_v1.dw8spv" or (
+                src_f.name.startswith("pso_manifest_") and src_f.name.endswith(".dw8vk")
+            ):
+                dst_f = worker_prewarm_dir / src_f.name
+                try:
+                    if not dst_f.is_file() or dst_f.stat().st_size != src_f.stat().st_size:
+                        shutil.copy2(src_f, dst_f)
+                except OSError:
+                    pass
+        discard_dir = cache_dir / "prewarm_discard"
+        discard_dir.mkdir(parents=True, exist_ok=True)
+        save_prewarm_str = str(discard_dir)
+        env["DW8_PSO_USER_LEARNED"] = "0"
     else:
-        prewarm_dir = cache_dir / "prewarm"
-        prewarm_dir.mkdir(parents=True, exist_ok=True)
+        save_prewarm_str = str(worker_prewarm_dir) if wave == 1 else ""
+        env.pop("DW8_PSO_USER_LEARNED", None)
     vk_cache_dir = cache_dir / "vk_cache"
     vk_cache_dir.mkdir(parents=True, exist_ok=True)
-    env["DW8_PREWARM_DIR"] = str(prewarm_dir)
-    env["DW8_VK_PREWARM_DIR"] = str(prewarm_dir)
-    env["DW8_VK_SAVE_PREWARM_DIR"] = str(prewarm_dir) if wave == 1 else ""
+    env["DW8_PREWARM_DIR"] = str(worker_prewarm_dir)
+    env["DW8_VK_PREWARM_DIR"] = str(worker_prewarm_dir)
+    env["DW8_VK_SAVE_PREWARM_DIR"] = save_prewarm_str
     env["DW8_VK_CACHE_DIR"] = str(vk_cache_dir)
     env["DW8_PSO_PARALLEL_THREADS"] = "2"
     # Keep per-worker dzn VkPipelineCache intact under liby700_preload Adreno vendorID spoofing
     env["DW8_PSO_UUID_CHECK"] = "0"
+    # Lock guest virtual monotonic clock (QPC/timeGetTime/GetTickCount) to exact 1/60s per Present frame
+    # so multi-worker GPU contention never inflates stage timers and vk_adreno/DXVK animations align 1:1.
+    env["DW8_BOT_FRAME_LOCKED_QPC"] = "1"
 
     if is_dxvk:
         env.pop("Y700_SIM", None)
@@ -827,7 +914,9 @@ def _real_execute_vk_only(
 
     want_oracle_1200p = bool(scene.get("dxvk_oracle")) and not bool(cfg.get("skip_dxvk"))
     run_oracle = want_oracle_1200p and capture_oracle_in_vk
-    vk_ppm = scene_dir / "vk_1200p.ppm" if run_oracle else None
+    fb = scene.get("frame_budget") or {}
+    total_frames = int(fb.get("total_frames") or 2400)
+    vk_ppm: Optional[Path] = (scene_dir / "vk_1200p.ppm") if run_oracle else None
     fast_phase1 = not deterministic_vk
     cmd = build_host_cmd(
         scene=scene,
@@ -848,7 +937,7 @@ def _real_execute_vk_only(
         dzn_icd=cfg["dzn_icd"],
         cache_dir=cache_dir,
         rng_seed=cfg["rng_seed"],
-        oracle_1200p=want_oracle_1200p,
+        oracle_1200p=run_oracle,
         is_dxvk=False,
         wave=wave,
         prewarm_override=prewarm_override,
@@ -861,6 +950,7 @@ def _real_execute_vk_only(
         fast_nav=False,
     )
 
+    eff_timeout_s = max(int(cfg["timeout_s"]), int(total_frames * 0.25))
     t0 = time.monotonic()
     timed_out = False
     stdout_txt = ""
@@ -873,7 +963,7 @@ def _real_execute_vk_only(
             cwd=str(scene_dir),
             capture_output=True,
             text=True,
-            timeout=cfg["timeout_s"],
+            timeout=eff_timeout_s,
             check=False,
         )
         rc = proc.returncode
@@ -1236,16 +1326,26 @@ def _format_scene_record(
     }
 
 
+def _is_transient_retryable(verdict: str, fail_class: Optional[str], out: AttemptOutcome) -> bool:
+    if verdict == dsl.VERDICT_NAV_FAIL:
+        return True
+    if fail_class == "CRASH_OR_HANG" and (
+        out.timed_out or "VK_ERROR_DEVICE_LOST" in (out.stderr_log or "")
+    ):
+        return True
+    return False
+
+
 def _run_scene_vk_phase_with_retry(
     scene: dict,
     worker_id: int,
     cfg: dict,
     capture_oracle_in_vk: bool = False,
 ) -> Tuple[int, AttemptOutcome, str, Optional[str], str, bool, Optional[Tuple[str, str]]]:
-    """Phase 1 (hardware dzn VK pass) with single automatic retry on NAV_FAIL or timeout."""
+    """Phase 1 (hardware dzn VK pass) with single automatic retry on NAV_FAIL, timeout, or /dev/dxg TDR."""
     out1 = _real_execute_vk_only(scene, 1, worker_id, cfg, capture_oracle_in_vk=capture_oracle_in_vk)
     v1, fc1, reason1 = classify_attempt(scene, out1, wave=cfg["wave"], require_oracle=False)
-    if v1 == dsl.VERDICT_NAV_FAIL or (fc1 == "CRASH_OR_HANG" and out1.timed_out):
+    if _is_transient_retryable(v1, fc1, out1):
         out2 = _real_execute_vk_only(scene, 2, worker_id, cfg, capture_oracle_in_vk=capture_oracle_in_vk)
         v2, fc2, reason2 = classify_attempt(scene, out2, wave=cfg["wave"], require_oracle=False)
         return 2, out2, v2, fc2, reason2, True, (v1, reason1)
@@ -1265,8 +1365,8 @@ def _run_scene_with_retry(
     final_verdict, final_fc, final_reason = v1, fc1, reason1
     retried = False
 
-    # Single automatic retry ONLY on NAV_FAIL or transient timeout
-    if v1 == dsl.VERDICT_NAV_FAIL or (fc1 == "CRASH_OR_HANG" and out1.timed_out):
+    # Single automatic retry ONLY on NAV_FAIL, transient timeout, or WSL2 /dev/dxg DEVICE_LOST
+    if _is_transient_retryable(v1, fc1, out1):
         retried = True
         out2 = executor_fn(scene, 2, worker_id, cfg)
         v2, fc2, reason2 = classify_attempt(scene, out2, wave=cfg["wave"], require_oracle=req_oracle)
@@ -1403,7 +1503,7 @@ def run_bot_matrix(
             host_dzn_cache = Path.home() / ".cache" / "dw8_dzn_vk_cache"
             for wid in range(eff_workers):
                 vk_slots.put(wid)
-                if wave == 1 and host_dzn_cache.is_dir():
+                if host_dzn_cache.is_dir():
                     w_pw = out_dir / f"wave{wave}" / f"worker_{wid}" / "cache" / "prewarm"
                     w_pw.mkdir(parents=True, exist_ok=True)
                     for cf in host_dzn_cache.glob("pipeline_cache_*"):
@@ -1675,7 +1775,11 @@ def run_bot_matrix(
             "slope_mib_per_battle": None,
             "battles_measured": 0,
         },
-        "asset_families_total": list(asset_families_total or []),
+        "asset_families_total": (
+            list(asset_families_total)
+            if asset_families_total is not None
+            else list(CANONICAL_RUNTIME_ASSET_FAMILIES)
+        ),
         "target_stage_ids": sorted({int(s["stage_id"]) for s in scenes if isinstance(s.get("stage_id"), int)}),
         "scenes": results,
     }

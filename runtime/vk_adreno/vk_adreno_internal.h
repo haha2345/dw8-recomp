@@ -629,6 +629,17 @@ struct TextureObj {
     int32_t  color_dirty_y1 = 0;
     uint8_t  color_copy_dirty = 1;
     uint8_t  _pad_ccopy[3] = {};
+    /* Double-buffered HOST_VISIBLE|HOST_COHERENT readback slots for D3D9 GetRenderTargetData
+     * (e.g. 1x1 R32F HDR luminance auto-exposure & SH lightprobes) */
+    VkBuffer rb_buf[DW8_VK_MAX_FRAMES_IN_FLIGHT] = {};
+    VkDeviceMemory rb_mem[DW8_VK_MAX_FRAMES_IN_FLIGHT] = {};
+    void    *rb_ptr[DW8_VK_MAX_FRAMES_IN_FLIGHT] = {};
+    uint32_t rb_cap = 0;
+    uint8_t  rb_auto_stage = 0;
+    uint8_t  rb_dirty_in_open_cmd = 0;
+    uint8_t  rb_slot_valid[DW8_VK_MAX_FRAMES_IN_FLIGHT] = {};
+    int8_t   rb_latest_submitted_slot = -1;
+    int8_t   rb_latest_completed_slot = -1;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     int      is_rt = 0;
     int      is_depth = 0;
@@ -718,6 +729,7 @@ struct OverflowDynBuf {
 struct FrameSync {
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> retired_cmds;
     VkFence in_flight = VK_NULL_HANDLE;
     VkSemaphore img_avail = VK_NULL_HANDLE;
     VkSemaphore render_done = VK_NULL_HANDLE;

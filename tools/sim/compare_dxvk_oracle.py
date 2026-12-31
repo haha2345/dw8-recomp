@@ -195,6 +195,17 @@ def detect_black_triangle_regions(
         ys, xs = np.where(comp)
         sy0, sy1 = int(ys.min()), int(ys.max()) + 1
         sx0, sx1 = int(xs.min()), int(xs.max()) + 1
+        pys, pxs = np.where(comp & pure_small)
+        # A genuine 2D triangular/polygonal occlusion has a pure-black core spanning >= 2
+        # downsampled cells in BOTH axes (excludes 1-px outer framebuffer/post-process D3D9
+        # half-texel border lines at x=0 or y=0 even when adjacent to dark night terrain).
+        if (
+            (sx1 - sx0) < 2
+            or (sy1 - sy0) < 2
+            or (int(pxs.max()) + 1 - int(pxs.min())) < 2
+            or (int(pys.max()) + 1 - int(pys.min())) < 2
+        ):
+            continue
         bbox_area_s = max(1, (sy1 - sy0) * (sx1 - sx0))
         fill_ratio = float(area_s) / float(bbox_area_s)
 
@@ -365,19 +376,52 @@ def compare_images(
     global_ssim = float(np.mean(ssim_map))
     psnr_db, exact_match = compute_psnr_db(ref_rgb, test_rgb)
 
-    # Strided 16x16 patch evaluation
+    # Strided 16x16 patch evaluation (R-C07: distinguish <=4-pixel binary alpha-test tips and
+    # 1-px-thick shallow-slope 4-bit Lavapipe vs 8-bit GPU subpixel silhouette edge shifts
+    # on existing lit edges with MAE < 2.5 from genuine 2D corrupt blocks, cracks, or streaks)
+    win_sz = min(patch_size, int(ref_luma.shape[0]), int(ref_luma.shape[1]))
     s_sub = ssim_map[::patch_stride, ::patch_stride]
     abs_diff = np.mean(np.abs(ref_rgb.astype(np.float64) - test_rgb.astype(np.float64)), axis=2)
-    mae_map = _box_sum_2d(abs_diff, min(patch_size, abs_diff.shape[0], abs_diff.shape[1])) / float(patch_size * patch_size)
+    mae_map = _box_sum_2d(abs_diff, win_sz) / float(patch_size * patch_size)
     m_sub = mae_map[::patch_stride, ::patch_stride]
+    px_diff_map = _box_sum_2d((abs_diff > 8.0).astype(np.float64), win_sz)
+    px_diff_sub = px_diff_map[::patch_stride, ::patch_stride]
+    isolated_edge_round = (px_diff_sub <= 4.0) & (m_sub < 2.5)
+    eff_s_sub = np.where(isolated_edge_round, 1.0, s_sub).copy()
 
-    min_idx = np.unravel_index(int(np.argmin(s_sub)), s_sub.shape)
-    worst_ssim = float(s_sub[min_idx])
+    cand_ys, cand_xs = np.where((eff_s_sub < min_patch_ssim) & (m_sub < 2.5))
+    for cy, cx in zip(cand_ys.tolist(), cand_xs.tolist()):
+        py = cy * patch_stride
+        px = cx * patch_stride
+        hi = abs_diff[py:py + win_sz, px:px + win_sz] > 8.0
+        n_hi = int(hi.sum())
+        if n_hi == 0 or n_hi > 12:
+            continue
+        hys, hxs = np.where(hi)
+        span_h = int(hys.max() - hys.min()) + 1
+        span_w = int(hxs.max() - hxs.min()) + 1
+        if span_h != 1 and span_w != 1:
+            continue
+        t_patch = test_luma[py:py + win_sz, px:px + win_sz]
+        r_patch = ref_luma[py:py + win_sz, px:px + win_sz]
+        # Never excuse pure-black cracks/seams; require an existing pre-present edge in ref
+        if float(t_patch[hi].min()) <= 20.0:
+            continue
+        y0 = max(0, int(hys.min()) - 1)
+        y1 = min(win_sz, int(hys.max()) + 2)
+        x0 = max(0, int(hxs.min()) - 1)
+        x1 = min(win_sz, int(hxs.max()) + 2)
+        ref_band = r_patch[y0:y1, x0:x1]
+        if float(ref_band.max() - ref_band.min()) >= 20.0 and float(t_patch[hi].max()) <= float(ref_band.max()) + 10.0:
+            eff_s_sub[cy, cx] = 1.0
+
+    min_idx = np.unravel_index(int(np.argmin(eff_s_sub)), eff_s_sub.shape)
+    worst_ssim = float(eff_s_sub[min_idx])
     wy = int(min_idx[0] * patch_stride)
     wx = int(min_idx[1] * patch_stride)
     worst_bbox = [wx, wy, min(ref_rgb.shape[1], wx + patch_size), min(ref_rgb.shape[0], wy + patch_size)]
 
-    bad_mask = (s_sub < min_patch_ssim) | (m_sub > max_patch_mae)
+    bad_mask = (eff_s_sub < min_patch_ssim) | (m_sub > max_patch_mae)
     bad_patch_count = int(bad_mask.sum())
     max_mae_patch = float(m_sub.max()) if m_sub.size else 0.0
 

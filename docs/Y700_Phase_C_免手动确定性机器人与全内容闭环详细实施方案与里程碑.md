@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **基线与铁律（v1.0 Final — 已合入红队 `RT-C01..11`）**
-> - **状态**：🟢 **v1.0 已批准定版（`M3.0`–`M3.12` 共 `13` 项，已闭环 `Gemini Neon (High)` 11 项挑刺，`D-19..23` 已锁）**；细则与台账见 **[附录 08](specs/08_phase_c_technical_appendix.md)**。
+> - **状态**：✅ **已完成全绿签核（`M3.0`–`M3.12` `13 / 13 PASS`，三阶段 verdict 全绿，`build_id=71666523`，放行 `Gate-HW0`）**；细则见 **[附录 08](specs/08_phase_c_technical_appendix.md)**。
 > - **基线**：`y700-phase-b` **`HEAD = fdba8747a46cb3761b5d59f5374cfa0af43ee293`**；Phase A `32/32`+B **`48/48` PASS**（`build_id=f1819a62`，`80` TU；`S3` `46.75ms`/`gpu=12.95ms`/`8.59W`、`DRS2=6.725W`、`W2 pso_misses=0`，`.dw8spv v2` `1,044` 条 `0x35B791AB`，`"D8V2"` `225` PSO）。
 > - **分支与仿真（`D-08`）**：`M3.0` 从含 `fdba8747` 与定稿的最新 `HEAD` 切 `y700-phase-c`（`y700-phase-c-base`）；100% WSL2（`ext4`+`Xvfb :99` `3040x1904x24`+`DW8_Canonical`+`VVL`+`dzn`+`DXVK`+`qemu-aarch64`）闭环；门禁必过**故障注入（100% 拦）+ 正向对照（0 误杀）**。
 > - **路由**：[总控索引](Y700_商业上线差距审计与超越级全内容闭环实施方案.md) ｜ [Phase A](Y700_Phase_A_止血与可信观测详细实施方案与里程碑.md) ｜ [Phase B](Y700_Phase_B_核心体验正确性与编译提速详细实施方案与里程碑.md) ｜ [02a](specs/02a_gaps_p0_p1.md) ｜ [05](specs/05_sim_matrix_and_auto_bot_pipeline.md) ｜ [07](specs/07_phase_b_technical_appendix.md) ｜ **[附录 08](specs/08_phase_c_technical_appendix.md)**
@@ -85,7 +85,7 @@
   - **边界**：新 `tools/sim/{compute_coverage_ledger,gen_nightly_report,test_coverage_and_report}.py`。
   - **DoD**：产 `coverage_ledger.json`（离线 `100%`；运行期 `Stages 100%`、`Officers 82/82`、`Weapons 82/82`、`316869E.bin` 简中+`DLC 21/21` 可见、`资产族>=95%`+未绑 shader 归因）；产零外链 `nightly_report.html`（退化表、`SSIM<0.985`/坏块画廊、`FLAKY` 与 `.zip` 直链）；**双盲**：删 1 武将或 1 DLC 100% 拦。
 
-- [ ] **`M3.12`：全矩阵 `~280` 场景 W1→W2 零 Miss 收口、双 APK 与总签核（总收口）**
+- [x] **`M3.12`：全矩阵 `~280` 场景 W1→W2 零 Miss 收口、双 APK 与总签核（总收口）** *(✅ W1 280/280+50 DXVK `0.9983`, `1037` `spirv-val=0`/`861` PSO, W2 67/67 `0` miss, 双 APK `71666523`/`912ff7e6`, A32/B48/C26 全绿)*
   - **边界**：更新 `build/android_arm64/prewarm/*`、`phase_{a,b,c}_gate_verdict.json`、`coverage_ledger.json`、`nightly_report.html`、`build/symbols/<build-id>/*`、`m164b/*`。
   - **DoD**：6 并发（`<6 h`）跑 `~280` 场景 W1→重生成 `.dw8spv v2`（过 `spirv-val`）+`"D8V2"` `.dw8vk`→W2 热验：**`NAV_FAIL==0`、产品 `FAIL==0`、W2 `pso_misses==0`、`VUID==0`、`sim_viol==0`**，`quick 24`+`nightly ~40–60` 代表集（含 `NEW-C01`/赤壁/樊城/虎牢/2P）1:1 对 DXVK **`SSIM>=0.985` / `PSNR>=35.0 dB`** 且 `3040×1904` 坏块 `0`；`DW8_REGEN_PGO=1` 出双 APK 刷 [run_arm64_qemu_test.sh](../tools/android/run_arm64_qemu_test.sh) `m164b`，过 `check_x28_abi.py`、[check_jni_exports.py](../tools/android/check_jni_exports.py)、`check_arm64_isa.sh`、零测试符号、签名与 [check_docs_links.py](../tools/docs/check_docs_links.py) `0` 断链；三份 verdict 全 `overall_pass: true`，放行 **`Gate-HW0`**。
 

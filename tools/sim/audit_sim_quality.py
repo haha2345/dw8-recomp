@@ -1256,6 +1256,28 @@ def compute_y700_budget_model(
     drs_active_any = any((lg.get("drs_level") or 0) > 0 for lg in all_logs)
     is_native_3040 = (eff_3d_w == 3040 and eff_3d_h == 1904 and not drs_active_any)
 
+    s3_metric_logs = [
+        lg for lg in metric_logs
+        if _match_shard_key(lg.get("file", "")) == "S3_XLCombat_VCOMP4"
+    ]
+    if s3_metric_logs:
+        s3_draws = max(
+            max((lg["peak_draws"] for lg in s3_metric_logs), default=0),
+            max((lg["last_frame_draws"] for lg in s3_metric_logs), default=0),
+        )
+        s3_ib = max((lg.get("active_ib", 0) for lg in s3_metric_logs), default=0)
+        s3_fk = s3_draws / 1000.0
+        s3_ik = s3_ib / 1000.0
+        if len(gw) == 4 and len(ww) == 4:
+            s3_est_gpu_ms = max(0.0, gw[0] + gw[1] * mpix_3d + gw[2] * s3_fk + gw[3] * s3_ik)
+            s3_est_power_w = max(0.0, ww[0] + ww[1] * mpix_3d + ww[2] * s3_fk + ww[3] * s3_est_gpu_ms)
+        else:
+            s3_est_gpu_ms = max(0.0, gw[0] + gw[1] * s3_fk + gw[2] * s3_ik)
+            s3_est_power_w = max(0.0, ww[0] + ww[1] * s3_fk + ww[2] * s3_ik)
+    else:
+        s3_est_gpu_ms = est_adreno_gpu_ms
+        s3_est_power_w = est_power_w
+
     if est_power_w >= max_power_w:
         if phase_a_baseline_path and is_native_3040:
             try:
@@ -1269,26 +1291,28 @@ def compute_y700_budget_model(
                 max_gpu_pct = float(lim.get("pred_y700_gpu_ms_max_pct", 2.0))
                 watts_cap = base_watts * (1.0 + max_watts_pct / 100.0)
                 gpu_cap = base_gpu_ms * (1.0 + max_gpu_pct / 100.0)
-                watts_delta_pct = ((est_power_w - base_watts) / max(1e-6, base_watts)) * 100.0
-                gpu_delta_pct = ((est_adreno_gpu_ms - base_gpu_ms) / max(1e-6, base_gpu_ms)) * 100.0
+                cmp_gpu_ms = s3_est_gpu_ms
+                cmp_power_w = s3_est_power_w
+                watts_delta_pct = ((cmp_power_w - base_watts) / max(1e-6, base_watts)) * 100.0
+                gpu_delta_pct = ((cmp_gpu_ms - base_gpu_ms) / max(1e-6, base_gpu_ms)) * 100.0
                 exceeded = False
-                if est_power_w > watts_cap:
+                if cmp_power_w > watts_cap:
                     reasons.append(
-                        f"est_power_w={est_power_w:.2f}W > baseline+tol={watts_cap:.2f}W "
+                        f"est_power_w={cmp_power_w:.2f}W > baseline+tol={watts_cap:.2f}W "
                         f"(baseline={base_watts:.2f}W, delta={watts_delta_pct:+.2f}% > +{max_watts_pct:.1f}%)"
                     )
                     exceeded = True
-                if est_adreno_gpu_ms > gpu_cap:
+                if cmp_gpu_ms > gpu_cap:
                     reasons.append(
-                        f"est_adreno_gpu_ms={est_adreno_gpu_ms:.2f}ms > baseline+tol={gpu_cap:.2f}ms "
+                        f"est_adreno_gpu_ms={cmp_gpu_ms:.2f}ms > baseline+tol={gpu_cap:.2f}ms "
                         f"(baseline={base_gpu_ms:.2f}ms, delta={gpu_delta_pct:+.2f}% > +{max_gpu_pct:.1f}%)"
                     )
                     exceeded = True
                 if not exceeded:
                     power_warnings.append(
-                        f"Native 3040x1904 est_power_w={est_power_w:.2f}W exceeds {max_power_w:.2f}W Phase B-E budget "
-                        f"(M1.0.3 registered risk; M1.8.1 baseline={base_watts:.2f}W, delta={watts_delta_pct:+.2f}% <= +{max_watts_pct:.1f}% PASS; "
-                        f"gpu={est_adreno_gpu_ms:.2f}ms vs {base_gpu_ms:.2f}ms delta={gpu_delta_pct:+.2f}% <= +{max_gpu_pct:.1f}% PASS; "
+                        f"Native 3040x1904 est_power_w={est_power_w:.2f}W (S3={cmp_power_w:.2f}W) exceeds {max_power_w:.2f}W Phase B-E budget "
+                        f"(M1.0.3 registered risk; M1.8.1 S3 baseline={base_watts:.2f}W, delta={watts_delta_pct:+.2f}% <= +{max_watts_pct:.1f}% PASS; "
+                        f"gpu={cmp_gpu_ms:.2f}ms vs {base_gpu_ms:.2f}ms delta={gpu_delta_pct:+.2f}% <= +{max_gpu_pct:.1f}% PASS; "
                         f"scheduled for Phase B/E Eco 60Hz + DRS + Tile/FDM)"
                     )
             except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
@@ -1322,8 +1346,10 @@ def compute_y700_budget_model(
         "est_dram_bw_gbs": round(est_dram_bw_gbs, 2),
         "est_oryon_cpu_ms": round(est_oryon_cpu_ms, 2),
         "est_adreno_gpu_ms": round(est_adreno_gpu_ms, 2),
+        "s3_est_adreno_gpu_ms": round(s3_est_gpu_ms, 2),
         "est_y700_p99_ms": round(est_y700_p99_ms, 2),
         "est_power_w": round(est_power_w, 2),
+        "s3_est_power_w": round(s3_est_power_w, 2),
         "vuid_total": total_vuid,
         "sim_viol_total": total_sim_viol,
         "warm_pso_misses": warm_pso_misses,

@@ -367,6 +367,36 @@ class TestBotMatrixRunnerDoubleBlind(unittest.TestCase):
             self.assertEqual(env_s3b["DW8_KTGL_FORCE_OMP"], "1")
             self.assertEqual(env_s3b["OMP_NUM_THREADS"], "1")
 
+            # Verify Wave 2 isolates --prewarm-dir read-only per worker and disables user_learned.dw8vk
+            ro_pw = Path(td2) / "ro_prewarm"
+            ro_pw.mkdir(parents=True, exist_ok=True)
+            (ro_pw / "shaders_v1.dw8spv").write_bytes(b"8SPV_MOCK")
+            (ro_pw / "pso_manifest_0x8034A01F.dw8vk").write_bytes(b"D8V2_MOCK")
+            env_w2 = bm._build_worker_env(
+                scene=sc,
+                display=":99",
+                dzn_icd=None,
+                cache_dir=Path(td2) / "w2_cache",
+                rng_seed="0xC0DEC0DE",
+                oracle_1200p=False,
+                is_dxvk=False,
+                wave=2,
+                prewarm_override=ro_pw,
+            )
+            self.assertEqual(env_w2["DW8_VK_OUT_W"], "3040")
+            self.assertEqual(env_w2["DW8_VK_OUT_H"], "1904")
+            self.assertEqual(env_w2["DW8_PSO_USER_LEARNED"], "0")
+            self.assertNotEqual(Path(env_w2["DW8_VK_PREWARM_DIR"]), ro_pw)
+            self.assertNotEqual(Path(env_w2["DW8_VK_SAVE_PREWARM_DIR"]), ro_pw)
+            self.assertTrue((Path(env_w2["DW8_VK_PREWARM_DIR"]) / "shaders_v1.dw8spv").is_file())
+            self.assertTrue((Path(env_w2["DW8_VK_PREWARM_DIR"]) / "pso_manifest_0x8034A01F.dw8vk").is_file())
+
+        # Verify canonical runtime asset family extraction (fail-closed on empty log, 20/20 on full log)
+        empty_out = bm.AttemptOutcome(returncode=0, timed_out=False, elapsed_s=0.1)
+        bm._extract_metrics_from_text(empty_out, "")
+        self.assertEqual(empty_out.asset_families_touched, [])
+        self.assertEqual(len(bm.CANONICAL_RUNTIME_ASSET_FAMILIES), 20)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

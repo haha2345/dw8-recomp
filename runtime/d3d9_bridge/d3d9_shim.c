@@ -4061,6 +4061,33 @@ static void dev_GetRenderTargetData(CPU *c) {
         DW8_RET_STDCALL(c, 3, dw8_dxvk_dev_get_render_target_data(DW8_ARG(c, 0), DW8_ARG(c, 1), DW8_ARG(c, 2)));
         return;
     }
+#elif defined(DW8_ENABLE_VK_ADRENO)
+    if (dw8_vk_active_fast()) {
+        uint32_t rt_va = DW8_ARG(c, 1), dst_va = DW8_ARG(c, 2);
+        if (is_valid_guest_com_va_c(dst_va) &&
+            (rt_va == g_vk_backbuf_surf_va || is_valid_guest_com_va_c(rt_va))) {
+            uint32_t rt_id = vk_resolve_surface_id(rt_va, 0);
+            uint32_t w = rd32(dst_va + 0x0Cu);
+            uint32_t h = rd32(dst_va + 0x10u);
+            uint32_t fmt = rd32(dst_va + 0x14u);
+            uint32_t eff_fmt = fmt ? fmt : 21u;
+            uint32_t eff_w = w ? w : 64u;
+            uint32_t eff_h = h ? h : 64u;
+            uint32_t pitch = 0u;
+            uint32_t sz = d3d9_calc_safe_lock_bytes(eff_fmt, eff_w, eff_h, &pitch);
+            uint32_t buf = rd32(dst_va + 0x04u);
+            uint32_t old_sz = rd32(dst_va + 0x08u);
+            if (!buf || old_sz < sz) {
+                if (buf) dw8_heap_free(buf);
+                buf = dw8_heap_alloc(sz, 1);
+                wr32(dst_va + 0x04u, buf);
+                wr32(dst_va + 0x08u, sz);
+            }
+            if (buf && w > 0u && h > 0u && pitch > 0u) {
+                dw8_vk_get_render_target_data(rt_id, DW8_PTR(buf), pitch, w, h, eff_fmt);
+            }
+        }
+    }
 #endif
     DW8_RET_STDCALL(c, 3, DW8_S_OK);
 }

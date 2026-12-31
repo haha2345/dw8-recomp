@@ -220,10 +220,20 @@ if(DW8_BUILD_HOST_PC)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
+        set(_DW8_WPN_WRAP_OPTS
+            "-Wl,--wrap=L_008AEFA0" "-Wl,--wrap=L_008B0500"
+            "-Wl,--wrap=L_0086BBF0" "-Wl,--wrap=L_0086BAF0"
+            "-Wl,--wrap=L_0086BA50" "-Wl,--wrap=L_0083B450"
+            "-Wl,--wrap=L_008B8410" "-Wl,--wrap=L_008B8C00"
+            "-Wl,--wrap=L_0086BC90" "-Wl,--wrap=L_008A89A0"
+        )
+        if(_DW8_TEST_AUTOMATION_INT)
+            list(APPEND _DW8_WPN_WRAP_OPTS "-Wl,--wrap=L_00901580")
+        endif()
         add_executable(dw8_host host_pc/main.c ${_DW8_HOST_DET_SRCS})
         target_compile_definitions(dw8_host PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
         target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
-        target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic")
+        target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic" ${_DW8_WPN_WRAP_OPTS})
         target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime dw8_debug_obs)
 
         set(DW8_DXVK_X64_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/dxvk_native_x64")
@@ -290,7 +300,8 @@ if(DW8_BUILD_HOST_PC)
                 ${DW8_MOD_INCLUDE_DIRS}
             )
             target_compile_options(dw8_host_full PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-            target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib")
+            target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib"
+                ${_DW8_WPN_WRAP_OPTS})
             target_link_libraries(dw8_host_full PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
                 dw8_debug_obs
@@ -342,6 +353,7 @@ if(DW8_BUILD_HOST_PC)
             )
             target_compile_options(dw8_host_y700 PRIVATE -O3 -g -funsigned-char -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
             target_link_options(dw8_host_y700 PRIVATE "-Wl,--gc-sections" "-rdynamic"
+                ${_DW8_WPN_WRAP_OPTS}
                 "-Wl,-u,dw8_atomic_write_file"
                 "-Wl,-u,dw8_android_acquire_window_for_present"
                 "-Wl,-u,dw8_watchdog_heartbeat"

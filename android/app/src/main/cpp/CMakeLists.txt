@@ -291,6 +291,18 @@ if(DW8_LINK_LIFTED_ARCHIVE AND EXISTS "${DW8_LIFTED_ARCHIVE}")
     set_target_properties(dw8_lifted_arm64 PROPERTIES
         IMPORTED_LOCATION "${DW8_LIFTED_ARCHIVE}"
     )
+    target_link_options(dw8recomp PRIVATE
+        "-Wl,--wrap=L_008AEFA0"
+        "-Wl,--wrap=L_008B0500"
+        "-Wl,--wrap=L_0086BBF0"
+        "-Wl,--wrap=L_0086BAF0"
+        "-Wl,--wrap=L_0086BA50"
+        "-Wl,--wrap=L_0083B450"
+        "-Wl,--wrap=L_008B8410"
+        "-Wl,--wrap=L_008B8C00"
+        "-Wl,--wrap=L_0086BC90"
+        "-Wl,--wrap=L_008A89A0"
+    )
     target_link_libraries(dw8recomp PRIVATE dw8_lifted_arm64)
 else()
     message(WARNING "Lifted ARM64 archive not found at ${DW8_LIFTED_ARCHIVE}; "

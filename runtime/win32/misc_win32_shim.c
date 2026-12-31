@@ -349,6 +349,12 @@ static uint32_t g_dt_reset_gen = 1u;
 static _Thread_local uint32_t g_dt_tls_gen = 0u;
 static _Thread_local uint64_t g_dt_prev_raw_ns = 0ull;
 static _Thread_local uint64_t g_dt_prev_virt_ns = 0ull;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+static int                    g_dt_fl_inited = 0;
+static int                    g_dt_fl_enabled = 0;
+static pthread_t              g_dt_main_tid;
+static int                    g_dt_has_main_tid = 0;
+#endif
 
 static int reg_get_dt_normalize(void) {
     uint32_t dt_norm = 1u;
@@ -369,6 +375,16 @@ uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
     if (dw8_det_is_enabled && dw8_det_is_enabled()) {
         return raw_ns;
+    }
+    if (__atomic_load_n(&g_dt_fl_inited, __ATOMIC_ACQUIRE) == 0) {
+        const char *fl_env = getenv("DW8_BOT_FRAME_LOCKED_QPC");
+        int fl_en = (fl_env && fl_env[0] == '1' && fl_env[1] == '\0') ? 1 : 0;
+        pthread_mutex_lock(&g_dt_lock);
+        if (!g_dt_fl_inited) {
+            g_dt_fl_enabled = fl_en;
+            __atomic_store_n(&g_dt_fl_inited, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&g_dt_lock);
     }
 #endif
     int init_enabled = 1;
@@ -413,6 +429,22 @@ uint64_t dw8_dt_advance_monotonic_ns(uint64_t raw_ns) {
         delta_ns = 33333333ULL;
     }
     g_dt_prev_raw_ns = raw_ns;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    /* Under multi-worker bot simulation, clamp in-battle main-thread frame hitches > 16.67 ms to
+     * 16.67 ms (1/60s) instead of 33.3 ms (2/60s) so 4-6 concurrent GPU workers never advance stage
+     * timers at 2x speed, while never returning 0 on sub-frame spin-wait polls. */
+    if (g_dt_fl_enabled && delta_ns > 16666667ULL &&
+        __atomic_load_n(&g_dt_has_main_tid, __ATOMIC_ACQUIRE) != 0 &&
+        pthread_equal(pthread_self(), g_dt_main_tid) &&
+        dw8_mem_check_guest_range(0x00ABB7B0ULL, 4u) == 0 && rd32(0x00ABB7B0u) == 6u &&
+        dw8_mem_check_guest_range(0x00AAEDC8ULL, 4u) == 0 && rd32(0x00AAEDC8u) >= 0x10000u &&
+        dw8_mem_check_guest_range(0x00AAEEF4ULL, 4u) == 0 && rd32(0x00AAEEF4u) >= 0x10000u &&
+        (dw8_mem_check_guest_range(0x00AC20BCULL, 4u) != 0 || rd32(0x00AC20BCu) < 0x10000u ||
+         dw8_mem_check_guest_range((uint64_t)rd32(0x00AC20BCu) + 0x755CULL, 4u) != 0 ||
+         rd32(rd32(0x00AC20BCu) + 0x755Cu) == 0u)) {
+        delta_ns = 16666667ULL;
+    }
+#endif
     g_dt_prev_virt_ns += delta_ns;
     return g_dt_prev_virt_ns;
 }
@@ -429,6 +461,10 @@ void dw8_misc_win32_reset(void) {
     pthread_mutex_lock(&g_dt_lock);
     __atomic_store_n(&g_dt_norm_inited, 0, __ATOMIC_RELEASE);
     g_dt_norm_enabled = 1;
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    __atomic_store_n(&g_dt_fl_inited, 0, __ATOMIC_RELEASE);
+    g_dt_fl_enabled = 0;
+#endif
     __atomic_add_fetch(&g_dt_reset_gen, 1u, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_dt_lock);
     g_dt_tls_gen = 0u;
@@ -571,6 +607,10 @@ static void ole_CoCreateInstance(CPU *c) {
 }
 
 void dw8_register_advapi32_shell32_winmm_ole32_shims(void) {
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    g_dt_main_tid = pthread_self();
+    __atomic_store_n(&g_dt_has_main_tid, 1, __ATOMIC_RELEASE);
+#endif
     /* ADVAPI32.dll (4) */
     dw8_register_import("ADVAPI32.dll", "RegOpenKeyExA",    adv_RegOpenKeyExA);
     dw8_register_import("ADVAPI32.dll", "RegCreateKeyExA",  adv_RegCreateKeyExA);
