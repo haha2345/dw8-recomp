@@ -55,6 +55,8 @@ def scan_dir(path: Path):
 
 def scan_dpk_packs(gdir: Path):
     part_count = 0
+    corrupt_dpk_parts = 0
+    dpk_collision_count = 0
     dpk_total_bytes = 0
     entry_count = 0
     d_res_cnt = 0
@@ -62,6 +64,7 @@ def scan_dpk_packs(gdir: Path):
     c3_res_cnt = 0
     c3_emp_cnt = 0
     payload_bytes = 0
+    seen_rel_lower = set()
 
     for idx in range(DPK_MAX_PARTS):
         p = gdir / f"DW8_DLC_{idx:02d}.dpk"
@@ -69,10 +72,19 @@ def scan_dpk_packs(gdir: Path):
             continue
         sz = p.stat().st_size
         if sz < DPK_HEADER_SIZE:
+            corrupt_dpk_parts += 1
             continue
         with p.open("rb") as f:
-            magic, version, count, toc_off, _ = struct.unpack(DPK_HEADER_FMT, f.read(DPK_HEADER_SIZE))
-            if magic != DPK_MAGIC or version != 1 or toc_off + count * DPK_TOC_SIZE > sz:
+            magic, version, count, toc_off, data_off = struct.unpack(DPK_HEADER_FMT, f.read(DPK_HEADER_SIZE))
+            expected_data_off = (toc_off + count * DPK_TOC_SIZE + 63) & ~63
+            if (
+                magic != DPK_MAGIC
+                or version != 1
+                or toc_off != DPK_HEADER_SIZE
+                or data_off != expected_data_off
+                or data_off > sz
+            ):
+                corrupt_dpk_parts += 1
                 continue
             part_count += 1
             dpk_total_bytes += sz
@@ -82,6 +94,10 @@ def scan_dpk_packs(gdir: Path):
                 raw_rel, _, esz = struct.unpack(DPK_TOC_FMT, f.read(DPK_TOC_SIZE))
                 nul = raw_rel.find(b"\x00")
                 rel_s = (raw_rel[:nul] if nul >= 0 else raw_rel).decode("ascii", errors="replace").lower()
+                if rel_s in seen_rel_lower:
+                    dpk_collision_count += 1
+                else:
+                    seen_rel_lower.add(rel_s)
                 payload_bytes += esz
                 if rel_s.startswith("res/d"):
                     d_res_cnt += 1
@@ -94,6 +110,8 @@ def scan_dpk_packs(gdir: Path):
 
     return {
         "part_count": part_count,
+        "corrupt_dpk_parts": corrupt_dpk_parts,
+        "dpk_collision_count": dpk_collision_count,
         "dpk_bytes": dpk_total_bytes,
         "entry_count": entry_count,
         "payload_bytes": payload_bytes,
@@ -213,6 +231,8 @@ def main():
             "M_bin": m_cnt,
             "J_bin": j_cnt,
             "dpk_parts": dpk["part_count"],
+            "corrupt_dpk_parts": dpk["corrupt_dpk_parts"],
+            "dpk_collision_count": dpk["dpk_collision_count"],
             "dpk_entries": dpk["entry_count"],
             "dpk_D_bin_res": dpk["d_res_cnt"],
             "dpk_D_bin_res_emp": dpk["d_emp_cnt"],
@@ -231,8 +251,12 @@ def main():
         print(f"Baseline match     : {report['launch_matches_baseline']}")
         print(f"Loose counts       : D*.bin={d_total_cnt} (RES={d_res_cnt}, RES_EMP={d_emp_cnt}), 3*.bin={c3_cnt}, B*.bin={b_cnt}")
         print(f"Movies             : H*.bin={h_cnt} ({report['sizes_mib']['hd_movies_H']} MiB), M*.bin={m_cnt} ({report['sizes_mib']['sd_movies_M_only']} MiB), J*.bin={j_cnt}")
-        if dpk["part_count"] > 0:
-            print(f"Virtual DLC (.dpk) : {dpk['part_count']} parts, {dpk['entry_count']} entries ({report['sizes_mib']['dlc_dpk_archives']} MiB)")
+        if dpk["part_count"] > 0 or dpk["corrupt_dpk_parts"] > 0 or dpk["dpk_collision_count"] > 0:
+            print(
+                f"Virtual DLC (.dpk) : {dpk['part_count']} parts, {dpk['entry_count']} entries "
+                f"({report['sizes_mib']['dlc_dpk_archives']} MiB), "
+                f"corrupt_parts={dpk['corrupt_dpk_parts']}, collisions={dpk['dpk_collision_count']}"
+            )
         print(f"Total size (full)  : {report['sizes_mib']['grand_total_full']} MiB ({res_cnt + emp_cnt} loose RES files)")
         print(f"Without HD movies  : {report['sizes_mib']['trimmed_without_hd_movies']} MiB")
         print(f"Without all movies : {report['sizes_mib']['trimmed_without_any_movies']} MiB")

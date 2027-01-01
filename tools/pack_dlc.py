@@ -50,30 +50,39 @@ def collect_dlc_entries(src_dir: Path) -> List[DlcSourceEntry]:
         raise FileNotFoundError(f"Source directory does not exist: {src_dir}")
 
     entries_by_rel: dict[str, DlcSourceEntry] = {}
-    for top_entry in sorted(os.scandir(src_dir), key=lambda e: e.name.lower()):
+    with os.scandir(src_dir) as top_it:
+        top_entries = sorted(top_it, key=lambda e: e.name.lower())
+    for top_entry in top_entries:
         if not top_entry.is_dir():
             continue
         top_low = top_entry.name.lower()
         if top_low not in ("res", "res_emp"):
             continue
-        for f_entry in os.scandir(top_entry.path):
-            if not f_entry.is_file():
-                continue
-            if not is_dlc_filename(f_entry.name):
-                continue
-            rel_lower = f"{top_low}/{f_entry.name.lower()}"
-            rel_bytes = rel_lower.encode("ascii")
-            if len(rel_bytes) >= DPK_MAX_PATH_BYTES:
-                raise ValueError(
-                    f"Relative path exceeds {DPK_MAX_PATH_BYTES - 1} bytes: {rel_lower}"
+        with os.scandir(top_entry.path) as f_it:
+            for f_entry in f_it:
+                if not f_entry.is_file():
+                    continue
+                if not is_dlc_filename(f_entry.name):
+                    continue
+                rel_lower = f"{top_low}/{f_entry.name.lower()}"
+                if rel_lower in entries_by_rel:
+                    prev = entries_by_rel[rel_lower]
+                    raise ValueError(
+                        f"Case-insensitive DLC entry collision for {rel_lower!r}: "
+                        f"{prev.src_path} vs {f_entry.path}"
+                    )
+                rel_bytes = rel_lower.encode("ascii")
+                if len(rel_bytes) >= DPK_MAX_PATH_BYTES:
+                    raise ValueError(
+                        f"Relative path exceeds {DPK_MAX_PATH_BYTES - 1} bytes: {rel_lower}"
+                    )
+                sz = f_entry.stat().st_size
+                entries_by_rel[rel_lower] = DlcSourceEntry(
+                    rel_path_lower=rel_lower,
+                    rel_bytes=rel_bytes,
+                    src_path=Path(f_entry.path),
+                    size=sz,
                 )
-            sz = f_entry.stat().st_size
-            entries_by_rel[rel_lower] = DlcSourceEntry(
-                rel_path_lower=rel_lower,
-                rel_bytes=rel_bytes,
-                src_path=Path(f_entry.path),
-                size=sz,
-            )
 
     # Sort ascending by unsigned byte lexicographical order of rel_path_lower
     return [entries_by_rel[k] for k in sorted(entries_by_rel.keys(), key=lambda s: s.encode("ascii"))]
@@ -223,10 +232,11 @@ def verify_dpk_file(part_path: Path, src_dir: Optional[Path] = None, max_part_by
                     top_dir = "RES" if parts[0] == "res" else "RES_EMP"
                     cand_dir = src_dir / top_dir
                     if cand_dir.is_dir():
-                        for cand in os.scandir(cand_dir):
-                            if cand.is_file() and cand.name.lower() == parts[1]:
-                                src_file = Path(cand.path)
-                                break
+                        with os.scandir(cand_dir) as cand_it:
+                            for cand in cand_it:
+                                if cand.is_file() and cand.name.lower() == parts[1]:
+                                    src_file = Path(cand.path)
+                                    break
                 if src_file is None:
                     raise FileNotFoundError(f"Source file missing for {rel_str}")
                 if src_file.stat().st_size != sz:
