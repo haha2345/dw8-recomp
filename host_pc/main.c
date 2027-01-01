@@ -324,6 +324,10 @@ int main(int argc, char **argv) {
     int trace = 0;
     uint32_t max_frames = 0;
     const char *cli_stub_report_json = NULL;
+    const char *cli_auto_load_save = NULL;
+    const char *cli_gamepad_replay = NULL;
+    const char *cli_record_gamepad = NULL;
+    int cli_zero_cheat = 0;
     struct { uint32_t frame; const char *path; } dumps[32];
     int num_dumps = 0;
     const char *input_scripts[16];
@@ -547,6 +551,20 @@ int main(int argc, char **argv) {
             cli_stub_report_json = argv[++i];
         } else if (strncmp(argv[i], "--stub-report-json=", 19) == 0) {
             cli_stub_report_json = argv[i] + 19;
+        } else if (strcmp(argv[i], "--zero-cheat") == 0) {
+            cli_zero_cheat = 1;
+        } else if (strcmp(argv[i], "--auto-load-save") == 0 && i + 1 < argc) {
+            cli_auto_load_save = argv[++i];
+        } else if (strncmp(argv[i], "--auto-load-save=", 17) == 0) {
+            cli_auto_load_save = argv[i] + 17;
+        } else if (strcmp(argv[i], "--gamepad-replay") == 0 && i + 1 < argc) {
+            cli_gamepad_replay = argv[++i];
+        } else if (strncmp(argv[i], "--gamepad-replay=", 17) == 0) {
+            cli_gamepad_replay = argv[i] + 17;
+        } else if (strcmp(argv[i], "--record-gamepad") == 0 && i + 1 < argc) {
+            cli_record_gamepad = argv[++i];
+        } else if (strncmp(argv[i], "--record-gamepad=", 17) == 0) {
+            cli_record_gamepad = argv[i] + 17;
         } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
             /* Support both `--dump-frame N out.ppm` and `--dump-frame out.ppm` */
             const char *a1 = argv[++i];
@@ -592,6 +610,33 @@ int main(int argc, char **argv) {
     if (!game_dir && !inject_crash_mode) {
         fprintf(stderr, "Usage: %s [--trace] [--drs-sweep] [--inject-crash=segv|abrt|hang|x28_poison] [--writable-dir DIR] [--max-frames N] [--dump-frame [N] out.ppm ...] [--input-script \"frame:key:dur,...\"] [--state-script ARG] <path-to-DW8-dir>\n", argv[0]);
         return 1;
+    }
+
+    const char *env_zc = getenv("DW8_ZERO_CHEAT_ENFORCE");
+    if (cli_zero_cheat || (env_zc && env_zc[0] != '\0' && strcmp(env_zc, "0") != 0)) {
+        cli_zero_cheat = 1;
+        setenv("DW8_ZERO_CHEAT_ENFORCE", "1", 1);
+        fprintf(stderr, "[zero_cheat] ENFORCED: guest memory writes & bot cheats forbidden (exit 4 on violation)\n");
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+        if ((cli_bot_cheats && cli_bot_cheats[0] && strcmp(cli_bot_cheats, "none") != 0) ||
+            cli_has_fv_frame ||
+            cli_nav_cfg.prep.has_stage_id ||
+            cli_nav_cfg.prep.has_officer_id ||
+            cli_nav_cfg.prep.has_weapon_0 ||
+            cli_nav_cfg.prep.has_weapon_1 ||
+            (cli_save_fixture && cli_save_fixture[0])) {
+            fprintf(stderr, "[zero_cheat] FATAL: cheat/prep-injection CLI flags rejected under --zero-cheat\n");
+            return 4;
+        }
+#endif
+    }
+    if (cli_gamepad_replay && cli_gamepad_replay[0]) {
+        setenv("DW8_GAMEPAD_REPLAY", cli_gamepad_replay, 1);
+        setenv("DW8_VIRTUAL_GAMEPAD", "1", 1);
+    }
+    if (cli_record_gamepad && cli_record_gamepad[0]) {
+        setenv("DW8_RECORD_GAMEPAD_REPLAY", cli_record_gamepad, 1);
+        setenv("DW8_VIRTUAL_GAMEPAD", "1", 1);
     }
 
     if (drs_sweep) {
@@ -765,6 +810,52 @@ int main(int argc, char **argv) {
         setenv("DW8_CONFIG_INI", ini_path, 0);
         fprintf(stderr, "[host] Isolated writable dir: %s (DW8_DOCS_DIR=%s DW8_CONFIG_INI=%s)\n",
                 writable_dir, getenv("DW8_DOCS_DIR"), getenv("DW8_CONFIG_INI"));
+    }
+
+    /* Pure file-level save staging (--auto-load-save), matching Android debug-repro */
+    if (cli_auto_load_save && cli_auto_load_save[0]) {
+        if (!writable_dir || !writable_dir[0]) {
+            fprintf(stderr, "[host] ERROR: --auto-load-save requires an explicit isolated --writable-dir\n");
+            return 2;
+        }
+        char src_abs[4096];
+        const char *src_p = cli_auto_load_save;
+        if (src_p[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(src_abs, sizeof(src_abs), "%s/%s", startup_cwd, src_p);
+            src_p = src_abs;
+        }
+        FILE *sfp = fopen(src_p, "rb");
+        if (!sfp) {
+            fprintf(stderr, "[host] ERROR: --auto-load-save failed to open '%s': %s\n", src_p, strerror(errno));
+            return 2;
+        }
+        fseek(sfp, 0, SEEK_END);
+        long ssz = ftell(sfp);
+        fseek(sfp, 0, SEEK_SET);
+        if (ssz <= 0 || ssz > 4 * 1024 * 1024) {
+            fclose(sfp);
+            fprintf(stderr, "[host] ERROR: --auto-load-save invalid size (%ld) for '%s'\n", ssz, src_p);
+            return 2;
+        }
+        uint8_t *sbuf = (uint8_t *)malloc((size_t)ssz);
+        if (!sbuf || fread(sbuf, 1u, (size_t)ssz, sfp) != (size_t)ssz) {
+            if (sbuf) free(sbuf);
+            fclose(sfp);
+            fprintf(stderr, "[host] ERROR: --auto-load-save read error for '%s'\n", src_p);
+            return 2;
+        }
+        fclose(sfp);
+        char dst_dir[4096], dst_save[4096];
+        snprintf(dst_dir, sizeof(dst_dir), "%s/dw8_save/TecmoKoei/Shin Sangokumusou 7 TC/Savedata", writable_dir);
+        dw8_mkdir_p(dst_dir);
+        snprintf(dst_save, sizeof(dst_save), "%s/save.dat", dst_dir);
+        int awrc = dw8_atomic_write_file(dst_save, sbuf, (size_t)ssz, DW8_ATOMIC_CRITICAL_DATA);
+        free(sbuf);
+        if (awrc != 0) {
+            fprintf(stderr, "[host] ERROR: --auto-load-save atomic write failed -> %s (rc=%d)\n", dst_save, awrc);
+            return 2;
+        }
+        fprintf(stderr, "[host] Auto-loaded save atomically: %s (%ld B) -> %s\n", src_p, ssz, dst_save);
     }
 
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION

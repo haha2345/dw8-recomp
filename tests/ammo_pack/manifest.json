@@ -1,0 +1,756 @@
+{
+  "schema_version": 1,
+  "pack_name": "ammo_pack_v1",
+  "target_device": "Lenovo Legion Y700 Gen 5 (TB323FU / SM8850P / Adreno 840)",
+  "target_resolution": [
+    3040,
+    1904
+  ],
+  "capture_backend": "dw8_host_full (dxvk-native D3D9)",
+  "zero_cheat_enforced": true,
+  "single_session_loop": {
+    "description": "Uninterrupted empty-save cold boot -> FMV -> Costume Change (eyepatch off) -> Stage 1 (Escape from Luoyang) -> Interim Save -> same-process Stage 2 (Battle of Shouchun, Wu) -> cold-process restart & Continue reload back into live 3D gameplay (high_risk_hits=0). Note: save_after_stage2.dat holds Stage 1's verified Interim Save because Stage 2 had tactical map overlay open during the pause-save sequence; both stages ran uninterrupted in one process.",
+    "loop_replay": {
+      "path": "tests/ammo_pack/replays/single_session_loop.replay",
+      "sha256": "b3cc749dd0a058465b0425c5af7184d78ac23a1fd67fe8148905bcc982db753e",
+      "max_frames": 4520
+    },
+    "reload_replay": {
+      "path": "tests/ammo_pack/replays/single_session_reload.replay",
+      "sha256": "14f6edb441c892c50e3d14a34182aebc9f541a9eb0fc57e9f562f45a416a6875",
+      "max_frames": 1550
+    },
+    "save_after_stage2": {
+      "pack_relpath": "single_session_loop/save_after_stage2.dat",
+      "size": 753481,
+      "sha256": "b37a1349e003fbd3560b85950900de770b03be1c7efb7baf3ec5242681b68f62",
+      "magic": "0x190227F0"
+    },
+    "stub_report_loop": {
+      "pack_relpath": "single_session_loop/stub_hits_loop.json",
+      "sha256": "0fc6bf141bf6f0157559afa1333fd0f69fab620cfde6fd54ca8bbaf660c96664"
+    },
+    "stub_report_reload": {
+      "pack_relpath": "single_session_loop/stub_hits_reload.json",
+      "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+    },
+    "milestone_pngs": [
+      {
+        "pack_relpath": "single_session_loop/loop_01_fmv.png",
+        "size": 743276,
+        "sha256": "5a8f1f7a7e4bb7c269b9bcb984dc4a4ef1299400b676079f70ec7cce7a336052",
+        "description": "Opening FMV (H00000.bin)"
+      },
+      {
+        "pack_relpath": "single_session_loop/loop_02_ui_costume.png",
+        "size": 3837454,
+        "sha256": "bc6e18e7a4e32a0c92c77eb9e5bcedf4ad15906d7d69606b89821675baccb785",
+        "description": "Costume Change UI (eyepatch-off Xiahou Dun)"
+      },
+      {
+        "pack_relpath": "single_session_loop/loop_03_stage1_battle.png",
+        "size": 11133851,
+        "sha256": "6f3e94c1ab7899396ed1cb0959e2be1a8409d5e9fdf9de9fe60e7f72994fc167",
+        "description": "Stage 1 Escape from Luoyang live 3D battle"
+      },
+      {
+        "pack_relpath": "single_session_loop/loop_04_stage2_battle.png",
+        "size": 8505552,
+        "sha256": "a15fdf11898513e6fe9cbb0f7e81fd8d7fcfb70df547493ad4b996a6801292a8",
+        "description": "Stage 2 Battle of Shouchun (Wu) in same uninterrupted process"
+      },
+      {
+        "pack_relpath": "single_session_loop/loop_05_reloaded_stage2.png",
+        "size": 11472354,
+        "sha256": "491edde7c3ce5aa4cae3e71a9a3924bcbdd48c884a40812980dd1b67796dc64e",
+        "description": "Cold-process restart reload resuming saved battle with costume preserved"
+      }
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "S01_fmv_gallery_movie",
+      "stage2b_group": "cutscene",
+      "subkind": "fmv_hd",
+      "description": "Opening HD CG FMV (H00001.bin) decoded via FFmpeg DShow shim",
+      "capture_frame": 560,
+      "max_frames": 580,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S01_fmv_gallery_movie/save.dat",
+        "size": 753481,
+        "sha256": "0ecc902df2dbf76b405dbe1f72dacb46bd854eafe5c9e39c361532722ec3b1b8",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S01_fmv_gallery_movie.replay",
+        "size": 17,
+        "sha256": "11e441e3934fd8619df5317a38f33f47d9e317368429d9f6697584e28c8b0b84"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S01_fmv_gallery_movie/golden_dxvk_3040x1904.png",
+        "size": 867926,
+        "sha256": "c3a472d4cca688bde5f5081b6816c165aaa875cfc33aa231d7b9d5e4b419ea13"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S01_fmv_gallery_movie/stub_hits.json",
+        "size": 871,
+        "sha256": "8b09ff26393479951f57885fb54bb72854304955c94600ac0ecc8f7fc377e863"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          16.208,
+          15.92,
+          16.047
+        ],
+        "rgb_max": [
+          242,
+          238,
+          249
+        ],
+        "luma_std": 53.094,
+        "non_black_ratio": 0.09988,
+        "diff_pixel_ratio": 0.208683,
+        "mae": 25.2495,
+        "psnr_db": 11.824
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S01_fmv_gallery_movie/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S01_fmv_gallery_movie.replay --ei max_frames 580 --es dump_frame 560:/sdcard/Download/dw8_ammo/scenes/S01_fmv_gallery_movie/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S02_ui_costume_weapon_equip",
+      "stage2b_group": "hud",
+      "subkind": "ui_costume",
+      "description": "Free Mode officer costume customization UI with live 3D model preview",
+      "capture_frame": 1250,
+      "max_frames": 1270,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S02_ui_costume_weapon_equip/save.dat",
+        "size": 753481,
+        "sha256": "0ecc902df2dbf76b405dbe1f72dacb46bd854eafe5c9e39c361532722ec3b1b8",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S02_ui_costume_weapon_equip.replay",
+        "size": 150,
+        "sha256": "2f11e813370d8c5623873c3f640fe956a5973c4805ec54a0f52635cfe8ca39ca"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S02_ui_costume_weapon_equip/golden_dxvk_3040x1904.png",
+        "size": 3499759,
+        "sha256": "5a8119f47720d09ca9662a425e31ed589f0fda12b199a2ffd74befbc42242317"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S02_ui_costume_weapon_equip/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          41.041,
+          37.527,
+          35.9
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 35.744,
+        "non_black_ratio": 0.8565,
+        "diff_pixel_ratio": 0.0,
+        "mae": 0.0,
+        "psnr_db": 999.0
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S02_ui_costume_weapon_equip/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S02_ui_costume_weapon_equip.replay --ei max_frames 1270 --es dump_frame 1250:/sdcard/Download/dw8_ammo/scenes/S02_ui_costume_weapon_equip/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S03_dark_indoor_palace",
+      "stage2b_group": "dark_room",
+      "subkind": "indoor_palace",
+      "description": "Escape from Luoyang dark indoor palace corridor battle with shadows & HUD",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S03_dark_indoor_palace/save.dat",
+        "size": 753481,
+        "sha256": "7ecb32084bbc0615ae9e4e816a0bc41fc45a537bacab2bd464c8ace45b2a9f66",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S03_dark_indoor_palace.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S03_dark_indoor_palace/golden_dxvk_3040x1904.png",
+        "size": 11561472,
+        "sha256": "c7652ff2931b80f0859d839c2178438e173c9d235eb68bd086fb98f6515620b6"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S03_dark_indoor_palace/stub_hits.json",
+        "size": 872,
+        "sha256": "50af90bb8fa0e432af82734524bb5f09f252f4423d420690fb8e735a39f6736c"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          82.124,
+          86.522,
+          83.045
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 46.83,
+        "non_black_ratio": 0.98129,
+        "diff_pixel_ratio": 0.95879,
+        "mae": 37.9944,
+        "psnr_db": 13.678
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S03_dark_indoor_palace/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S03_dark_indoor_palace.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S03_dark_indoor_palace/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S04_outdoor_sunlight_plain",
+      "stage2b_group": "outdoor",
+      "subkind": "sunlight_plain",
+      "description": "Battle of Hulao Gate sunlit outdoor battlefield with sky, fog & HUD",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S04_outdoor_sunlight_plain/save.dat",
+        "size": 753481,
+        "sha256": "16d757c684333710fd0bc346ad0f0ea91ca73534489369ba33b1c8a3ff8cea1a",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S04_outdoor_sunlight_plain.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S04_outdoor_sunlight_plain/golden_dxvk_3040x1904.png",
+        "size": 6100718,
+        "sha256": "80d2751ea8c428d63431f004a0306e7bfb027625ac56cdd0068fe9b4d57a4738"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S04_outdoor_sunlight_plain/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          39.526,
+          28.669,
+          18.22
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 30.896,
+        "non_black_ratio": 0.9097,
+        "diff_pixel_ratio": 0.851343,
+        "mae": 3.9628,
+        "psnr_db": 30.518
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S04_outdoor_sunlight_plain/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S04_outdoor_sunlight_plain.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S04_outdoor_sunlight_plain/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S05_water_chibi_ships",
+      "stage2b_group": "water",
+      "subkind": "chibi_ships",
+      "description": "Battle of Chibi naval fleet decks, water surface & fire lighting",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S05_water_chibi_ships/save.dat",
+        "size": 753481,
+        "sha256": "6872f5f12187fcd303a625a2424efd7abeba7b7d7c5f96087af6f5abf9a21fe4",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S05_water_chibi_ships.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S05_water_chibi_ships/golden_dxvk_3040x1904.png",
+        "size": 6338460,
+        "sha256": "5c757c4bae05938f43e8fa8a0e2f1a7b7f397211cb7a8faa3bd4a1f8bf185b2d"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S05_water_chibi_ships/stub_hits.json",
+        "size": 872,
+        "sha256": "50af90bb8fa0e432af82734524bb5f09f252f4423d420690fb8e735a39f6736c"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          29.56,
+          28.222,
+          28.873
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 33.078,
+        "non_black_ratio": 0.76321,
+        "diff_pixel_ratio": 0.826457,
+        "mae": 5.5829,
+        "psnr_db": 22.176
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S05_water_chibi_ships/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S05_water_chibi_ships.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S05_water_chibi_ships/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S06_water_river_ford",
+      "stage2b_group": "water",
+      "subkind": "jiangdong_dlc_river",
+      "description": "DLC (.dpk) Pacification of Jiangdong river/water coastal battlefield",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S06_water_river_ford/save.dat",
+        "size": 753481,
+        "sha256": "18077d4120e2c68f7162a5d4a0682b9845ef1479f031ce3c78a3fe8ce8667b22",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S06_water_river_ford.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S06_water_river_ford/golden_dxvk_3040x1904.png",
+        "size": 11411888,
+        "sha256": "b427cea7f80719c0b5bbf614c567d19c37c3f78bcef2cd6289fb15d9ee783ff0"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S06_water_river_ford/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          84.787,
+          65.087,
+          46.021
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 40.412,
+        "non_black_ratio": 0.98069,
+        "diff_pixel_ratio": 0.95408,
+        "mae": 35.9303,
+        "psnr_db": 14.072
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S06_water_river_ford/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S06_water_river_ford.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S06_water_river_ford/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S07_dark_night_raid",
+      "stage2b_group": "dark_room",
+      "subkind": "night_raid",
+      "description": "Battle of Wan Castle night torch-lit dark courtyard raid",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S07_dark_night_raid/save.dat",
+        "size": 753481,
+        "sha256": "89361d916cbed3833ece9add84c0e9ab0c44a282e458e45376b4c8887acbf637",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S07_dark_night_raid.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S07_dark_night_raid/golden_dxvk_3040x1904.png",
+        "size": 6182967,
+        "sha256": "6c5b191be60f4a3d1d05ebb6df107187ccfbd8b12545ccd45dfe5792c6ee0436"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S07_dark_night_raid/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          26.889,
+          28.797,
+          25.471
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 32.864,
+        "non_black_ratio": 0.95913,
+        "diff_pixel_ratio": 0.097874,
+        "mae": 0.8344,
+        "psnr_db": 33.098
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S07_dark_night_raid/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S07_dark_night_raid.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S07_dark_night_raid/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S08_outdoor_mountain_forest",
+      "stage2b_group": "outdoor",
+      "subkind": "qishan_dlc_mountain",
+      "description": "DLC (.dpk) Battle of Mt. Qi outdoor mountain battlefield",
+      "capture_frame": 1525,
+      "max_frames": 1545,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S08_outdoor_mountain_forest/save.dat",
+        "size": 753481,
+        "sha256": "2a61c903277dcbf38e3b7de173391c6f5e6fdaf3d667683d00f6a2d29afa3876",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S08_outdoor_mountain_forest.replay",
+        "size": 93,
+        "sha256": "7528ae00916b6a2127c92f77c55e2b90dab3d5328a63ffdfd3847780d3f7e363"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S08_outdoor_mountain_forest/golden_dxvk_3040x1904.png",
+        "size": 7629487,
+        "sha256": "6d53629e57757a96fddcc250cea390dcab0a9f044ba1b1552534011f1eae869c"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S08_outdoor_mountain_forest/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          54.466,
+          58.742,
+          54.783
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 32.501,
+        "non_black_ratio": 0.98029,
+        "diff_pixel_ratio": 0.941047,
+        "mae": 16.7345,
+        "psnr_db": 19.323
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S08_outdoor_mountain_forest/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S08_outdoor_mountain_forest.replay --ei max_frames 1545 --es dump_frame 1525:/sdcard/Download/dw8_ammo/scenes/S08_outdoor_mountain_forest/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S09_cutscene_realtime_3d",
+      "stage2b_group": "cutscene",
+      "subkind": "realtime_3d",
+      "description": "In-engine real-time 3D opening cutscene of Escape from Luoyang",
+      "capture_frame": 1700,
+      "max_frames": 1720,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S09_cutscene_realtime_3d/save.dat",
+        "size": 753481,
+        "sha256": "0ecc902df2dbf76b405dbe1f72dacb46bd854eafe5c9e39c361532722ec3b1b8",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S09_cutscene_realtime_3d.replay",
+        "size": 118,
+        "sha256": "090679d812fa5ef06e6a4094316f8076fad5478a4b9906257decaeaf450bb540"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S09_cutscene_realtime_3d/golden_dxvk_3040x1904.png",
+        "size": 4438822,
+        "sha256": "6c68904bd0f3f9405ea704fe97ff0d608a83d2625274c8a3e5d70567fa6fe6c6"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S09_cutscene_realtime_3d/stub_hits.json",
+        "size": 872,
+        "sha256": "50af90bb8fa0e432af82734524bb5f09f252f4423d420690fb8e735a39f6736c"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          24.83,
+          13.04,
+          7.032
+        ],
+        "rgb_max": [
+          201,
+          201,
+          201
+        ],
+        "luma_std": 19.092,
+        "non_black_ratio": 0.64461,
+        "diff_pixel_ratio": 0.986032,
+        "mae": 10.403,
+        "psnr_db": 23.28
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S09_cutscene_realtime_3d/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S09_cutscene_realtime_3d.replay --ei max_frames 1720 --es dump_frame 1700:/sdcard/Download/dw8_ammo/scenes/S09_cutscene_realtime_3d/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S10_hud_tactical_pause_map",
+      "stage2b_group": "hud",
+      "subkind": "tactical_pause_map",
+      "description": "Battle of Xu Province Pause Menu with full RHW 2D tactical map & UI overlay",
+      "capture_frame": 1535,
+      "max_frames": 1555,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S10_hud_tactical_pause_map/save.dat",
+        "size": 753481,
+        "sha256": "55e10a2eef856c75d8911c0f6d81d89ef60c225aff3c3397ad879c1a2fcde716",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S10_hud_tactical_pause_map.replay",
+        "size": 110,
+        "sha256": "0b6a178f95242b4641a5cbdb6b0ebf0b4ff410782d0f358a5e7c33791cfc4d65"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S10_hud_tactical_pause_map/golden_dxvk_3040x1904.png",
+        "size": 7524948,
+        "sha256": "c3534a68d49e3747f2950557f797d5f920b3f5babafe8702ebf348fb9ac824be"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S10_hud_tactical_pause_map/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          69.402,
+          68.39,
+          70.479
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 45.188,
+        "non_black_ratio": 0.95623,
+        "diff_pixel_ratio": 0.651554,
+        "mae": 8.8126,
+        "psnr_db": 22.27
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S10_hud_tactical_pause_map/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S10_hud_tactical_pause_map.replay --ei max_frames 1555 --es dump_frame 1535:/sdcard/Download/dw8_ammo/scenes/S10_hud_tactical_pause_map/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S11_ambition_tongquetai_camp",
+      "stage2b_group": "outdoor",
+      "subkind": "ambition_camp",
+      "description": "Ambition Mode 3D camp hub with NPCs, architecture and dialogue UI",
+      "capture_frame": 1830,
+      "max_frames": 1850,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S11_ambition_tongquetai_camp/save.dat",
+        "size": 753481,
+        "sha256": "0ecc902df2dbf76b405dbe1f72dacb46bd854eafe5c9e39c361532722ec3b1b8",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S11_ambition_tongquetai_camp.replay",
+        "size": 165,
+        "sha256": "c9f38883739319a6be7f89a71486ac5a6cd73f4c0ea208fac423d20179d63fd7"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S11_ambition_tongquetai_camp/golden_dxvk_3040x1904.png",
+        "size": 7380141,
+        "sha256": "c8a8c453725caf423d14bb4b944593463e3e3f3cb8e07acf6ce5ff4a657476f7"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S11_ambition_tongquetai_camp/stub_hits.json",
+        "size": 872,
+        "sha256": "2df8d016966029e6a4b54835db60789e0538ee82fb69d3a78d9429c622331062"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          6,
+          8,
+          4
+        ],
+        "rgb_mean": [
+          51.833,
+          56.156,
+          44.105
+        ],
+        "rgb_max": [
+          255,
+          255,
+          245
+        ],
+        "luma_std": 26.919,
+        "non_black_ratio": 0.99999,
+        "diff_pixel_ratio": 0.147006,
+        "mae": 0.4724,
+        "psnr_db": 38.993
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S11_ambition_tongquetai_camp/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S11_ambition_tongquetai_camp.replay --ei max_frames 1850 --es dump_frame 1830:/sdcard/Download/dw8_ammo/scenes/S11_ambition_tongquetai_camp/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    },
+    {
+      "scene_id": "S12_dlc_dpk_combat_musou",
+      "stage2b_group": "outdoor",
+      "subkind": "dlc_dpk_combat",
+      "description": "DLC (.dpk) Battle of Bowangpo active 3D combat attack & effects",
+      "capture_frame": 1535,
+      "max_frames": 1555,
+      "high_risk_hits": 0,
+      "save_dat": {
+        "pack_relpath": "scenes/S12_dlc_dpk_combat_musou/save.dat",
+        "size": 753481,
+        "sha256": "b7c448daffcb07a74a16578b59c36fde3a05ab118b692ab05aadd1a477aa300f",
+        "magic": "0x190227F0"
+      },
+      "replay": {
+        "path": "tests/ammo_pack/replays/S12_dlc_dpk_combat_musou.replay",
+        "size": 121,
+        "sha256": "115f9acf9c724f50a5c3cde4dd43a74e8a531479accf940002834889222b78b3"
+      },
+      "golden_png": {
+        "pack_relpath": "scenes/S12_dlc_dpk_combat_musou/golden_dxvk_3040x1904.png",
+        "size": 13099956,
+        "sha256": "b680e0e59615c4bd503e325da3c801e0e82e47879032be5fe071f0246c97d422"
+      },
+      "stub_report": {
+        "pack_relpath": "scenes/S12_dlc_dpk_combat_musou/stub_hits.json",
+        "size": 872,
+        "sha256": "1598761552e85472c1bcb7a0c736a3944edc1addc50c29ad79fb59bf24b161d6"
+      },
+      "compare_run1_vs_run2": {
+        "width": 3040,
+        "height": 1904,
+        "sample_step": 4,
+        "sampled_pixels": 361760,
+        "rgb_min": [
+          0,
+          0,
+          0
+        ],
+        "rgb_mean": [
+          86.16,
+          87.027,
+          68.749
+        ],
+        "rgb_max": [
+          255,
+          255,
+          255
+        ],
+        "luma_std": 40.107,
+        "non_black_ratio": 0.98798,
+        "diff_pixel_ratio": 0.942525,
+        "mae": 10.8364,
+        "psnr_db": 22.041
+      },
+      "android_y700_intent_cmd": "adb shell am start -n com.dw8recomp/.MainActivity --es auto_load_save /sdcard/Download/dw8_ammo/scenes/S12_dlc_dpk_combat_musou/save.dat --es gamepad_replay @/sdcard/Download/dw8_ammo/replays/S12_dlc_dpk_combat_musou.replay --ei max_frames 1555 --es dump_frame 1535:/sdcard/Download/dw8_ammo/scenes/S12_dlc_dpk_combat_musou/y700_frame.ppm --ez enable_vvl true --ez auto_exit true"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+# Cold-process restart: skip H00000.bin & H00001.bin -> Title -> Continue (继续) -> 开始战斗
+200:PAD_START:10
+310:PAD_START:10
+600:PAD_START:10
+780:PAD_START:10
+930:PAD_B:8
+1430:PAD_B:8

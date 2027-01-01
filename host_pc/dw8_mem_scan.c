@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* Safe guest memory read/write probes exported by runtime/input/dinput8_shim.c */
 extern int dw8_probe_safe_rd8(uint32_t va, uint8_t *out);
@@ -107,6 +108,12 @@ int dw8_mem_scan_safe_read(uint32_t va, uint32_t width, uint32_t *out_val) {
 }
 
 int dw8_mem_scan_safe_write(uint32_t va, uint32_t width, uint32_t val) {
+    const char *zc = getenv("DW8_ZERO_CHEAT_ENFORCE");
+    if (zc && zc[0] != '\0' && strcmp(zc, "0") != 0) {
+        fprintf(stderr, "[zero_cheat] FATAL: dw8_mem_scan_safe_write forbidden at VA=0x%08X\n", va);
+        fflush(stderr);
+        _exit(4);
+    }
     if (!dw8_mem_scan_is_writable_va(va, width)) {
         return 0;
     }

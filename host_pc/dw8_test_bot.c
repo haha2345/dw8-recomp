@@ -604,6 +604,12 @@ static uint16_t resolve_canonical_weapon_inv_slot(const dw8_mem_scan_symbol_tabl
 
 int dw8_cheat_apply_prep_slots(const dw8_mem_scan_symbol_table_t *symtab,
                                const dw8_nav_prep_targets_t *targets) {
+    const char *zc = getenv("DW8_ZERO_CHEAT_ENFORCE");
+    if (zc && zc[0] != '\0' && strcmp(zc, "0") != 0) {
+        fprintf(stderr, "[zero_cheat] FATAL: dw8_cheat_apply_prep_slots forbidden\n");
+        fflush(stderr);
+        _exit(4);
+    }
     if (!symtab || !targets) return 0;
 
     if (targets->has_stage_id) {
@@ -687,6 +693,12 @@ __attribute__((used)) void __wrap_L_00901580(CPU *c) {
 }
 
 int dw8_cheat_force_victory(void) {
+    const char *zc = getenv("DW8_ZERO_CHEAT_ENFORCE");
+    if (zc && zc[0] != '\0' && strcmp(zc, "0") != 0) {
+        fprintf(stderr, "[zero_cheat] FATAL: dw8_cheat_force_victory forbidden\n");
+        fflush(stderr);
+        _exit(4);
+    }
     uint32_t world_va = 0u, col_va = 0u;
     uint32_t bstate = 0u;
     uint32_t c8 = 0u, m_base = 0u, dd8 = 0u;

@@ -33,6 +33,7 @@ __attribute__((weak)) extern void dw8_level_watch_global_reset(void);
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern int  dw8_dshow_is_playing(void);
 extern void dw8_vcomp_check_ktgl_ctx(void);
@@ -937,7 +938,10 @@ static uint32_t get_didev8_vtbl(void) {
 }
 
 /* IDirectInput8A::CreateDevice (3): (this, rguid, lplpDirectInputDevice, pUnkOuter) */
+static void dw8_input_ensure_env_scripts_loaded(void);
+
 static void di8_CreateDevice(CPU *c) {
+    dw8_input_ensure_env_scripts_loaded();
     uint32_t ppdev = DW8_ARG(c, 2);
     uint32_t dev = alloc_di_com_obj(get_didev8_vtbl());
     if (ppdev) wr32(ppdev, dev);
@@ -1012,8 +1016,6 @@ static int invoke_enum_cb(CPU *c, uint32_t cb_va, uint32_t ddi_va, uint32_t pv_r
 #endif
 
 /* IDirectInput8A::EnumDevices (4): (this, dwDevType, lpCallback, pvRef, dwFlags) */
-static void dw8_input_ensure_env_scripts_loaded(void);
-
 static void di8_EnumDevices(CPU *c) {
 #ifdef DW8_ENABLE_SDL2
     uint32_t dev_type = DW8_ARG(c, 1);
@@ -1515,19 +1517,34 @@ static int probe_is_writable_guest_span(uint32_t va, uint32_t size) {
     return 1;
 }
 
+static int zero_cheat_enforce_active(void) {
+    const char *zc = getenv("DW8_ZERO_CHEAT_ENFORCE");
+    return (zc && zc[0] != '\0' && strcmp(zc, "0") != 0) ? 1 : 0;
+}
+
+static void zero_cheat_abort_write(const char *where, uint32_t va) {
+    fprintf(stderr, "[zero_cheat] FATAL: guest memory write forbidden (%s) at VA=0x%08X\n",
+            where ? where : "unknown", va);
+    fflush(stderr);
+    _exit(4);
+}
+
 int dw8_probe_safe_wr8(uint32_t va, uint8_t val) {
+    if (zero_cheat_enforce_active()) zero_cheat_abort_write("dw8_probe_safe_wr8", va);
     if (!probe_is_writable_guest_span(va, 1u)) return 0;
     wr8(va, val);
     return 1;
 }
 
 int dw8_probe_safe_wr16(uint32_t va, uint16_t val) {
+    if (zero_cheat_enforce_active()) zero_cheat_abort_write("dw8_probe_safe_wr16", va);
     if (!probe_is_writable_guest_span(va, 2u)) return 0;
     wr16(va, val);
     return 1;
 }
 
 int dw8_probe_safe_wr32(uint32_t va, uint32_t val) {
+    if (zero_cheat_enforce_active()) zero_cheat_abort_write("dw8_probe_safe_wr32", va);
     if (!probe_is_writable_guest_span(va, 4u)) return 0;
     wr32(va, val);
     return 1;
@@ -2083,6 +2100,8 @@ static void state_rule_apply_action(const dw8_state_rule_t *r, int press) {
 #endif
 }
 
+static void rec_ensure_init(void);
+
 static void dw8_input_ensure_env_scripts_loaded(void) {
     if (!g_input_env_checked) {
         g_input_env_checked = 1;
@@ -2093,6 +2112,16 @@ static void dw8_input_ensure_env_scripts_loaded(void) {
         const char *env_gr = getenv("DW8_GAMEPAD_REPLAY");
         if (env_gr && env_gr[0] != '\0') {
             (void)dw8_input_script_parse(env_gr);
+            g_script_has_pad = 1;
+        }
+        const char *env_rec = getenv("DW8_RECORD_GAMEPAD_REPLAY");
+        if (env_rec && env_rec[0] != '\0') {
+            g_script_has_pad = 1;
+            rec_ensure_init();
+        }
+        const char *env_vp = getenv("DW8_VIRTUAL_GAMEPAD");
+        if (env_vp && strcmp(env_vp, "1") == 0) {
+            g_script_has_pad = 1;
         }
     }
     if (!g_state_env_checked) {
@@ -2104,6 +2133,166 @@ static void dw8_input_ensure_env_scripts_loaded(void) {
             }
         }
     }
+}
+
+/* Coalesced virtual gamepad replay recorder (DW8_RECORD_GAMEPAD_REPLAY=<path>) */
+static char     g_rec_path[1024];
+static int      g_rec_inited = 0;
+static FILE    *g_rec_fp = NULL;
+static uint32_t g_rec_btn_start[32];
+static uint8_t  g_rec_btn_active[32];
+static uint32_t g_rec_pov_start = 0u;
+static uint32_t g_rec_pov_val   = 0xFFFFFFFFu;
+static uint32_t g_rec_axis_start[6];
+static int16_t  g_rec_axis_val[6];
+static uint8_t  g_rec_axis_active[6];
+static uint32_t g_rec_last_frame = 0u;
+
+static const char *rec_btn_name(int idx) {
+    static const char *const kNames[12] = {
+        "PAD_A", "PAD_B", "PAD_X", "PAD_Y",
+        "PAD_LB", "PAD_RB", "PAD_BACK", "PAD_START",
+        "PAD_L3", "PAD_R3", "PAD_LT", "PAD_RT"
+    };
+    if (idx >= 0 && idx < 12) return kNames[idx];
+    static char buf[16];
+    snprintf(buf, sizeof(buf), "BTN%d", idx);
+    return buf;
+}
+
+static const char *rec_pov_name(uint32_t pov) {
+    switch (pov) {
+        case 0u:     return "POV_UP";
+        case 4500u:  return "POV_NE";
+        case 9000u:  return "POV_RIGHT";
+        case 13500u: return "POV_SE";
+        case 18000u: return "POV_DOWN";
+        case 22500u: return "POV_SW";
+        case 27000u: return "POV_LEFT";
+        case 31500u: return "POV_NW";
+        default:     return NULL;
+    }
+}
+
+static void rec_emit_span(uint32_t start_f, uint32_t end_f_excl, const char *tok) {
+    if (!g_rec_fp || !tok || end_f_excl <= start_f) return;
+    fprintf(g_rec_fp, "%u:%s:%u\n", start_f, tok, end_f_excl - start_f);
+}
+
+static void rec_ensure_init(void) {
+    if (g_rec_inited) return;
+    g_rec_inited = 1;
+    const char *out = getenv("DW8_RECORD_GAMEPAD_REPLAY");
+    if (!out || !out[0]) return;
+    snprintf(g_rec_path, sizeof(g_rec_path), "%s", out);
+    char tmp_path[1088];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", g_rec_path);
+    g_rec_fp = fopen(tmp_path, "wb");
+    if (g_rec_fp) {
+        fprintf(g_rec_fp, "# dw8-recomp deterministic gamepad replay stream (1-based Present frames)\n");
+        g_script_has_pad = 1;
+        fprintf(stderr, "[input-rec] Recording virtual gamepad replay -> %s\n", g_rec_path);
+    } else {
+        fprintf(stderr, "[input-rec] WARNING: failed to open '%s': %s\n", tmp_path, strerror(errno));
+    }
+}
+
+static void rec_on_frame_tick(uint32_t frame, int any_pov, uint32_t pov_val) {
+    rec_ensure_init();
+    if (!g_rec_fp) return;
+    g_rec_last_frame = frame;
+    uint8_t cur_btn[32];
+    memset(cur_btn, 0, sizeof(cur_btn));
+    int16_t cur_axis[6];
+    uint8_t cur_axis_on[6];
+    memset(cur_axis, 0, sizeof(cur_axis));
+    memset(cur_axis_on, 0, sizeof(cur_axis_on));
+    uint32_t eff_pov = any_pov ? pov_val : 0xFFFFFFFFu;
+
+    for (uint32_t i = 0u; i < g_script_ev_count; ++i) {
+        const dw8_script_ev_t *ev = &g_script_evs[i];
+        int on = (frame >= ev->start_frame && frame < ev->end_frame) ? 1 : 0;
+        if (!on) continue;
+        if (ev->kind == DW8_INP_BTN && ev->code >= 0 && ev->code < 32) {
+            cur_btn[ev->code] = 1u;
+        } else if (ev->kind == DW8_INP_AXIS && ev->code >= 0 && ev->code < 6) {
+            cur_axis[ev->code] = (int16_t)ev->val;
+            cur_axis_on[ev->code] = 1u;
+        }
+    }
+    for (int b = 0; b < 32; ++b) {
+        if (cur_btn[b] && !g_rec_btn_active[b]) {
+            g_rec_btn_active[b] = 1u;
+            g_rec_btn_start[b] = frame;
+        } else if (!cur_btn[b] && g_rec_btn_active[b]) {
+            rec_emit_span(g_rec_btn_start[b], frame, rec_btn_name(b));
+            g_rec_btn_active[b] = 0u;
+        }
+    }
+    if (eff_pov != g_rec_pov_val) {
+        if (g_rec_pov_val != 0xFFFFFFFFu) {
+            const char *pn = rec_pov_name(g_rec_pov_val);
+            if (pn) rec_emit_span(g_rec_pov_start, frame, pn);
+        }
+        g_rec_pov_val = eff_pov;
+        g_rec_pov_start = frame;
+    }
+    static const char *const kAxisNames[6] = { "LX", "LY", "RX", "RY", "LT", "RT" };
+    for (int a = 0; a < 6; ++a) {
+        if (g_rec_axis_active[a] && (!cur_axis_on[a] || cur_axis[a] != g_rec_axis_val[a])) {
+            char tok[32];
+            snprintf(tok, sizeof(tok), "%s=%d", kAxisNames[a], (int)g_rec_axis_val[a]);
+            rec_emit_span(g_rec_axis_start[a], frame, tok);
+            g_rec_axis_active[a] = 0u;
+        }
+        if (cur_axis_on[a] && !g_rec_axis_active[a]) {
+            g_rec_axis_active[a] = 1u;
+            g_rec_axis_val[a] = cur_axis[a];
+            g_rec_axis_start[a] = frame;
+        }
+    }
+}
+
+static void rec_flush_and_close(void) {
+    if (!g_rec_fp) {
+        g_rec_inited = 0;
+        return;
+    }
+    uint32_t end_f = g_rec_last_frame + 1u;
+    for (int b = 0; b < 32; ++b) {
+        if (g_rec_btn_active[b]) {
+            rec_emit_span(g_rec_btn_start[b], end_f, rec_btn_name(b));
+            g_rec_btn_active[b] = 0u;
+        }
+    }
+    if (g_rec_pov_val != 0xFFFFFFFFu) {
+        const char *pn = rec_pov_name(g_rec_pov_val);
+        if (pn) rec_emit_span(g_rec_pov_start, end_f, pn);
+        g_rec_pov_val = 0xFFFFFFFFu;
+    }
+    static const char *const kAxisNames[6] = { "LX", "LY", "RX", "RY", "LT", "RT" };
+    for (int a = 0; a < 6; ++a) {
+        if (g_rec_axis_active[a]) {
+            char tok[32];
+            snprintf(tok, sizeof(tok), "%s=%d", kAxisNames[a], (int)g_rec_axis_val[a]);
+            rec_emit_span(g_rec_axis_start[a], end_f, tok);
+            g_rec_axis_active[a] = 0u;
+        }
+    }
+    fflush(g_rec_fp);
+    fclose(g_rec_fp);
+    g_rec_fp = NULL;
+    char tmp_path[1088];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", g_rec_path);
+    if (rename(tmp_path, g_rec_path) == 0) {
+        fprintf(stderr, "[input-rec] Saved replay stream -> %s\n", g_rec_path);
+    } else {
+        fprintf(stderr, "[input-rec] WARNING: rename(%s -> %s) failed: %s\n",
+                tmp_path, g_rec_path, strerror(errno));
+    }
+    g_rec_path[0] = '\0';
+    g_rec_inited = 0;
+    g_rec_last_frame = 0u;
 }
 
 void dw8_input_script_tick(uint32_t frame) {
@@ -2253,9 +2442,11 @@ void dw8_input_script_tick(uint32_t frame) {
         dw8_input_inject_pov(any_pov_active ? active_pov : 0xFFFFFFFFu);
     }
 #endif
+    rec_on_frame_tick(frame, any_pov_active, active_pov);
 }
 
 void dw8_dinput8_shutdown(void) {
+    rec_flush_and_close();
     if (dw8_level_watch_global_reset) {
         dw8_level_watch_global_reset();
     }
