@@ -3491,7 +3491,6 @@ void dw8_win32_worker_exit_if_shutting_down(void) {
         kobj_t *tobj = g_tls_thread_obj;
         guest_thread_release_resources();
         guest_thread_mark_exited(tobj, 0u);
-        DW8_X28_EXIT_HOST();
         pthread_exit(NULL);
     }
 }
