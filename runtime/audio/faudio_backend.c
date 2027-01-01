@@ -2875,6 +2875,20 @@ void dw8_faudio_shutdown(void) {
         }
     }
 
+    /* Stop active engines first so SDL2 audio callback stops touching voices before destruction */
+    FAudio *engines_to_stop[DW8_MAX_FAUDIO_ENGINES];
+    int stop_count = 0;
+    pthread_mutex_lock(&g_faudio_lock);
+    for (int i = 0; i < DW8_MAX_FAUDIO_ENGINES; ++i) {
+        if (g_engines[i].used && g_engines[i].engine) {
+            engines_to_stop[stop_count++] = g_engines[i].engine;
+        }
+    }
+    pthread_mutex_unlock(&g_faudio_lock);
+    for (int i = 0; i < stop_count; ++i) {
+        FAudio_StopEngine(engines_to_stop[i]);
+    }
+
     /* Unregister active engine callbacks before tearing down engines */
     for (uint32_t i = 0; i < DW8_MAX_ENG_CBS; ++i) {
         FAudio *eng = NULL;

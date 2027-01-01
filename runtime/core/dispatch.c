@@ -5,6 +5,7 @@
  */
 #include "dispatch.h"
 #include "dw8_abi.h"
+#include "dw8_stub_tracker.h"
 #include "mem.h"
 #include "../d3d9_bridge/ui_glyphs.h"
 #include "../win32/seh_unwinder.h"
@@ -28,6 +29,8 @@ __attribute__((weak)) extern void  dw8_crash_set_active_cpu(void *cpu_ptr);
 __attribute__((weak)) extern void  dw8_crt_neon_memcpy(CPU *c);
 __attribute__((weak)) extern void dw8_crt_neon_memmove(CPU *c);
 __attribute__((weak)) extern void dw8_crt_neon_memset(CPU *c);
+__attribute__((weak)) extern int  dw8_win32_is_shutting_down(void);
+__attribute__((weak)) extern void dw8_win32_worker_exit_if_shutting_down(void);
 __attribute__((weak)) extern void L_005B1DD0_orig(CPU *c);
 __attribute__((weak)) extern void L_005B3A90_orig(CPU *c);
 __attribute__((weak)) extern void L_005B3910_orig(CPU *c);
@@ -351,6 +354,7 @@ int dw8_dispatch_init(void) {
     const char *force_orig = getenv("DW8_FORCE_ORIG");
     g_dw8_force_orig = (force_orig && force_orig[0] != '\0' && force_orig[0] != '0') ? 1u : 0u;
     dw8_x28_ensure_base();
+    dw8_stub_reset();
 
     if (g_fn_table) {
         free(g_fn_table);
@@ -587,6 +591,11 @@ dw8_lifted_fn dw8_lookup_fn(uint32_t va) {
 #endif
 
 static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
+    if (DW8_UNLIKELY(dw8_win32_is_shutting_down && dw8_win32_is_shutting_down())) {
+        if (dw8_win32_worker_exit_if_shutting_down) {
+            dw8_win32_worker_exit_if_shutting_down();
+        }
+    }
     /* 2. Synthetic IAT import thunks: 0x0E000000..0x0E0FFFFF */
     if (target_va >= DW8_IAT_THUNK_BASE && target_va < DW8_IAT_THUNK_END) {
         uint32_t idx = (target_va - DW8_IAT_THUNK_BASE) >> 2;
@@ -602,8 +611,10 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
             }
             fprintf(stderr, "[IAT] FATAL: called UNRESOLVED import %s!%s (thunk=0x%08X)\n",
                     e->dll, e->name, target_va);
+            dw8_stub_hit(DW8_STUB_DISPATCH_UNRESOLVED_IMPORT, DW8_STUB_CALLER_EIP(c));
+            (void)dw8_stub_verify_and_report_exit();
             dw8_dump_cpu(c, "Unresolved IAT import", target_va);
-            exit(1);
+            exit(3);
         }
         dw8_dump_cpu(c, "Invalid IAT thunk index", target_va);
         exit(1);
@@ -623,6 +634,7 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
                 return;
             }
             fprintf(stderr, "[COM] WARNING: null handler for %s::%s\n", m->iface, m->method);
+            dw8_stub_hit(DW8_STUB_DISPATCH_NULL_COM_HANDLER, DW8_STUB_CALLER_EIP(c));
             DW8_RET_STDCALL(c, 1, 0);
             return;
         }
@@ -741,6 +753,7 @@ DW8_NOINLINE int dw8_dispatch_seh_protected(CPU *c, uint32_t entry_va,
 #endif
 
     dw8_x28_ensure_base();
+    dw8_stub_reset();
 
     dw8_seh_frame_t frame;
     memset(&frame, 0, sizeof(frame));
@@ -759,11 +772,13 @@ reenter_protected:
         } else if (sj == 3) {
             /* DW8_SEH_LONGJMP_CONTINUE: handler returned CONTINUE_EXECUTION */
             dw8_x28_ensure_base();
+    dw8_stub_reset();
             cur_va = c->eip;
             goto reenter_protected;
         } else {
             /* sj == 1 (EXECUTE_HANDLER / host catch) or sj == 2 (RtlUnwind) */
             dw8_x28_ensure_base();
+    dw8_stub_reset();
             if (sj == 2) {
                 c->eax = frame.return_value;
             }

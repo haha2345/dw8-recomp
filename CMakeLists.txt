@@ -295,7 +295,6 @@ if(DW8_BUILD_HOST_PC)
                 ${DW8_SIM_KIT_INCLUDES}
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
-                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/sim"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"

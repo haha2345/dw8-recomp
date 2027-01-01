@@ -8,6 +8,7 @@
  * injection hooks. Otherwise preserves exact Stage-1 headless stub behavior.
  */
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #include "sdl_input_backend.h"
@@ -36,9 +37,22 @@ __attribute__((weak)) extern void dw8_level_watch_global_reset(void);
 extern int  dw8_dshow_is_playing(void);
 extern void dw8_vcomp_check_ktgl_ctx(void);
 
-#define DEF_DI_OK(N) static void di_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
-DEF_DI_OK(1) DEF_DI_OK(2) DEF_DI_OK(3) DEF_DI_OK(4) DEF_DI_OK(5)
-#undef DEF_DI_OK
+#define DEF_DI_STUB(NAME, N, ID) static void NAME(CPU *c) { dw8_stub_hit((ID), DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, N, DW8_S_OK); }
+#ifdef DW8_ENABLE_SDL2
+DEF_DI_STUB(di_eff_1, 1, DW8_STUB_DINPUT8_EFFECT_STUB)
+DEF_DI_STUB(di_eff_2, 2, DW8_STUB_DINPUT8_EFFECT_STUB)
+DEF_DI_STUB(di_eff_4, 4, DW8_STUB_DINPUT8_EFFECT_STUB)
+#endif
+DEF_DI_STUB(di_dev_1, 1, DW8_STUB_DINPUT8_DEV_STUB)
+DEF_DI_STUB(di_dev_2, 2, DW8_STUB_DINPUT8_DEV_STUB)
+DEF_DI_STUB(di_dev_3, 3, DW8_STUB_DINPUT8_DEV_STUB)
+DEF_DI_STUB(di_dev_4, 4, DW8_STUB_DINPUT8_DEV_STUB)
+DEF_DI_STUB(di_dev_5, 5, DW8_STUB_DINPUT8_DEV_STUB)
+DEF_DI_STUB(di_ok_2, 2, DW8_STUB_DINPUT8_STUB)
+DEF_DI_STUB(di_ok_3, 3, DW8_STUB_DINPUT8_STUB)
+DEF_DI_STUB(di_ok_4, 4, DW8_STUB_DINPUT8_STUB)
+DEF_DI_STUB(di_ok_5, 5, DW8_STUB_DINPUT8_STUB)
+#undef DEF_DI_STUB
 
 static uint32_t g_vtbl_di8    = 0;
 static uint32_t g_vtbl_didev8 = 0;
@@ -801,16 +815,16 @@ static uint32_t get_dieff_vtbl(void) {
         di_qi,                 /* 0  QueryInterface(3) */
         di_addref,             /* 1  AddRef(1) */
         di_release,            /* 2  Release(1) */
-        di_ok_4,               /* 3  Initialize(4) */
+        di_eff_4,              /* 3  Initialize(4) */
         dieff_GetEffectGuid,   /* 4  GetEffectGuid(2) */
         dieff_GetParameters,   /* 5  GetParameters(3) */
         dieff_SetParameters,   /* 6  SetParameters(3) */
         dieff_Start,           /* 7  Start(3) */
         dieff_Stop,            /* 8  Stop(1) */
         dieff_GetEffectStatus, /* 9  GetEffectStatus(2) */
-        di_ok_1,               /* 10 Download(1) */
+        di_eff_1,              /* 10 Download(1) */
         dieff_Unload,          /* 11 Unload(1) */
-        di_ok_2,               /* 12 Escape(2) */
+        di_eff_2,              /* 12 Escape(2) */
     };
     g_vtbl_dieff = dw8_com_build_vtable("IDirectInputEffect", NULL, fns, 13);
     return g_vtbl_dieff;
@@ -848,6 +862,7 @@ static void didev_CreateEffect(CPU *c) {
     }
 #endif
     if (ppdeff) wr32(ppdeff, 0u);
+    dw8_stub_hit(DW8_STUB_DINPUT8_DEV_UNSUPPORTED_E_NOTIMPL, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 5, 0x80004001u); /* E_NOTIMPL / DIERR_UNSUPPORTED */
 }
 
@@ -891,31 +906,31 @@ static uint32_t get_didev8_vtbl(void) {
         didev_EnumObjects,     /* 4  EnumObjects(4) */
         didev_GetProperty,     /* 5  GetProperty(3) */
         didev_SetProperty,     /* 6  SetProperty(3) */
-        di_ok_1,               /* 7  Acquire(1) */
-        di_ok_1,               /* 8  Unacquire(1) */
+        di_dev_1,              /* 7  Acquire(1) */
+        di_dev_1,              /* 8  Unacquire(1) */
         didev_GetDeviceState,  /* 9  GetDeviceState(3) */
         didev_GetDeviceData,   /* 10 GetDeviceData(5) */
-        di_ok_2,               /* 11 SetDataFormat(2) */
-        di_ok_2,               /* 12 SetEventNotification(2) */
-        di_ok_3,               /* 13 SetCooperativeLevel(3) */
-        di_ok_4,               /* 14 GetObjectInfo(4) */
+        di_dev_2,              /* 11 SetDataFormat(2) */
+        di_dev_2,              /* 12 SetEventNotification(2) */
+        di_dev_3,              /* 13 SetCooperativeLevel(3) */
+        di_dev_4,              /* 14 GetObjectInfo(4) */
         didev_GetDeviceInfo,   /* 15 GetDeviceInfo(2) */
-        di_ok_3,               /* 16 RunControlPanel(3) */
-        di_ok_4,               /* 17 Initialize(4) */
+        di_dev_3,              /* 16 RunControlPanel(3) */
+        di_dev_4,              /* 17 Initialize(4) */
         didev_CreateEffect,    /* 18 CreateEffect(5) */
         didev_EnumEffects,     /* 19 EnumEffects(4) */
-        di_ok_3,               /* 20 GetEffectInfo(3) */
-        di_ok_2,               /* 21 GetForceFeedbackState(2) */
-        di_ok_2,               /* 22 SendForceFeedbackCommand(2) */
-        di_ok_4,               /* 23 EnumCreatedEffectObjects(4) */
-        di_ok_2,               /* 24 Escape(2) */
+        di_dev_3,              /* 20 GetEffectInfo(3) */
+        di_dev_2,              /* 21 GetForceFeedbackState(2) */
+        di_dev_2,              /* 22 SendForceFeedbackCommand(2) */
+        di_dev_4,              /* 23 EnumCreatedEffectObjects(4) */
+        di_dev_2,              /* 24 Escape(2) */
         didev_Poll,            /* 25 Poll(1) */
-        di_ok_4,               /* 26 SendDeviceData(4) */
-        di_ok_5,               /* 27 EnumEffectsInFile(5) */
-        di_ok_5,               /* 28 WriteEffectToFile(5) */
-        di_ok_4,               /* 29 BuildActionMap(4) */
-        di_ok_4,               /* 30 SetActionMap(4) */
-        di_ok_3,               /* 31 GetImageInfo(3) */
+        di_dev_4,              /* 26 SendDeviceData(4) */
+        di_dev_5,              /* 27 EnumEffectsInFile(5) */
+        di_dev_5,              /* 28 WriteEffectToFile(5) */
+        di_dev_4,              /* 29 BuildActionMap(4) */
+        di_dev_4,              /* 30 SetActionMap(4) */
+        di_dev_3,              /* 31 GetImageInfo(3) */
     };
     g_vtbl_didev8 = dw8_com_build_vtable("IDirectInputDevice8A", NULL, fns, 32);
     return g_vtbl_didev8;

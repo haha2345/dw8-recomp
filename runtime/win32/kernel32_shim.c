@@ -3486,6 +3486,38 @@ int dw8_win32_is_app_paused(void) {
     return __atomic_load_n(&g_app_paused, __ATOMIC_ACQUIRE);
 }
 
+void dw8_win32_worker_exit_if_shutting_down(void) {
+    if (DW8_UNLIKELY(dw8_win32_is_shutting_down()) && g_tls_thread_obj != NULL) {
+        kobj_t *tobj = g_tls_thread_obj;
+        guest_thread_release_resources();
+        guest_thread_mark_exited(tobj, 0u);
+        DW8_X28_EXIT_HOST();
+        pthread_exit(NULL);
+    }
+}
+
+void dw8_win32_drain_guest_workers(uint32_t timeout_ms) {
+    __atomic_store_n(&g_shutting_down, 1, __ATOMIC_SEQ_CST);
+    dw8_win32_set_app_paused(0);
+    win32_wake_all_waiters();
+
+    active_threads_ensure_cv_init();
+    struct timespec deadline;
+    make_abs_timeout(&deadline, timeout_ms ? timeout_ms : 1500u);
+    pthread_mutex_lock(&g_active_threads_lock);
+    while (g_active_guest_threads > 0u) {
+        if (pthread_cond_timedwait(&g_active_threads_cv, &g_active_threads_lock, &deadline) == ETIMEDOUT) {
+            break;
+        }
+    }
+    uint32_t remaining = g_active_guest_threads;
+    pthread_mutex_unlock(&g_active_threads_lock);
+    if (remaining > 0u) {
+        fprintf(stderr, "[kernel32] Warning: dw8_win32_drain_guest_workers timed out with %u guest thread(s) still active\n",
+                remaining);
+    }
+}
+
 void dw8_win32_request_process_exit(int exit_code) {
     __atomic_store_n(&g_exit_code, exit_code, __ATOMIC_RELAXED);
     __atomic_store_n(&g_exit_requested, 1, __ATOMIC_RELEASE);
@@ -4411,11 +4443,14 @@ static void k32_GetExitCodeThread(CPU *c) {
 }
 
 static void k32_WaitForSingleObject(CPU *c) {
+    dw8_win32_worker_exit_if_shutting_down();
     uint32_t r = wait_handle_internal(DW8_ARG(c, 0), DW8_ARG(c, 1), 0, 0);
+    dw8_win32_worker_exit_if_shutting_down();
     DW8_RET_STDCALL(c, 2, r);
 }
 
 static void k32_WaitForMultipleObjects(CPU *c) {
+    dw8_win32_worker_exit_if_shutting_down();
     uint32_t count    = DW8_ARG(c, 0);
     uint32_t arr_va   = DW8_ARG(c, 1);
     uint32_t wait_all = DW8_ARG(c, 2);
@@ -4427,6 +4462,7 @@ static void k32_WaitForMultipleObjects(CPU *c) {
     uint32_t handles[64];
     for (uint32_t i = 0; i < count; ++i) handles[i] = rd32(arr_va + i * 4u);
     uint32_t r = wait_multiple_internal(count, handles, wait_all != 0, timeout, 0);
+    dw8_win32_worker_exit_if_shutting_down();
     DW8_RET_STDCALL(c, 4, r);
 }
 
@@ -4624,6 +4660,7 @@ static void k32_SystemTimeToFileTime(CPU *c) {
 static void k32_Sleep(CPU *c) {
     uint32_t ms = DW8_ARG(c, 0);
     if (dw8_win32_is_shutting_down()) {
+        dw8_win32_worker_exit_if_shutting_down();
         DW8_RET_STDCALL_VOID(c, 1);
         return;
     }

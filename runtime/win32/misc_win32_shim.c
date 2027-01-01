@@ -13,6 +13,7 @@
 #include "win32_common.h"
 #include "atomic_file.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_det_runtime.h"
@@ -501,10 +502,10 @@ static void winmm_timeGetTime(CPU *c) {
     uint32_t ms = (uint32_t)(dw8_dt_advance_monotonic_ns(raw_ns) / 1000000ull);
     DW8_RET_STDCALL(c, 0, ms);
 }
-static void winmm_timeBeginPeriod(CPU *c) { DW8_RET_STDCALL(c, 1, 0u); } /* TIMERR_NOERROR */
-static void winmm_timeEndPeriod(CPU *c)   { DW8_RET_STDCALL(c, 1, 0u); }
-static void winmm_timeSetEvent(CPU *c)    { DW8_RET_STDCALL(c, 5, g_next_mm_timer++); }
-static void winmm_timeKillEvent(CPU *c)   { DW8_RET_STDCALL(c, 1, 0u); }
+static void winmm_timeBeginPeriod(CPU *c) { dw8_stub_hit(DW8_STUB_WINMM_TIME_BEGIN_PERIOD, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 0u); } /* TIMERR_NOERROR */
+static void winmm_timeEndPeriod(CPU *c)   { dw8_stub_hit(DW8_STUB_WINMM_TIME_END_PERIOD, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 0u); }
+static void winmm_timeSetEvent(CPU *c)    { dw8_stub_hit(DW8_STUB_WINMM_TIME_SET_EVENT, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 5, g_next_mm_timer++); }
+static void winmm_timeKillEvent(CPU *c)   { dw8_stub_hit(DW8_STUB_WINMM_TIME_KILL_EVENT, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 0u); }
 
 /* ============================================================================
  * ole32.dll (7 imports) + CoCreateInstance GUID dispatcher
@@ -550,9 +551,9 @@ static const dw8_guid_t kCLSID_WMAsfReader = {
     0x187463a0u, 0x5bb7u, 0x11d3u, {0xac, 0xbe, 0x00, 0x80, 0xc7, 0x5e, 0x24, 0x6e}
 };
 
-static void ole_CoInitialize(CPU *c)          { DW8_RET_STDCALL(c, 1, DW8_S_OK); }
-static void ole_CoInitializeEx(CPU *c)        { DW8_RET_STDCALL(c, 2, DW8_S_OK); }
-static void ole_CoUninitialize(CPU *c)        { DW8_RET_STDCALL_VOID(c, 0); }
+static void ole_CoInitialize(CPU *c)          { dw8_stub_hit(DW8_STUB_OLE32_COINIT_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, DW8_S_OK); }
+static void ole_CoInitializeEx(CPU *c)        { dw8_stub_hit(DW8_STUB_OLE32_COINIT_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 2, DW8_S_OK); }
+static void ole_CoUninitialize(CPU *c)        { dw8_stub_hit(DW8_STUB_OLE32_COINIT_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL_VOID(c, 0); }
 static void ole_CoFreeUnusedLibraries(CPU *c) { DW8_RET_STDCALL_VOID(c, 0); }
 static void ole_CoTaskMemAlloc(CPU *c)        { DW8_RET_STDCALL(c, 1, dw8_heap_alloc(DW8_ARG(c, 0), 1)); }
 static void ole_CoTaskMemFree(CPU *c)         { dw8_heap_free(DW8_ARG(c, 0)); DW8_RET_STDCALL_VOID(c, 1); }

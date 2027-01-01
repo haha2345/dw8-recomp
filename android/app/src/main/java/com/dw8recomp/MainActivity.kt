@@ -340,6 +340,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private var diagDumpFrame: String? = null
     private var diagPassBisectFrame: Int = 0
     private var diagPassBisectOut: String? = null
+    private var diagStubReportJson: String? = null
     private var diagMicroProbeRequested: Boolean = false
     private var diagMicroProbeOut: String = "/sdcard/Download/dw8_device_facts.json"
     private var diagMicroProbeDispatched: Boolean = false
@@ -2284,6 +2285,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             launchIntent.hasExtra("dump_frame") ||
             launchIntent.hasExtra("pass_bisect_frame") ||
             launchIntent.hasExtra("pass_bisect_out") ||
+            launchIntent.hasExtra("stub_report_json") ||
             launchIntent.hasExtra("micro_probe") ||
             launchIntent.hasExtra("auto_exit")
 
@@ -2303,6 +2305,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         diagDumpFrame = null
         diagPassBisectFrame = 0
         diagPassBisectOut = null
+        diagStubReportJson = null
         diagMicroProbeRequested = false
         diagMicroProbeOut = "/sdcard/Download/dw8_device_facts.json"
         diagAutoExit = false
@@ -2355,6 +2358,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                         if (idx + 1 < toks.size) diagPassBisectOut = toks[++idx]
                     }
                     t.startsWith("--pass-bisect-out=") -> diagPassBisectOut = t.removePrefix("--pass-bisect-out=")
+                    t == "--stub-report-json" -> {
+                        if (idx + 1 < toks.size) diagStubReportJson = toks[++idx]
+                    }
+                    t.startsWith("--stub-report-json=") -> diagStubReportJson = t.removePrefix("--stub-report-json=")
                     t == "--micro-probe" -> {
                         diagMicroProbeRequested = true
                         if (idx + 1 < toks.size && !toks[idx + 1].startsWith("--")) {
@@ -2397,6 +2404,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             diagPassBisectFrame = launchIntent.getIntExtra("pass_bisect_frame", diagPassBisectFrame)
         }
         launchIntent.getStringExtra("pass_bisect_out")?.takeIf { it.isNotBlank() }?.let { diagPassBisectOut = it }
+        launchIntent.getStringExtra("stub_report_json")?.takeIf { it.isNotBlank() }?.let { diagStubReportJson = it }
         if (launchIntent.hasExtra("micro_probe")) {
             diagMicroProbeRequested = launchIntent.getBooleanExtra("micro_probe", diagMicroProbeRequested)
         }
@@ -2735,6 +2743,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         var effectiveMaxFrames = 0
         if (isDebugReproBuild()) {
             val kvs = mutableListOf<String>()
+            val stubReportFile = diagStubReportJson?.takeIf { it.isNotBlank() }
+                ?: File(filesDir, "diagnostics/stub_hits.json").absolutePath
+            File(stubReportFile).parentFile?.mkdirs()
+            kvs.add("DW8_STUB_REPORT_JSON=$stubReportFile")
             if (diagEnableVvl) kvs.add("DW8_VK_VALIDATION=1")
             if (!diagGamepadReplay.isNullOrBlank()) kvs.add("DW8_GAMEPAD_REPLAY=${diagGamepadReplay}")
             if (!diagStateScript.isNullOrBlank()) kvs.add("DW8_STATE_SCRIPT=${diagStateScript}")

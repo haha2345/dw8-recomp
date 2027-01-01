@@ -64,6 +64,8 @@ void        dw8_win32_set_exe_path(const char *win_path);
 
 /* Cooperative process exit, shutdown, and subsystem reset hooks */
 void dw8_win32_request_process_exit(int exit_code);
+void dw8_win32_drain_guest_workers(uint32_t timeout_ms);
+void dw8_win32_worker_exit_if_shutting_down(void);
 void dw8_win32_exit_process_now(uint32_t exit_code);
 int  dw8_win32_is_shutting_down(void);
 void dw8_win32_set_main_exit_jmpbuf(void *jmpbuf_ptr, int valid);

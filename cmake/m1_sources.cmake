@@ -5,6 +5,7 @@
 
 list(APPEND DW8_MOD_RUNTIME_SOURCES
     "${DW8_REPO_ROOT}/runtime/core/dw8_level_watch.c"
+    "${DW8_REPO_ROOT}/runtime/core/dw8_stub_tracker.c"
     "${DW8_REPO_ROOT}/runtime/win32/steam_dlc_table.c"
     "${DW8_REPO_ROOT}/runtime/win32/seh_unwinder.c"
     "${DW8_REPO_ROOT}/runtime/win32/atomic_file.c"

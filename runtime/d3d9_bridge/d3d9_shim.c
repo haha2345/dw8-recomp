@@ -15,6 +15,7 @@
 #include "dxvk_backend.h"
 #include "ui_glyphs.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
@@ -1194,9 +1195,50 @@ extern void *dw8_d3dx9_plane_from_points(void *out, const void *v1, const void *
 /* ============================================================================
  * Generic __stdcall S_OK return helpers by exact argument count (including this)
  * ============================================================================ */
-#define DEF_OK_N(N) static void d3d_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
-DEF_OK_N(1) DEF_OK_N(2) DEF_OK_N(3) DEF_OK_N(4) DEF_OK_N(5) DEF_OK_N(7)
-#undef DEF_OK_N
+#define DEF_D3D_STUB(NAME, N, ID) static void NAME(CPU *c) { dw8_stub_hit((ID), DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, N, DW8_S_OK); }
+DEF_D3D_STUB(d3d_res_ok_1, 1, DW8_STUB_D3D9RES_PRIVDATA_PRIORITY_PRELOAD)
+DEF_D3D_STUB(d3d_res_ok_2, 2, DW8_STUB_D3D9RES_PRIVDATA_PRIORITY_PRELOAD)
+DEF_D3D_STUB(d3d_res_ok_4, 4, DW8_STUB_D3D9RES_PRIVDATA_PRIORITY_PRELOAD)
+DEF_D3D_STUB(d3d_res_ok_5, 5, DW8_STUB_D3D9RES_PRIVDATA_PRIORITY_PRELOAD)
+DEF_D3D_STUB(d3d_tex_autogen_1, 1, DW8_STUB_D3D9TEX_AUTOGEN_FILTER_TYPE)
+DEF_D3D_STUB(d3d_tex_autogen_2, 2, DW8_STUB_D3D9TEX_AUTOGEN_FILTER_TYPE)
+DEF_D3D_STUB(d3d_query_ok_1, 1, DW8_STUB_D3D9QUERY_STUB)
+DEF_D3D_STUB(d3d_shader_ok_1, 1, DW8_STUB_D3D9SHADER_DECL_STUB)
+DEF_D3D_STUB(d3d_shader_ok_2, 2, DW8_STUB_D3D9SHADER_DECL_STUB)
+DEF_D3D_STUB(d3d9_reg_sw_dev, 2, DW8_STUB_D3D9_REGISTER_SOFTWARE_DEVICE)
+DEF_D3D_STUB(d3d_surf_get_dc, 2, DW8_STUB_D3D9SURF_GET_DC)
+DEF_D3D_STUB(d3d_surf_rel_dc, 2, DW8_STUB_D3D9SURF_RELEASE_DC)
+DEF_D3D_STUB(d3d_dev_set_cursor_props, 4, DW8_STUB_D3D9DEV_SET_CURSOR_PROPERTIES)
+DEF_D3D_STUB(d3d_dev_set_cursor_pos, 4, DW8_STUB_D3D9DEV_SET_CURSOR_POSITION)
+DEF_D3D_STUB(d3d_dev_show_cursor, 2, DW8_STUB_D3D9DEV_SHOW_CURSOR)
+DEF_D3D_STUB(d3d_dev_create_swapchain, 3, DW8_STUB_D3D9DEV_CREATE_ADDITIONAL_SWAP_CHAIN)
+DEF_D3D_STUB(d3d_dev_get_swapchain, 3, DW8_STUB_D3D9DEV_GET_SWAP_CHAIN)
+DEF_D3D_STUB(d3d_dev_get_num_swapchains, 1, DW8_STUB_D3D9DEV_GET_NUMBER_OF_SWAP_CHAINS)
+DEF_D3D_STUB(d3d_dev_get_raster_status, 3, DW8_STUB_D3D9DEV_GET_RASTER_STATUS)
+DEF_D3D_STUB(d3d_dev_set_dialog_mode, 2, DW8_STUB_D3D9DEV_SET_DIALOG_BOX_MODE)
+DEF_D3D_STUB(d3d_dev_get_frontbuf_data, 3, DW8_STUB_D3D9DEV_GET_FRONT_BUFFER_DATA)
+DEF_D3D_STUB(d3d_dev_mul_transform, 3, DW8_STUB_D3D9DEV_MULTIPLY_TRANSFORM)
+DEF_D3D_STUB(d3d_dev_set_material, 2, DW8_STUB_D3D9DEV_SET_MATERIAL)
+DEF_D3D_STUB(d3d_dev_get_material, 2, DW8_STUB_D3D9DEV_GET_MATERIAL)
+DEF_D3D_STUB(d3d_dev_set_light, 3, DW8_STUB_D3D9DEV_SET_LIGHT)
+DEF_D3D_STUB(d3d_dev_get_light, 3, DW8_STUB_D3D9DEV_GET_LIGHT)
+DEF_D3D_STUB(d3d_dev_light_enable, 3, DW8_STUB_D3D9DEV_LIGHT_ENABLE)
+DEF_D3D_STUB(d3d_dev_get_light_enable, 3, DW8_STUB_D3D9DEV_GET_LIGHT_ENABLE)
+DEF_D3D_STUB(d3d_dev_set_clip_status, 2, DW8_STUB_D3D9DEV_SET_CLIP_STATUS)
+DEF_D3D_STUB(d3d_dev_get_clip_status, 2, DW8_STUB_D3D9DEV_GET_CLIP_STATUS)
+DEF_D3D_STUB(d3d_dev_set_pal_entries, 3, DW8_STUB_D3D9DEV_SET_PALETTE_ENTRIES)
+DEF_D3D_STUB(d3d_dev_get_pal_entries, 3, DW8_STUB_D3D9DEV_GET_PALETTE_ENTRIES)
+DEF_D3D_STUB(d3d_dev_set_cur_tex_pal, 2, DW8_STUB_D3D9DEV_SET_CURRENT_TEXTURE_PALETTE)
+DEF_D3D_STUB(d3d_dev_get_cur_tex_pal, 2, DW8_STUB_D3D9DEV_GET_CURRENT_TEXTURE_PALETTE)
+DEF_D3D_STUB(d3d_dev_set_sw_vp, 2, DW8_STUB_D3D9DEV_SET_SW_VERTEX_PROCESSING)
+DEF_D3D_STUB(d3d_dev_get_sw_vp, 1, DW8_STUB_D3D9DEV_GET_SW_VERTEX_PROCESSING)
+DEF_D3D_STUB(d3d_dev_set_npatch_mode, 2, DW8_STUB_D3D9DEV_SET_NPATCH_MODE)
+DEF_D3D_STUB(d3d_dev_get_npatch_mode, 1, DW8_STUB_D3D9DEV_GET_NPATCH_MODE)
+DEF_D3D_STUB(d3d_dev_process_verts, 7, DW8_STUB_D3D9DEV_PROCESS_VERTICES)
+DEF_D3D_STUB(d3d_dev_draw_rect_patch, 4, DW8_STUB_D3D9DEV_DRAW_RECT_PATCH)
+DEF_D3D_STUB(d3d_dev_draw_tri_patch, 4, DW8_STUB_D3D9DEV_DRAW_TRI_PATCH)
+DEF_D3D_STUB(d3d_dev_delete_patch, 2, DW8_STUB_D3D9DEV_DELETE_PATCH)
+#undef DEF_D3D_STUB
 
 static inline int is_valid_guest_com_va_c(uint32_t va);
 static uint32_t g_vk_backbuf_surf_va = 0u;
@@ -2551,26 +2593,33 @@ static void surf_GetContainer(CPU *c) {
 
 static uint32_t get_surface_vtbl(void) {
     if (g_vtbl_surface) return g_vtbl_surface;
+    static const char *const names[17] = {
+        "QueryInterface", "AddRef", "Release", "GetDevice",
+        "SetPrivateData", "GetPrivateData", "FreePrivateData",
+        "SetPriority", "GetPriority", "PreLoad", "GetType",
+        "GetContainer", "GetDesc", "LockRect", "UnlockRect",
+        "GetDC", "ReleaseDC"
+    };
     static const dw8_shim_fn fns[17] = {
         d3d_unknown_qi,      /* 0  QueryInterface(3) */
         d3d_unknown_addref,  /* 1  AddRef(1) */
         d3d_unknown_release, /* 2  Release(1) */
         d3d_res_GetDevice,   /* 3  GetDevice(2) */
-        d3d_ok_5,            /* 4  SetPrivateData(5) */
-        d3d_ok_4,            /* 5  GetPrivateData(4) */
-        d3d_ok_2,            /* 6  FreePrivateData(2) */
-        d3d_ok_2,            /* 7  SetPriority(2) */
-        d3d_ok_1,            /* 8  GetPriority(1) */
-        d3d_ok_1,            /* 9  PreLoad(1) */
+        d3d_res_ok_5,        /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,        /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,        /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,        /* 7  SetPriority(2) */
+        d3d_res_ok_1,        /* 8  GetPriority(1) */
+        d3d_res_ok_1,        /* 9  PreLoad(1) */
         d3d_res_GetType,     /* 10 GetType(1) */
         surf_GetContainer,   /* 11 GetContainer(3) */
         surf_GetDesc,        /* 12 GetDesc(2) */
         surf_LockRect,       /* 13 LockRect(4) */
         surf_UnlockRect,     /* 14 UnlockRect(1) */
-        d3d_ok_2,            /* 15 GetDC(2) */
-        d3d_ok_2,            /* 16 ReleaseDC(2) */
+        d3d_surf_get_dc,     /* 15 GetDC(2) */
+        d3d_surf_rel_dc,     /* 16 ReleaseDC(2) */
     };
-    g_vtbl_surface = dw8_com_build_vtable("IDirect3DSurface9", NULL, fns, 17);
+    g_vtbl_surface = dw8_com_build_vtable("IDirect3DSurface9", names, fns, 17);
     return g_vtbl_surface;
 }
 
@@ -2794,18 +2843,18 @@ static uint32_t get_texture_vtbl(void) {
         d3d_unknown_addref,      /* 1  AddRef(1) */
         d3d_unknown_release,     /* 2  Release(1) */
         d3d_res_GetDevice,       /* 3  GetDevice(2) */
-        d3d_ok_5,                /* 4  SetPrivateData(5) */
-        d3d_ok_4,                /* 5  GetPrivateData(4) */
-        d3d_ok_2,                /* 6  FreePrivateData(2) */
-        d3d_ok_2,                /* 7  SetPriority(2) */
-        d3d_ok_1,                /* 8  GetPriority(1) */
-        d3d_ok_1,                /* 9  PreLoad(1) */
+        d3d_res_ok_5,            /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,            /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,            /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,            /* 7  SetPriority(2) */
+        d3d_res_ok_1,            /* 8  GetPriority(1) */
+        d3d_res_ok_1,            /* 9  PreLoad(1) */
         d3d_res_GetType,         /* 10 GetType(1) */
         tex_SetLOD,              /* 11 SetLOD(2) */
         tex_GetLOD,              /* 12 GetLOD(1) */
         tex_GetLevelCount,       /* 13 GetLevelCount(1) */
-        d3d_ok_2,                /* 14 SetAutoGenFilterType(2) */
-        d3d_ok_1,                /* 15 GetAutoGenFilterType(1) */
+        d3d_tex_autogen_2,       /* 14 SetAutoGenFilterType(2) */
+        d3d_tex_autogen_1,       /* 15 GetAutoGenFilterType(1) */
         tex_GenerateMipSubLevels,/* 16 GenerateMipSubLevels(1) */
         tex_GetLevelDesc,        /* 17 GetLevelDesc(3) */
         tex_GetSurfaceLevel,     /* 18 GetSurfaceLevel(3) */
@@ -2959,18 +3008,18 @@ static uint32_t get_cubetex_vtbl(void) {
         d3d_unknown_addref,      /* 1  AddRef(1) */
         d3d_unknown_release,     /* 2  Release(1) */
         d3d_res_GetDevice,       /* 3  GetDevice(2) */
-        d3d_ok_5,                /* 4  SetPrivateData(5) */
-        d3d_ok_4,                /* 5  GetPrivateData(4) */
-        d3d_ok_2,                /* 6  FreePrivateData(2) */
-        d3d_ok_2,                /* 7  SetPriority(2) */
-        d3d_ok_1,                /* 8  GetPriority(1) */
-        d3d_ok_1,                /* 9  PreLoad(1) */
+        d3d_res_ok_5,            /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,            /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,            /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,            /* 7  SetPriority(2) */
+        d3d_res_ok_1,            /* 8  GetPriority(1) */
+        d3d_res_ok_1,            /* 9  PreLoad(1) */
         d3d_res_GetType,         /* 10 GetType(1) */
         tex_SetLOD,              /* 11 SetLOD(2) */
         tex_GetLOD,              /* 12 GetLOD(1) */
         tex_GetLevelCount,       /* 13 GetLevelCount(1) */
-        d3d_ok_2,                /* 14 SetAutoGenFilterType(2) */
-        d3d_ok_1,                /* 15 GetAutoGenFilterType(1) */
+        d3d_tex_autogen_2,       /* 14 SetAutoGenFilterType(2) */
+        d3d_tex_autogen_1,       /* 15 GetAutoGenFilterType(1) */
         tex_GenerateMipSubLevels,/* 16 GenerateMipSubLevels(1) */
         cube_GetLevelDesc,       /* 17 GetLevelDesc(3) */
         cube_GetCubeMapSurface,  /* 18 GetCubeMapSurface(4) */
@@ -3152,9 +3201,9 @@ static uint32_t get_volume_vtbl(void) {
         d3d_unknown_addref,      /* 1  AddRef(1) */
         d3d_unknown_release,     /* 2  Release(1) */
         vol_GetDevice,           /* 3  GetDevice(2) */
-        d3d_ok_5,                /* 4  SetPrivateData(5) */
-        d3d_ok_4,                /* 5  GetPrivateData(4) */
-        d3d_ok_2,                /* 6  FreePrivateData(2) */
+        d3d_res_ok_5,            /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,            /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,            /* 6  FreePrivateData(2) */
         vol_GetContainer,        /* 7  GetContainer(3) */
         vol_GetDesc,             /* 8  GetDesc(2) */
         vol_LockBox,             /* 9  LockBox(4) */
@@ -3292,18 +3341,18 @@ static uint32_t get_voltex_vtbl(void) {
         d3d_unknown_addref,      /* 1  AddRef(1) */
         d3d_unknown_release,     /* 2  Release(1) */
         d3d_res_GetDevice,       /* 3  GetDevice(2) */
-        d3d_ok_5,                /* 4  SetPrivateData(5) */
-        d3d_ok_4,                /* 5  GetPrivateData(4) */
-        d3d_ok_2,                /* 6  FreePrivateData(2) */
-        d3d_ok_2,                /* 7  SetPriority(2) */
-        d3d_ok_1,                /* 8  GetPriority(1) */
-        d3d_ok_1,                /* 9  PreLoad(1) */
+        d3d_res_ok_5,            /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,            /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,            /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,            /* 7  SetPriority(2) */
+        d3d_res_ok_1,            /* 8  GetPriority(1) */
+        d3d_res_ok_1,            /* 9  PreLoad(1) */
         d3d_res_GetType,         /* 10 GetType(1) */
         tex_SetLOD,              /* 11 SetLOD(2) */
         tex_GetLOD,              /* 12 GetLOD(1) */
         tex_GetLevelCount,       /* 13 GetLevelCount(1) */
-        d3d_ok_2,                /* 14 SetAutoGenFilterType(2) */
-        d3d_ok_1,                /* 15 GetAutoGenFilterType(1) */
+        d3d_tex_autogen_2,       /* 14 SetAutoGenFilterType(2) */
+        d3d_tex_autogen_1,       /* 15 GetAutoGenFilterType(1) */
         tex_GenerateMipSubLevels,/* 16 GenerateMipSubLevels(1) */
         voltex_GetLevelDesc,     /* 17 GetLevelDesc(3) */
         voltex_GetVolumeLevel,   /* 18 GetVolumeLevel(3) */
@@ -3415,12 +3464,12 @@ static uint32_t get_buffer_vtbl(void) {
         d3d_unknown_addref,  /* 1  AddRef(1) */
         d3d_unknown_release, /* 2  Release(1) */
         d3d_res_GetDevice,   /* 3  GetDevice(2) */
-        d3d_ok_5,            /* 4  SetPrivateData(5) */
-        d3d_ok_4,            /* 5  GetPrivateData(4) */
-        d3d_ok_2,            /* 6  FreePrivateData(2) */
-        d3d_ok_2,            /* 7  SetPriority(2) */
-        d3d_ok_1,            /* 8  GetPriority(1) */
-        d3d_ok_1,            /* 9  PreLoad(1) */
+        d3d_res_ok_5,        /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,        /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,        /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,        /* 7  SetPriority(2) */
+        d3d_res_ok_1,        /* 8  GetPriority(1) */
+        d3d_res_ok_1,        /* 9  PreLoad(1) */
         d3d_res_GetType,     /* 10 GetType(1) */
         buf_Lock,            /* 11 Lock(5) */
         buf_Unlock,          /* 12 Unlock(1) */
@@ -3436,12 +3485,12 @@ static uint32_t get_ibuffer_vtbl(int is_32) {
         d3d_unknown_addref,  /* 1  AddRef(1) */
         d3d_unknown_release, /* 2  Release(1) */
         d3d_res_GetDevice,   /* 3  GetDevice(2) */
-        d3d_ok_5,            /* 4  SetPrivateData(5) */
-        d3d_ok_4,            /* 5  GetPrivateData(4) */
-        d3d_ok_2,            /* 6  FreePrivateData(2) */
-        d3d_ok_2,            /* 7  SetPriority(2) */
-        d3d_ok_1,            /* 8  GetPriority(1) */
-        d3d_ok_1,            /* 9  PreLoad(1) */
+        d3d_res_ok_5,        /* 4  SetPrivateData(5) */
+        d3d_res_ok_4,        /* 5  GetPrivateData(4) */
+        d3d_res_ok_2,        /* 6  FreePrivateData(2) */
+        d3d_res_ok_2,        /* 7  SetPriority(2) */
+        d3d_res_ok_1,        /* 8  GetPriority(1) */
+        d3d_res_ok_1,        /* 9  PreLoad(1) */
         d3d_res_GetType,     /* 10 GetType(1) */
         buf_Lock,            /* 11 Lock(5) */
         buf_Unlock,          /* 12 Unlock(1) */
@@ -3530,7 +3579,7 @@ static uint32_t get_query_vtbl(void) {
     if (g_vtbl_query) return g_vtbl_query;
     static const dw8_shim_fn fns[8] = {
         d3d_unknown_qi, d3d_unknown_addref, d3d_unknown_release,
-        d3d_res_GetDevice, d3d_ok_1, d3d_ok_1, query_Issue, query_GetData
+        d3d_res_GetDevice, d3d_query_ok_1, d3d_query_ok_1, query_Issue, query_GetData
     };
     g_vtbl_query = dw8_com_build_vtable("IDirect3DQuery9", NULL, fns, 8);
     return g_vtbl_query;
@@ -3555,7 +3604,7 @@ static uint32_t get_shader_vtbl(void) {
     if (g_vtbl_shader) return g_vtbl_shader;
     static const dw8_shim_fn fns[8] = {
         d3d_unknown_qi, d3d_unknown_addref, d3d_unknown_release,
-        d3d_res_GetDevice, shader_or_decl_GetData, d3d_ok_2, d3d_ok_2, d3d_ok_1
+        d3d_res_GetDevice, shader_or_decl_GetData, d3d_shader_ok_2, d3d_shader_ok_2, d3d_shader_ok_1
     };
     g_vtbl_shader = dw8_com_build_vtable("IDirect3DShaderOrDecl9", NULL, fns, 8);
     return g_vtbl_shader;
@@ -5733,6 +5782,38 @@ static void dev_Present(CPU *c) {
 
 static uint32_t get_device_vtbl(void) {
     if (g_vtbl_device) return g_vtbl_device;
+    static const char *const names[119] = {
+        "QueryInterface", "AddRef", "Release", "TestCooperativeLevel",
+        "GetAvailableTextureMem", "EvictManagedResources", "GetDirect3D", "GetDeviceCaps",
+        "GetDisplayMode", "GetCreationParameters", "SetCursorProperties", "SetCursorPosition",
+        "ShowCursor", "CreateAdditionalSwapChain", "GetSwapChain", "GetNumberOfSwapChains",
+        "Reset", "Present", "GetBackBuffer", "GetRasterStatus",
+        "SetDialogBoxMode", "SetGammaRamp", "GetGammaRamp", "CreateTexture",
+        "CreateVolumeTexture", "CreateCubeTexture", "CreateVertexBuffer", "CreateIndexBuffer",
+        "CreateRenderTarget", "CreateDepthStencilSurface", "UpdateSurface", "UpdateTexture",
+        "GetRenderTargetData", "GetFrontBufferData", "StretchRect", "ColorFill",
+        "CreateOffscreenPlainSurface", "SetRenderTarget", "GetRenderTarget", "SetDepthStencilSurface",
+        "GetDepthStencilSurface", "BeginScene", "EndScene", "Clear",
+        "SetTransform", "GetTransform", "MultiplyTransform", "SetViewport",
+        "GetViewport", "SetMaterial", "GetMaterial", "SetLight",
+        "GetLight", "LightEnable", "GetLightEnable", "SetClipPlane",
+        "GetClipPlane", "SetRenderState", "GetRenderState", "CreateStateBlock",
+        "BeginStateBlock", "EndStateBlock", "SetClipStatus", "GetClipStatus",
+        "GetTexture", "SetTexture", "GetTextureStageState", "SetTextureStageState",
+        "GetSamplerState", "SetSamplerState", "ValidateDevice", "SetPaletteEntries",
+        "GetPaletteEntries", "SetCurrentTexturePalette", "GetCurrentTexturePalette", "SetScissorRect",
+        "GetScissorRect", "SetSoftwareVertexProcessing", "GetSoftwareVertexProcessing", "SetNPatchMode",
+        "GetNPatchMode", "DrawPrimitive", "DrawIndexedPrimitive", "DrawPrimitiveUP",
+        "DrawIndexedPrimitiveUP", "ProcessVertices", "CreateVertexDeclaration", "SetVertexDeclaration",
+        "GetVertexDeclaration", "SetFVF", "GetFVF", "CreateVertexShader",
+        "SetVertexShader", "GetVertexShader", "SetVertexShaderConstantF", "GetVertexShaderConstantF",
+        "SetVertexShaderConstantI", "GetVertexShaderConstantI", "SetVertexShaderConstantB", "GetVertexShaderConstantB",
+        "SetStreamSource", "GetStreamSource", "SetStreamSourceFreq", "GetStreamSourceFreq",
+        "SetIndices", "GetIndices", "CreatePixelShader", "SetPixelShader",
+        "GetPixelShader", "SetPixelShaderConstantF", "GetPixelShaderConstantF", "SetPixelShaderConstantI",
+        "GetPixelShaderConstantI", "SetPixelShaderConstantB", "GetPixelShaderConstantB", "DrawRectPatch",
+        "DrawTriPatch", "DeletePatch", "CreateQuery"
+    };
     static const dw8_shim_fn fns[119] = {
         d3d_unknown_qi,                 /* 0   QueryInterface(3) */
         d3d_unknown_addref,             /* 1   AddRef(1) */
@@ -5744,17 +5825,17 @@ static uint32_t get_device_vtbl(void) {
         dev_GetDeviceCaps,              /* 7   GetDeviceCaps(2) */
         dev_GetDisplayMode,             /* 8   GetDisplayMode(3) */
         dev_GetCreationParameters,      /* 9   GetCreationParameters(2) */
-        d3d_ok_4,                       /* 10  SetCursorProperties(4) */
-        d3d_ok_4,                       /* 11  SetCursorPosition(4) */
-        d3d_ok_2,                       /* 12  ShowCursor(2) */
-        d3d_ok_3,                       /* 13  CreateAdditionalSwapChain(3) */
-        d3d_ok_3,                       /* 14  GetSwapChain(3) */
-        d3d_ok_1,                       /* 15  GetNumberOfSwapChains(1) */
+        d3d_dev_set_cursor_props,       /* 10  SetCursorProperties(4) */
+        d3d_dev_set_cursor_pos,         /* 11  SetCursorPosition(4) */
+        d3d_dev_show_cursor,            /* 12  ShowCursor(2) */
+        d3d_dev_create_swapchain,       /* 13  CreateAdditionalSwapChain(3) */
+        d3d_dev_get_swapchain,          /* 14  GetSwapChain(3) */
+        d3d_dev_get_num_swapchains,     /* 15  GetNumberOfSwapChains(1) */
         dev_Reset,                      /* 16  Reset(2) */
         dev_Present,                    /* 17  Present(5) */
         dev_GetBackBuffer,              /* 18  GetBackBuffer(5) */
-        d3d_ok_3,                       /* 19  GetRasterStatus(3) */
-        d3d_ok_2,                       /* 20  SetDialogBoxMode(2) */
+        d3d_dev_get_raster_status,      /* 19  GetRasterStatus(3) */
+        d3d_dev_set_dialog_mode,        /* 20  SetDialogBoxMode(2) */
         dev_SetGammaRamp,               /* 21  SetGammaRamp(4) */
         dev_GetGammaRamp,               /* 22  GetGammaRamp(3) */
         dev_CreateTexture,              /* 23  CreateTexture(9) */
@@ -5767,7 +5848,7 @@ static uint32_t get_device_vtbl(void) {
         dev_UpdateSurface,              /* 30  UpdateSurface(5) */
         dev_UpdateTexture,              /* 31  UpdateTexture(3) */
         dev_GetRenderTargetData,        /* 32  GetRenderTargetData(3) */
-        d3d_ok_3,                       /* 33  GetFrontBufferData(3) */
+        d3d_dev_get_frontbuf_data,      /* 33  GetFrontBufferData(3) */
         dev_StretchRect,                /* 34  StretchRect(6) */
         dev_ColorFill,                  /* 35  ColorFill(4) */
         dev_CreateOffscreenPlainSurface,/* 36  CreateOffscreenPlainSurface(7) */
@@ -5780,15 +5861,15 @@ static uint32_t get_device_vtbl(void) {
         dev_Clear,                      /* 43  Clear(7) */
         dev_SetTransform,               /* 44  SetTransform(3) */
         dev_GetTransform,               /* 45  GetTransform(3) */
-        d3d_ok_3,                       /* 46  MultiplyTransform(3) */
+        d3d_dev_mul_transform,          /* 46  MultiplyTransform(3) */
         dev_SetViewport,                /* 47  SetViewport(2) */
         dev_GetViewport,                /* 48  GetViewport(2) */
-        d3d_ok_2,                       /* 49  SetMaterial(2) */
-        d3d_ok_2,                       /* 50  GetMaterial(2) */
-        d3d_ok_3,                       /* 51  SetLight(3) */
-        d3d_ok_3,                       /* 52  GetLight(3) */
-        d3d_ok_3,                       /* 53  LightEnable(3) */
-        d3d_ok_3,                       /* 54  GetLightEnable(3) */
+        d3d_dev_set_material,           /* 49  SetMaterial(2) */
+        d3d_dev_get_material,           /* 50  GetMaterial(2) */
+        d3d_dev_set_light,              /* 51  SetLight(3) */
+        d3d_dev_get_light,              /* 52  GetLight(3) */
+        d3d_dev_light_enable,           /* 53  LightEnable(3) */
+        d3d_dev_get_light_enable,       /* 54  GetLightEnable(3) */
         dev_SetClipPlane,               /* 55  SetClipPlane(3) */
         dev_GetClipPlane,               /* 56  GetClipPlane(3) */
         dev_SetRenderState,             /* 57  SetRenderState(3) */
@@ -5796,8 +5877,8 @@ static uint32_t get_device_vtbl(void) {
         dev_CreateStateBlock,           /* 59  CreateStateBlock(3) */
         dev_BeginStateBlock,            /* 60  BeginStateBlock(1) */
         dev_EndStateBlock,              /* 61  EndStateBlock(2) */
-        d3d_ok_2,                       /* 62  SetClipStatus(2) */
-        d3d_ok_2,                       /* 63  GetClipStatus(2) */
+        d3d_dev_set_clip_status,        /* 62  SetClipStatus(2) */
+        d3d_dev_get_clip_status,        /* 63  GetClipStatus(2) */
         dev_GetTexture,                 /* 64  GetTexture(3) */
         dev_SetTexture,                 /* 65  SetTexture(3) */
         dev_GetTextureStageState,       /* 66  GetTextureStageState(4) */
@@ -5805,21 +5886,21 @@ static uint32_t get_device_vtbl(void) {
         dev_GetSamplerState,            /* 68  GetSamplerState(4) */
         dev_SetSamplerState,            /* 69  SetSamplerState(4) */
         dev_ValidateDevice,             /* 70  ValidateDevice(2) */
-        d3d_ok_3,                       /* 71  SetPaletteEntries(3) */
-        d3d_ok_3,                       /* 72  GetPaletteEntries(3) */
-        d3d_ok_2,                       /* 73  SetCurrentTexturePalette(2) */
-        d3d_ok_2,                       /* 74  GetCurrentTexturePalette(2) */
+        d3d_dev_set_pal_entries,        /* 71  SetPaletteEntries(3) */
+        d3d_dev_get_pal_entries,        /* 72  GetPaletteEntries(3) */
+        d3d_dev_set_cur_tex_pal,        /* 73  SetCurrentTexturePalette(2) */
+        d3d_dev_get_cur_tex_pal,        /* 74  GetCurrentTexturePalette(2) */
         dev_SetScissorRect,             /* 75  SetScissorRect(2) */
         dev_GetScissorRect,             /* 76  GetScissorRect(2) */
-        d3d_ok_2,                       /* 77  SetSoftwareVertexProcessing(2) */
-        d3d_ok_1,                       /* 78  GetSoftwareVertexProcessing(1) */
-        d3d_ok_2,                       /* 79  SetNPatchMode(2) */
-        d3d_ok_1,                       /* 80  GetNPatchMode(1) */
+        d3d_dev_set_sw_vp,              /* 77  SetSoftwareVertexProcessing(2) */
+        d3d_dev_get_sw_vp,              /* 78  GetSoftwareVertexProcessing(1) */
+        d3d_dev_set_npatch_mode,        /* 79  SetNPatchMode(2) */
+        d3d_dev_get_npatch_mode,        /* 80  GetNPatchMode(1) */
         dev_DrawPrimitive,              /* 81  DrawPrimitive(4) */
         dev_DrawIndexedPrimitive,       /* 82  DrawIndexedPrimitive(7) */
         dev_DrawPrimitiveUP,            /* 83  DrawPrimitiveUP(5) */
         dev_DrawIndexedPrimitiveUP,     /* 84  DrawIndexedPrimitiveUP(9) */
-        d3d_ok_7,                       /* 85  ProcessVertices(7) */
+        d3d_dev_process_verts,          /* 85  ProcessVertices(7) */
         dev_CreateVertexDeclaration,    /* 86  CreateVertexDeclaration(3) */
         dev_SetVertexDeclaration,       /* 87  SetVertexDeclaration(2) */
         dev_GetVertexDeclaration,       /* 88  GetVertexDeclaration(2) */
@@ -5849,12 +5930,12 @@ static uint32_t get_device_vtbl(void) {
         dev_GetPSConstI,                /* 112 GetPixelShaderConstantI(4) */
         dev_SetPSConstB,                /* 113 SetPixelShaderConstantB(4) */
         dev_GetPSConstB,                /* 114 GetPixelShaderConstantB(4) */
-        d3d_ok_4,                       /* 115 DrawRectPatch(4) */
-        d3d_ok_4,                       /* 116 DrawTriPatch(4) */
-        d3d_ok_2,                       /* 117 DeletePatch(2) */
+        d3d_dev_draw_rect_patch,        /* 115 DrawRectPatch(4) */
+        d3d_dev_draw_tri_patch,         /* 116 DrawTriPatch(4) */
+        d3d_dev_delete_patch,           /* 117 DeletePatch(2) */
         dev_CreateQuery,                /* 118 CreateQuery(3) */
     };
-    g_vtbl_device = dw8_com_build_vtable("IDirect3DDevice9", NULL, fns, 119);
+    g_vtbl_device = dw8_com_build_vtable("IDirect3DDevice9", names, fns, 119);
     return g_vtbl_device;
 }
 
@@ -6234,7 +6315,7 @@ static uint32_t get_d3d9_vtbl(void) {
         d3d_unknown_qi,                   /* 0  QueryInterface(3) */
         d3d_unknown_addref,               /* 1  AddRef(1) */
         d3d_unknown_release,              /* 2  Release(1) */
-        d3d_ok_2,                         /* 3  RegisterSoftwareDevice(2) */
+        d3d9_reg_sw_dev,                  /* 3  RegisterSoftwareDevice(2) */
         d3d9_GetAdapterCount,             /* 4  GetAdapterCount(1) */
         d3d9_GetAdapterIdentifier,        /* 5  GetAdapterIdentifier(4) */
         d3d9_GetAdapterModeCount,         /* 6  GetAdapterModeCount(3) */

@@ -8,6 +8,7 @@
 #include "../runtime/core/cpu.h"
 #include "../runtime/core/dw8_abi.h"
 #include "../runtime/core/dispatch.h"
+#include "../runtime/core/dw8_stub_tracker.h"
 #include "../runtime/core/mem.h"
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/debug/dw8_crash_handler.h"
@@ -322,6 +323,7 @@ int main(int argc, char **argv) {
     int drs_sweep = 0;
     int trace = 0;
     uint32_t max_frames = 0;
+    const char *cli_stub_report_json = NULL;
     struct { uint32_t frame; const char *path; } dumps[32];
     int num_dumps = 0;
     const char *input_scripts[16];
@@ -541,6 +543,10 @@ int main(int argc, char **argv) {
             max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strncmp(argv[i], "--max-frames=", 13) == 0) {
             max_frames = (uint32_t)strtoul(argv[i] + 13, NULL, 10);
+        } else if (strcmp(argv[i], "--stub-report-json") == 0 && i + 1 < argc) {
+            cli_stub_report_json = argv[++i];
+        } else if (strncmp(argv[i], "--stub-report-json=", 19) == 0) {
+            cli_stub_report_json = argv[i] + 19;
         } else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
             /* Support both `--dump-frame N out.ppm` and `--dump-frame out.ppm` */
             const char *a1 = argv[++i];
@@ -595,9 +601,25 @@ int main(int argc, char **argv) {
     const uint32_t default_dump_frame = max_frames ? max_frames : 30u;
     static char dump_abs_paths[32][4096];
     static char env_dump_abs[4096];
+    static char stub_report_abs[4096];
     static char writable_abs[4096];
     char startup_cwd[2048];
     if (!getcwd(startup_cwd, sizeof(startup_cwd))) startup_cwd[0] = '\0';
+    if (cli_stub_report_json && cli_stub_report_json[0]) {
+        if (cli_stub_report_json[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(stub_report_abs, sizeof(stub_report_abs), "%s/%s",
+                     startup_cwd, cli_stub_report_json);
+            setenv("DW8_STUB_REPORT_JSON", stub_report_abs, 1);
+        } else {
+            setenv("DW8_STUB_REPORT_JSON", cli_stub_report_json, 1);
+        }
+    } else {
+        const char *env_sr = getenv("DW8_STUB_REPORT_JSON");
+        if (env_sr && env_sr[0] && env_sr[0] != '/' && startup_cwd[0] != '\0') {
+            snprintf(stub_report_abs, sizeof(stub_report_abs), "%s/%s", startup_cwd, env_sr);
+            setenv("DW8_STUB_REPORT_JSON", stub_report_abs, 1);
+        }
+    }
 
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
     static char det_trace_abs[4096];
@@ -970,6 +992,7 @@ int main(int argc, char **argv) {
     dw8_crash_set_active_cpu(NULL);
 
     dw8_win32_request_process_exit(exit_code);
+    dw8_win32_drain_guest_workers(1500u);
     dw8_dshow_shutdown();
     dw8_xaudio2_shutdown();
 #ifdef DW8_ENABLE_FAUDIO
@@ -1000,6 +1023,20 @@ int main(int argc, char **argv) {
     dw8_vcomp_shutdown();
     dw8_print_host_metrics();
     dw8_win32_shutdown();
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
+    {
+        const char *fi_stub = getenv("DW8_FAULT_INJECT_HIGH_RISK_STUB");
+        if (fi_stub && fi_stub[0] && strcmp(fi_stub, "0") != 0) {
+            if (dw8_stub_hit_by_name(fi_stub, 0xCAFEBABEu) != 0) {
+                fprintf(stderr, "[stub_gate] WARNING: unknown fault-inject stub '%s', hitting default HIGH stub\n", fi_stub);
+                dw8_stub_hit(DW8_STUB_D3D9DEV_SET_LIGHT, 0xCAFEBABEu);
+            }
+        }
+    }
+#endif
+    if (dw8_stub_verify_and_report_exit() != 0 && exit_code == 0) {
+        exit_code = 3;
+    }
     dw8_dispatch_shutdown();
     dw8_crash_handler_shutdown();
     dw8_ring_log_shutdown();

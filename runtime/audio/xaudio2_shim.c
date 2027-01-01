@@ -9,6 +9,7 @@
  * Otherwise preserves exact Stage-1 headless stub behavior.
  */
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #include "faudio_backend.h"
@@ -17,8 +18,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#define DEF_XA_OK(N) static void xa_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
-DEF_XA_OK(1) DEF_XA_OK(2) DEF_XA_OK(3) DEF_XA_OK(4) DEF_XA_OK(5) DEF_XA_OK(6)
+#define DEF_XA_OK(N) static void xa_ok_##N(CPU *c) { dw8_stub_hit(DW8_STUB_XAUDIO2_IXAPO_STUB, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, N, DW8_S_OK); }
+static void xa_dbg_cfg(CPU *c) { dw8_stub_hit(DW8_STUB_XAUDIO2_SET_DEBUG_CONFIG, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 3, DW8_S_OK); }
+DEF_XA_OK(1) DEF_XA_OK(3) DEF_XA_OK(4) DEF_XA_OK(5) DEF_XA_OK(6)
 #undef DEF_XA_OK
 
 #ifdef DW8_ENABLE_FAUDIO
@@ -747,7 +749,7 @@ uint32_t dw8_xaudio2_create_instance(const dw8_guid_t *riid) {
             xa2_StopEngine,           /* 12 StopEngine(1) */
             xa2_CommitChanges,        /* 13 CommitChanges(2) */
             xa2_GetPerformanceData,   /* 14 (2) */
-            xa_ok_3,                  /* 15 SetDebugConfiguration(3) */
+            xa_dbg_cfg,               /* 15 SetDebugConfiguration(3) */
         };
         g_vtbl_xaudio2 = dw8_com_build_vtable("IXAudio2", names, fns, 16);
     }

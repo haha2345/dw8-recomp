@@ -18,6 +18,7 @@
 #endif
 
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #include "../win32/win32_common.h"
 #include "../win32/archive_vfs.h"
@@ -67,9 +68,31 @@ void dw8_dshow_register_frame_upload_cb(dw8_dshow_frame_upload_fn cb) {
 #include <time.h>
 #include <unistd.h>
 
-#define DEF_DS_OK(N) static void ds_ok_##N(CPU *c) { DW8_RET_STDCALL(c, N, DW8_S_OK); }
-DEF_DS_OK(1) DEF_DS_OK(2) DEF_DS_OK(3) DEF_DS_OK(4) DEF_DS_OK(6) DEF_DS_OK(7) DEF_DS_OK(9)
-#undef DEF_DS_OK
+#define DEF_DS_STUB(NAME, N, ID) static void NAME(CPU *c) { dw8_stub_hit((ID), DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, N, DW8_S_OK); }
+DEF_DS_STUB(ds_idisp_2, 2, DW8_STUB_DSHOW_IDISPATCH_STUB)
+DEF_DS_STUB(ds_idisp_4, 4, DW8_STUB_DSHOW_IDISPATCH_STUB)
+DEF_DS_STUB(ds_idisp_6, 6, DW8_STUB_DSHOW_IDISPATCH_STUB)
+DEF_DS_STUB(ds_idisp_9, 9, DW8_STUB_DSHOW_IDISPATCH_STUB)
+DEF_DS_STUB(ds_mc_1, 1, DW8_STUB_DSHOW_MEDIACONTROL_STUB)
+DEF_DS_STUB(ds_mc_2, 2, DW8_STUB_DSHOW_MEDIACONTROL_STUB)
+DEF_DS_STUB(ds_mc_3, 3, DW8_STUB_DSHOW_MEDIACONTROL_STUB)
+DEF_DS_STUB(ds_me_2, 2, DW8_STUB_DSHOW_MEDIAEVENTEX_STUB)
+DEF_DS_STUB(ds_me_4, 4, DW8_STUB_DSHOW_MEDIAEVENTEX_STUB)
+DEF_DS_STUB(ds_ms_2, 2, DW8_STUB_DSHOW_MEDIASEEKING_STUB)
+DEF_DS_STUB(ds_ms_6, 6, DW8_STUB_DSHOW_MEDIASEEKING_STUB)
+DEF_DS_STUB(ds_gb_1, 1, DW8_STUB_DSHOW_GRAPHBUILDER_STUB)
+DEF_DS_STUB(ds_gb_2, 2, DW8_STUB_DSHOW_GRAPHBUILDER_STUB)
+DEF_DS_STUB(ds_gb_3, 3, DW8_STUB_DSHOW_GRAPHBUILDER_STUB)
+DEF_DS_STUB(ds_gb_4, 4, DW8_STUB_DSHOW_GRAPHBUILDER_STUB)
+DEF_DS_STUB(ds_pin_1, 1, DW8_STUB_DSHOW_PIN_STUB)
+DEF_DS_STUB(ds_pin_2, 2, DW8_STUB_DSHOW_PIN_STUB)
+DEF_DS_STUB(ds_pin_3, 3, DW8_STUB_DSHOW_PIN_STUB)
+DEF_DS_STUB(ds_pin_7, 7, DW8_STUB_DSHOW_PIN_STUB)
+DEF_DS_STUB(ds_fsf_curfile, 3, DW8_STUB_DSHOW_FILESOURCE_GET_CUR_FILE)
+DEF_DS_STUB(ds_asf_1, 1, DW8_STUB_DSHOW_WMASFREADER_STUB)
+DEF_DS_STUB(ds_asf_2, 2, DW8_STUB_DSHOW_WMASFREADER_STUB)
+DEF_DS_STUB(ds_asf_3, 3, DW8_STUB_DSHOW_WMASFREADER_STUB)
+#undef DEF_DS_STUB
 
 /* DirectShow IIDs */
 static const dw8_guid_t kIID_IMediaControl = {
@@ -1955,16 +1978,16 @@ static uint32_t get_mctrl_vtbl(void) {
     if (g_vtbl_mctrl) return g_vtbl_mctrl;
     static const dw8_shim_fn fns[16] = {
         graph_QueryInterface, ds_addref, ds_release,
-        ds_ok_2, ds_ok_4, ds_ok_6, ds_ok_9, /* IDispatch (3..6) */
+        ds_idisp_2, ds_idisp_4, ds_idisp_6, ds_idisp_9, /* IDispatch (3..6) */
         mctrl_Run,     /* 7  Run(1) */
         mctrl_Pause,   /* 8  Pause(1) */
         mctrl_Stop,    /* 9  Stop(1) */
         mctrl_GetState,/* 10 GetState(3) */
-        ds_ok_2,       /* 11 RenderFile(2) */
-        ds_ok_3,       /* 12 AddSourceFilter(3) */
-        ds_ok_2,       /* 13 get_FilterCollection(2) */
-        ds_ok_2,       /* 14 get_RegFilterCollection(2) */
-        ds_ok_1,       /* 15 StopWhenReady(1) */
+        ds_mc_2,       /* 11 RenderFile(2) */
+        ds_mc_3,       /* 12 AddSourceFilter(3) */
+        ds_mc_2,       /* 13 get_FilterCollection(2) */
+        ds_mc_2,       /* 14 get_RegFilterCollection(2) */
+        ds_mc_1,       /* 15 StopWhenReady(1) */
     };
     g_vtbl_mctrl = dw8_com_build_vtable("IMediaControl", NULL, fns, 16);
     return g_vtbl_mctrl;
@@ -1974,16 +1997,16 @@ static uint32_t get_mevent_vtbl(void) {
     if (g_vtbl_mevent) return g_vtbl_mevent;
     static const dw8_shim_fn fns[16] = {
         graph_QueryInterface, ds_addref, ds_release,
-        ds_ok_2, ds_ok_4, ds_ok_6, ds_ok_9,
-        ds_ok_2,                 /* 7  GetEventHandle(2) */
+        ds_idisp_2, ds_idisp_4, ds_idisp_6, ds_idisp_9,
+        ds_me_2,                 /* 7  GetEventHandle(2) */
         mevent_GetEvent,         /* 8  GetEvent(5) */
         mevent_WaitForCompletion,/* 9  WaitForCompletion(3) */
-        ds_ok_2,                 /* 10 CancelDefaultHandling(2) */
-        ds_ok_2,                 /* 11 RestoreDefaultHandling(2) */
-        ds_ok_4,                 /* 12 FreeEventParams(4) */
-        ds_ok_4,                 /* 13 SetNotifyWindow(4) */
-        ds_ok_2,                 /* 14 SetNotifyFlags(2) */
-        ds_ok_2,                 /* 15 GetNotifyFlags(2) */
+        ds_me_2,                 /* 10 CancelDefaultHandling(2) */
+        ds_me_2,                 /* 11 RestoreDefaultHandling(2) */
+        ds_me_4,                 /* 12 FreeEventParams(4) */
+        ds_me_4,                 /* 13 SetNotifyWindow(4) */
+        ds_me_2,                 /* 14 SetNotifyFlags(2) */
+        ds_me_2,                 /* 15 GetNotifyFlags(2) */
     };
     g_vtbl_mevent = dw8_com_build_vtable("IMediaEventEx", NULL, fns, 16);
     return g_vtbl_mevent;
@@ -1994,18 +2017,18 @@ static uint32_t get_mseek_vtbl(void) {
     static const dw8_shim_fn fns[21] = {
         graph_QueryInterface, ds_addref, ds_release,
         mseek_GetCapabilities,   /* 3  GetCapabilities(2) */
-        ds_ok_2, ds_ok_2, ds_ok_2, ds_ok_2, ds_ok_2, ds_ok_2,
+        ds_ms_2, ds_ms_2, ds_ms_2, ds_ms_2, ds_ms_2, ds_ms_2,
         mseek_GetDuration,       /* 10 GetDuration(2) */
         mseek_GetStopPosition,   /* 11 GetStopPosition(2) */
         mseek_GetCurrentPosition,/* 12 GetCurrentPosition(2) */
-        ds_ok_6,                 /* 13 ConvertTimeFormat(6) */
+        ds_ms_6,                 /* 13 ConvertTimeFormat(6) */
         mseek_SetPositions,      /* 14 SetPositions(5) */
         mseek_GetPositions,      /* 15 GetPositions(3) */
         mseek_GetAvailable,      /* 16 GetAvailable(3) */
         mseek_SetRate,           /* 17 SetRate(3) */
         mseek_GetRate,           /* 18 GetRate(2) */
         mseek_GetPreroll,        /* 19 GetPreroll(2) */
-        ds_ok_2,                 /* 20 pad */
+        ds_ms_2,                 /* 20 pad */
     };
     g_vtbl_mseek = dw8_com_build_vtable("IMediaSeeking", NULL, fns, 21);
     return g_vtbl_mseek;
@@ -2015,7 +2038,7 @@ static uint32_t get_audio_vtbl(void) {
     if (g_vtbl_audio) return g_vtbl_audio;
     static const dw8_shim_fn fns[11] = {
         graph_QueryInterface, ds_addref, ds_release,
-        ds_ok_2, ds_ok_4, ds_ok_6, ds_ok_9,
+        ds_idisp_2, ds_idisp_4, ds_idisp_6, ds_idisp_9,
         audio_put_Volume,  /* 7  put_Volume(2) */
         audio_get_Volume,  /* 8  get_Volume(2) */
         audio_put_Balance, /* 9  put_Balance(2) */
@@ -2196,21 +2219,21 @@ uint32_t dw8_dshow_create_filter_graph(const dw8_guid_t *riid) {
             graph_QueryInterface, ds_addref, ds_release,
             /* IFilterGraph (3..9) */
             graph_AddFilter, /* 3  AddFilter(3) */
-            ds_ok_2, /* 4  RemoveFilter(2) */
-            ds_ok_2, /* 5  EnumFilters(2) */
-            ds_ok_3, /* 6  FindFilterByName(3) */
-            ds_ok_4, /* 7  ConnectDirect(4) */
-            ds_ok_2, /* 8  Reconnect(2) */
-            ds_ok_2, /* 9  Disconnect(2) */
-            ds_ok_1, /* 10 SetDefaultSyncSource(1) */
+            ds_gb_2, /* 4  RemoveFilter(2) */
+            ds_gb_2, /* 5  EnumFilters(2) */
+            ds_gb_3, /* 6  FindFilterByName(3) */
+            ds_gb_4, /* 7  ConnectDirect(4) */
+            ds_gb_2, /* 8  Reconnect(2) */
+            ds_gb_2, /* 9  Disconnect(2) */
+            ds_gb_1, /* 10 SetDefaultSyncSource(1) */
             /* IGraphBuilder (11..17) */
-            ds_ok_3,         /* 11 Connect(3) */
+            ds_gb_3,         /* 11 Connect(3) */
             graph_Render,    /* 12 Render(2) */
             graph_RenderFile,/* 13 RenderFile(3) */
-            ds_ok_4,         /* 14 AddSourceFilter(4) */
-            ds_ok_2,         /* 15 SetLogFile(2) */
-            ds_ok_1,         /* 16 Abort(1) */
-            ds_ok_1,         /* 17 ShouldOperationContinue(1) */
+            ds_gb_4,         /* 14 AddSourceFilter(4) */
+            ds_gb_2,         /* 15 SetLogFile(2) */
+            ds_gb_1,         /* 16 Abort(1) */
+            ds_gb_1,         /* 17 ShouldOperationContinue(1) */
         };
         g_vtbl_graph = dw8_com_build_vtable("IGraphBuilder", NULL, fns, 18);
     }
@@ -2260,21 +2283,21 @@ static uint32_t get_pin_vtbl(void) {
     if (g_vtbl_pin) return g_vtbl_pin;
     static const dw8_shim_fn fns[18] = {
         ds_generic_qi, ds_addref, ds_release,
-        ds_ok_3, /* 3  Connect(3) */
-        ds_ok_3, /* 4  ReceiveConnection(3) */
-        ds_ok_1, /* 5  Disconnect(1) */
-        ds_ok_2, /* 6  ConnectedTo(2) */
-        ds_ok_2, /* 7  ConnectionMediaType(2) */
-        ds_ok_2, /* 8  QueryPinInfo(2) */
-        ds_ok_2, /* 9  QueryDirection(2) */
-        ds_ok_2, /* 10 QueryId(2) */
-        ds_ok_2, /* 11 QueryAccept(2) */
-        ds_ok_2, /* 12 EnumMediaTypes(2) */
-        ds_ok_3, /* 13 QueryInternalConnections(3) */
-        ds_ok_1, /* 14 EndOfStream(1) */
-        ds_ok_1, /* 15 BeginFlush(1) */
-        ds_ok_1, /* 16 EndFlush(1) */
-        ds_ok_7, /* 17 NewSegment(7: this, tStart[2], tStop[2], double dRate[2]) */
+        ds_pin_3, /* 3  Connect(3) */
+        ds_pin_3, /* 4  ReceiveConnection(3) */
+        ds_pin_1, /* 5  Disconnect(1) */
+        ds_pin_2, /* 6  ConnectedTo(2) */
+        ds_pin_2, /* 7  ConnectionMediaType(2) */
+        ds_pin_2, /* 8  QueryPinInfo(2) */
+        ds_pin_2, /* 9  QueryDirection(2) */
+        ds_pin_2, /* 10 QueryId(2) */
+        ds_pin_2, /* 11 QueryAccept(2) */
+        ds_pin_2, /* 12 EnumMediaTypes(2) */
+        ds_pin_3, /* 13 QueryInternalConnections(3) */
+        ds_pin_1, /* 14 EndOfStream(1) */
+        ds_pin_1, /* 15 BeginFlush(1) */
+        ds_pin_1, /* 16 EndFlush(1) */
+        ds_pin_7, /* 17 NewSegment(7: this, tStart[2], tStop[2], double dRate[2]) */
     };
     g_vtbl_pin = dw8_com_build_vtable("IPin", NULL, fns, 18);
     return g_vtbl_pin;
@@ -2296,7 +2319,7 @@ static uint32_t get_fsf_vtbl(void) {
     static const dw8_shim_fn fns[5] = {
         ds_generic_qi, ds_addref, ds_release,
         fsf_Load, /* 3  Load(this, pszFileName, pmt) */
-        ds_ok_3,  /* 4  GetCurFile(this, ppszFileName, pmt) */
+        ds_fsf_curfile,  /* 4  GetCurFile(this, ppszFileName, pmt) */
     };
     g_vtbl_fsf = dw8_com_build_vtable("IFileSourceFilter", NULL, fns, 5);
     return g_vtbl_fsf;
@@ -2352,18 +2375,18 @@ uint32_t dw8_dshow_create_wmasf_reader(const dw8_guid_t *riid) {
     if (!g_vtbl_wmasf) {
         static const dw8_shim_fn fns[15] = {
             wmasf_QueryInterface, ds_addref, ds_release,
-            ds_ok_2,       /* 3  GetClassID(2) */
-            ds_ok_1,       /* 4  Stop(1) */
-            ds_ok_1,       /* 5  Pause(1) */
-            ds_ok_3,       /* 6  Run(this, tStart_lo, tStart_hi) */
-            ds_ok_3,       /* 7  GetState(3) */
-            ds_ok_2,       /* 8  SetSyncSource(2) */
-            ds_ok_2,       /* 9  GetSyncSource(2) */
-            ds_ok_2,       /* 10 EnumPins(2) */
-            wmasf_FindPin, /* 11 FindPin(3) */
-            ds_ok_2,       /* 12 QueryFilterInfo(2) */
-            ds_ok_3,       /* 13 JoinFilterGraph(3) */
-            ds_ok_2,       /* 14 QueryVendorInfo(2) */
+            ds_asf_2,       /* 3  GetClassID(2) */
+            ds_asf_1,       /* 4  Stop(1) */
+            ds_asf_1,       /* 5  Pause(1) */
+            ds_asf_3,       /* 6  Run(this, tStart_lo, tStart_hi) */
+            ds_asf_3,       /* 7  GetState(3) */
+            ds_asf_2,       /* 8  SetSyncSource(2) */
+            ds_asf_2,       /* 9  GetSyncSource(2) */
+            ds_asf_2,       /* 10 EnumPins(2) */
+            wmasf_FindPin,  /* 11 FindPin(3) */
+            ds_asf_2,       /* 12 QueryFilterInfo(2) */
+            ds_asf_3,       /* 13 JoinFilterGraph(3) */
+            ds_asf_2,       /* 14 QueryVendorInfo(2) */
         };
         g_vtbl_wmasf = dw8_com_build_vtable("WMAsfReader", NULL, fns, 15);
     }

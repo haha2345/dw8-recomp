@@ -54,6 +54,7 @@
 
 #ifdef DW8_LINK_RUNTIME
 #include "dispatch.h"
+#include "dw8_stub_tracker.h"
 #include "mem.h"
 #include "pe_loader.h"
 #include "ui_glyphs.h"
@@ -1840,6 +1841,7 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         dw8_crash_set_active_cpu(nullptr);
 
         X28Call(dw8_win32_request_process_exit, 0);
+        X28Call(dw8_win32_drain_guest_workers, 1500u);
         X28Call(dw8_d3d9_print_stats);
         X28Call(dw8_dshow_shutdown);
         X28Call(dw8_xaudio2_shutdown);
@@ -1857,6 +1859,20 @@ Java_com_dw8recomp_MainActivity_nativeStartGame(
         X28Call(dw8_sched_shutdown);
         X28Call(dw8_vcomp_shutdown);
         X28Call(dw8_win32_shutdown);
+        const int stub_gate_rc = X28Call(dw8_stub_verify_and_report_exit);
+        if (stub_gate_rc != 0) {
+            DW8_JNI_LOGE("[stub_gate] FATAL: high_risk_hits > 0");
+            SetStatus("ERROR: stub_gate FAIL (high_risk_hits > 0)");
+            const char *abort_env = getenv("DW8_STUB_ABORT_ON_HIGH_RISK");
+            const char *vvl_env   = getenv("DW8_VK_VALIDATION");
+            const char *rep_env   = getenv("DW8_GAMEPAD_REPLAY");
+            if ((abort_env && abort_env[0] == '1') ||
+                (vvl_env && vvl_env[0] == '1') ||
+                (rep_env && rep_env[0] != '\0')) {
+                fflush(stderr);
+                _exit(3);
+            }
+        }
         X28Call(dw8_dispatch_shutdown);
         dw8_watchdog_stop();
         X28Call(dw8_mem_shutdown);

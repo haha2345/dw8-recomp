@@ -9,6 +9,7 @@
 #include "win32_common.h"
 #include "dw8_window_bridge.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 #ifdef DW8_ENABLE_SDL2
 #include "../input/sdl_input_backend.h"
@@ -317,6 +318,7 @@ static void u32_GetClassInfoExW(CPU *c) {
 }
 
 static void u32_UnregisterClassA(CPU *c) {
+    dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 2, 1);
 }
 
@@ -475,18 +477,20 @@ static void u32_SetMenu(CPU *c) {
 
 static void u32_FindWindowA(CPU *c) {
     /* Return NULL so single-instance check proceeds normally */
+    dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 2, 0);
 }
 
-static void u32_IsIconic(CPU *c)           { DW8_RET_STDCALL(c, 1, 0); }
-static void u32_SetForegroundWindow(CPU *c){ DW8_RET_STDCALL(c, 1, 1); }
-static void u32_GetLastActivePopup(CPU *c) { DW8_RET_STDCALL(c, 1, DW8_ARG(c, 0)); }
-static void u32_ClipCursor(CPU *c)         { DW8_RET_STDCALL(c, 1, 1); }
-static void u32_LoadCursorA(CPU *c)        { DW8_RET_STDCALL(c, 2, 0x00010001u); }
-static void u32_LoadIconA(CPU *c)          { DW8_RET_STDCALL(c, 2, 0x00010002u); }
+static void u32_IsIconic(CPU *c)           { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 0); }
+static void u32_SetForegroundWindow(CPU *c){ dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 1); }
+static void u32_GetLastActivePopup(CPU *c) { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, DW8_ARG(c, 0)); }
+static void u32_ClipCursor(CPU *c)         { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 1); }
+static void u32_LoadCursorA(CPU *c)        { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 2, 0x00010001u); }
+static void u32_LoadIconA(CPU *c)          { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 2, 0x00010002u); }
 static void u32_SetCursor(CPU *c) {
     uint32_t prev = g_cur_cursor;
     g_cur_cursor = DW8_ARG(c, 0);
+    dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 1, prev);
 }
 
@@ -524,6 +528,7 @@ static void u32_GetSystemMetrics(CPU *c) {
 
 static void u32_AdjustWindowRectEx(CPU *c) {
     (void)DW8_ARG(c, 0);
+    dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 4, 1);
 }
 
@@ -678,7 +683,7 @@ static void u32_PeekMessageA(CPU *c) {
     }
     DW8_RET_STDCALL(c, 5, 0);
 }
-static void u32_TranslateMessage(CPU *c)   { DW8_RET_STDCALL(c, 1, 0); }
+static void u32_TranslateMessage(CPU *c)   { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 1, 0); }
 static void u32_DispatchMessageA(CPU *c) {
     uint32_t msg_va = DW8_ARG(c, 0);
     uint32_t ret = 0u;
@@ -713,7 +718,7 @@ static void u32_DispatchMessageA(CPU *c) {
     }
     DW8_RET_STDCALL(c, 1, ret);
 }
-static void u32_DefWindowProcA(CPU *c)     { DW8_RET_STDCALL(c, 4, 0); }
+static void u32_DefWindowProcA(CPU *c)     { dw8_stub_hit(DW8_STUB_USER32_CHROME_NOOP, DW8_STUB_CALLER_EIP(c)); DW8_RET_STDCALL(c, 4, 0); }
 static void u32_PostQuitMessage(CPU *c) {
     pthread_mutex_lock(&g_msg_lock);
     g_posted_quit = 1;
@@ -775,6 +780,7 @@ static void u32_MsgWaitForMultipleObjects(CPU *c) {
     uint64_t start = dw8_monotonic_ms();
     for (;;) {
         if (dw8_win32_is_shutting_down()) {
+            dw8_win32_worker_exit_if_shutting_down();
             DW8_RET_STDCALL(c, 5, DW8_WAIT_FAILED);
             return;
         }
@@ -851,6 +857,7 @@ static void u32_MessageBoxA(CPU *c) {
     uint32_t mb_type = DW8_ARG(c, 3) & 0x0Fu;
     uint32_t ret = (mb_type == 4u || mb_type == 3u) ? 6u /* IDYES */ : 1u /* IDOK */;
     fprintf(stderr, "[MessageBoxA] [%s] %s (type=0x%X -> %u)\n", cap, text, mb_type, ret);
+    dw8_stub_hit(DW8_STUB_USER32_MESSAGEBOX_A, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 4, ret);
 }
 
@@ -861,6 +868,7 @@ static void u32_MessageBoxW(CPU *c) {
     uint32_t mb_type = DW8_ARG(c, 3) & 0x0Fu;
     uint32_t ret = (mb_type == 4u || mb_type == 3u) ? 6u /* IDYES */ : 1u /* IDOK */;
     fprintf(stderr, "[MessageBoxW] [%s] %s (type=0x%X -> %u)\n", cap, text, mb_type, ret);
+    dw8_stub_hit(DW8_STUB_USER32_MESSAGEBOX_W, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 4, ret);
 }
 
@@ -895,6 +903,7 @@ void dw8_user32_reset(void) {
 /* --- GDI32.dll (1 import) --- */
 static void gdi32_GetStockObject(CPU *c) {
     uint32_t idx = DW8_ARG(c, 0);
+    dw8_stub_hit(DW8_STUB_GDI32_GET_STOCK_OBJECT, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 1, 0x00300000u + idx);
 }
 

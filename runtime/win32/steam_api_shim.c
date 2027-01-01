@@ -13,6 +13,7 @@
 #include "save_backup.h"
 #include "steam_dlc_table.h"
 #include "../core/dispatch.h"
+#include "../core/dw8_stub_tracker.h"
 #include "../core/mem.h"
 
 #include <errno.h>
@@ -206,13 +207,13 @@ static void steam_stats_save_locked(void) {
 }
 
 /* Generic __thiscall stubs by exact stack arg count */
-static void steam_ret0_0(CPU *c) { DW8_RET_THISCALL(c, 0, 0); }
-static void steam_ret0_1(CPU *c) { DW8_RET_THISCALL(c, 1, 0); }
-static void steam_ret0_2(CPU *c) { DW8_RET_THISCALL(c, 2, 0); }
-static void steam_ret0_3(CPU *c) { DW8_RET_THISCALL(c, 3, 0); }
-static void steam_ret0_4(CPU *c) { DW8_RET_THISCALL(c, 4, 0); }
-static void steam_ret1_0(CPU *c) { DW8_RET_THISCALL(c, 0, 1); }
-static void steam_ret1_1(CPU *c) { DW8_RET_THISCALL(c, 1, 1); }
+static void steam_ret0_0(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET0, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 0, 0); }
+static void steam_ret0_1(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET0, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 1, 0); }
+static void steam_ret0_2(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET0, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 2, 0); }
+static void steam_ret0_3(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET0, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 3, 0); }
+static void steam_ret0_4(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET0, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 4, 0); }
+static void steam_ret1_0(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET1, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 0, 1); }
+static void steam_ret1_1(CPU *c) { dw8_stub_hit(DW8_STUB_STEAM_API_RET1, DW8_STUB_CALLER_EIP(c)); DW8_RET_THISCALL(c, 1, 1); }
 static void steam_vmethod_appid(CPU *c) {
     DW8_RET_THISCALL(c, 0, DW8_STEAM_APP_ID);
 }
@@ -854,31 +855,37 @@ static void wsa_select(CPU *c) {
 }
 
 static void net_winhttp_fail_5(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     dw8_set_last_error(c, 12007u); /* ERROR_WINHTTP_NAME_NOT_RESOLVED */
     DW8_RET_STDCALL(c, 5, 0u);
 }
 
 static void net_winhttp_fail_4(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     dw8_set_last_error(c, 12007u);
     DW8_RET_STDCALL(c, 4, 0u);
 }
 
 static void net_winhttp_fail_7(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     dw8_set_last_error(c, 12007u);
     DW8_RET_STDCALL(c, 7, 0u);
 }
 
 static void net_wininet_fail_5(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     dw8_set_last_error(c, 12007u); /* ERROR_INTERNET_NAME_NOT_RESOLVED */
     DW8_RET_STDCALL(c, 5, 0u);
 }
 
 static void net_wininet_fail_6(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     dw8_set_last_error(c, 12007u);
     DW8_RET_STDCALL(c, 6, 0u);
 }
 
 static void net_close_handle(CPU *c) {
+    dw8_stub_hit(DW8_STUB_OFFLINE_NET_REJECT, DW8_STUB_CALLER_EIP(c));
     DW8_RET_STDCALL(c, 1, 1u);
 }
 

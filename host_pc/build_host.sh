@@ -178,13 +178,8 @@ fi
 
 echo "[build_host] Building smoke_test..."
 ${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" ${HOST_DET_OBJ} \
-    "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
+    "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" \
     -o "${BUILD_DIR}/smoke_test" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
-
-echo "[build_host] Building y700_twin_selftest..."
-${CC} ${CFLAGS} -funsigned-char ${LDFLAGS_GC} "${REPO_ROOT}/tools/sim/y700_twin_selftest.c" ${HOST_DET_OBJ} \
-    "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
-    -o "${BUILD_DIR}/y700_twin_selftest" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
 LIFTED_WRAP_FLAGS="-Wl,--wrap=L_008AEFA0 -Wl,--wrap=L_008B0500 -Wl,--wrap=L_0086BBF0 -Wl,--wrap=L_0086BAF0 -Wl,--wrap=L_0086BA50 -Wl,--wrap=L_0083B450 -Wl,--wrap=L_008B8410 -Wl,--wrap=L_008B8C00 -Wl,--wrap=L_0086BC90 -Wl,--wrap=L_008A89A0"
 if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
@@ -195,7 +190,7 @@ if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."
     ${CC} ${CFLAGS} ${LDFLAGS_GC} ${LIFTED_WRAP_FLAGS} -rdynamic "${REPO_ROOT}/host_pc/main.c" ${HOST_DET_OBJ} \
         "${LIFTED_LIB}" \
-        "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" ${SIM_KIT_LIBS} \
+        "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" \
         -o "${BUILD_DIR}/dw8_host" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
     echo "[build_host] Built: ${BUILD_DIR}/dw8_host"
 else
