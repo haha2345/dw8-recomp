@@ -45,7 +45,7 @@ option(DW8_ENABLE_FULL_BACKEND "Auto-enable dxvk-native + FAudio + SDL2 when pre
 
 set(DW8_TARGET_ARCH_BASE_FLAGS "")
 set(DW8_TARGET_ARCH_FLAGS "")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)
     set(DW8_TARGET_ARCH_BASE_FLAGS
         -march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve
         -mtune=cortex-x4
@@ -57,6 +57,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         ${DW8_TARGET_ARCH_BASE_FLAGS}
         -ffixed-x28
     )
+endif()
+if(APPLE)
+    set(_DW8_HOST_GC_LINK_OPTS "-Wl,-dead_strip" "-Wl,-u,_dw8_w32_rhi_self_check")
+    set(_DW8_HOST_EXE_LINK_OPTS "-Wl,-dead_strip" "-Wl,-u,_dw8_w32_rhi_self_check")
+else()
+    set(_DW8_HOST_GC_LINK_OPTS "-Wl,--gc-sections" "-Wl,-u,dw8_w32_rhi_self_check")
+    set(_DW8_HOST_EXE_LINK_OPTS "-Wl,--gc-sections" "-rdynamic" "-Wl,-u,dw8_w32_rhi_self_check")
 endif()
 
 find_package(Threads REQUIRED)
@@ -230,7 +237,7 @@ target_compile_definitions(x86_librecomp PUBLIC
     DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
     DW8_ENABLE_KTGL_HOOK=1
 )
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)
     target_compile_definitions(x86_librecomp PRIVATE DW8_USE_FIXED_X28=1)
 endif()
 target_compile_options(x86_librecomp PRIVATE
@@ -272,7 +279,7 @@ target_compile_definitions(dw8_patches PRIVATE
     DW8_ENABLE_VK_ADRENO=1
     DW8_ENABLE_KTGL_HOOK=1
 )
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)
     target_compile_definitions(dw8_patches PRIVATE DW8_USE_FIXED_X28=1)
 endif()
 target_compile_options(dw8_patches PRIVATE
@@ -327,7 +334,7 @@ if(DW8_BUILD_HOST_PC)
     )
     target_compile_definitions(smoke_test PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
     target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
-    target_link_options(smoke_test PRIVATE "-Wl,--gc-sections" "-Wl,-u,dw8_w32_rhi_self_check")
+    target_link_options(smoke_test PRIVATE ${_DW8_HOST_GC_LINK_OPTS})
     target_link_libraries(smoke_test PRIVATE x86_librecomp w32_modern dw8_debug_obs)
 
     set(DW8_LIFTED_ARCHIVE "${DW8_REPO_ROOT}/build/lifted/libdw8_lifted.a")
@@ -339,7 +346,7 @@ if(DW8_BUILD_HOST_PC)
         )
         target_compile_definitions(dw8_host PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
         target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
-        target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-u,dw8_w32_rhi_self_check")
+        target_link_options(dw8_host PRIVATE ${_DW8_HOST_EXE_LINK_OPTS})
         target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" x86_librecomp w32_modern dw8_debug_obs)
 
         set(DW8_DXVK_X64_DIR "${DW8_REPO_ROOT}/build/dxvk_native_x64")

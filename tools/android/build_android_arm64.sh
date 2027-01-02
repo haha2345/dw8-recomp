@@ -11,7 +11,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    NDK_HOST_TAG="darwin-x86_64"
+    DEFAULT_SDK_HOME="$HOME/Library/Android/sdk"
+else
+    NDK_HOST_TAG="linux-x86_64"
+    DEFAULT_SDK_HOME="$HOME/android-sdk"
+fi
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$DEFAULT_SDK_HOME}}"
 if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
     NDK_HOME="${ANDROID_NDK_HOME}"
 elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
@@ -19,7 +26,7 @@ elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
 else
     NDK_HOME="/opt/android-ndk/current"
 fi
-TOOLCHAIN_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+TOOLCHAIN_BIN="$NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST_TAG/bin"
 CLANG_BIN="${DW8_ANDROID_CLANG:-$TOOLCHAIN_BIN/aarch64-linux-android29-clang}"
 AR_BIN="${DW8_ANDROID_AR:-$TOOLCHAIN_BIN/llvm-ar}"
 READELF_BIN="${DW8_ANDROID_READELF:-$TOOLCHAIN_BIN/llvm-readelf}"
@@ -69,7 +76,7 @@ echo ""
 rm -rf "$OBJ_DIR" "$LOG_DIR"
 mkdir -p "$OBJ_DIR" "$LOG_DIR" "$(dirname "$ARCHIVE_PATH")"
 
-START_NS="$(date +%s%N)"
+START_NS="$(python3 -c 'import time; print(time.time_ns())')"
 
 export CLANG_BIN REPO_ROOT OBJ_DIR LOG_DIR OPT_LEVEL ARCH_FLAGS LTO_FLAGS PGO_CFLAGS
 find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
@@ -89,7 +96,7 @@ find "$CHUNKS_DIR" -maxdepth 1 -name 'dw8_*.c' -print0 | sort -z | \
             -c "$src" -o "$OBJ_DIR/$base.o" 2>"$LOG_DIR/$base.stderr"
     ' _ {}
 
-COMPILE_END_NS="$(date +%s%N)"
+COMPILE_END_NS="$(python3 -c 'import time; print(time.time_ns())')"
 COMPILE_MS="$(( (COMPILE_END_NS - START_NS) / 1000000 ))"
 
 OBJ_COUNT="$(find "$OBJ_DIR" -maxdepth 1 -name '*.o' | wc -l)"
@@ -105,9 +112,9 @@ echo "[2/3] Archiving $ARCHIVE_PATH via $AR_BIN..."
 rm -f "$ARCHIVE_PATH"
 find "$OBJ_DIR" -maxdepth 1 -name '*.o' | sort | xargs "$AR_BIN" rcs "$ARCHIVE_PATH"
 
-TOTAL_END_NS="$(date +%s%N)"
+TOTAL_END_NS="$(python3 -c 'import time; print(time.time_ns())')"
 TOTAL_MS="$(( (TOTAL_END_NS - START_NS) / 1000000 ))"
-ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH")"
+ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH" 2>/dev/null || stat -f '%z' "$ARCHIVE_PATH")"
 
 if [[ -n "$LTO_FLAGS" ]]; then
     echo "[3/3] ThinLTO enabled ($LTO_FLAGS): archive contains LLVM bitcode objects ($OBJ_COUNT members)."

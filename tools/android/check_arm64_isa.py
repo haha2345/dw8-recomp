@@ -36,6 +36,8 @@ def _default_sdk_homes() -> List[Path]:
         val = os.environ.get(var)
         if val:
             homes.append(Path(val))
+    homes.append(Path.home() / "Library" / "Android" / "sdk")
+    homes.append(Path.home() / "Android" / "Sdk")
     homes.append(Path.home() / "android-sdk")
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA")
@@ -71,6 +73,7 @@ def resolve_objdump(explicit: Optional[str], ndk_home: Optional[Path]) -> Option
     if ndk_home is not None:
         sub_candidates = [
             ndk_home / "toolchains" / "llvm" / "prebuilt" / "windows-x86_64" / "bin" / "llvm-objdump.exe",
+            ndk_home / "toolchains" / "llvm" / "prebuilt" / "darwin-x86_64" / "bin" / "llvm-objdump",
             ndk_home / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin" / "llvm-objdump",
         ]
         for c in sub_candidates:

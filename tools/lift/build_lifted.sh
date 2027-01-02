@@ -17,14 +17,15 @@ OBJ_DIR="$BUILD_DIR/obj"
 ARCHIVE_PATH="$BUILD_DIR/libdw8_lifted.a"
 CHUNK_SIZE="${DW8_CHUNK_SIZE:-500}"
 MAX_TU_BYTES="${DW8_MAX_TU_BYTES:-3000000}"
-JOBS="${DW8_JOBS:-$(nproc)}"
+DEFAULT_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+JOBS="${DW8_JOBS:-$DEFAULT_JOBS}"
 OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
 SKIP_RELIFT="${DW8_SKIP_RELIFT:-0}"
 CLUSTER_CG="${DW8_CLUSTER_CG:-1}"
 
 ARCH_FLAGS=""
 HOST_ARCH="$(uname -m)"
-if [[ "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ]]; then
+if [[ "$(uname -s)" != "Darwin" && ( "${HOST_ARCH}" == "aarch64" || "${HOST_ARCH}" == "arm64" ) ]]; then
     ARCH_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -ffixed-x28 -DDW8_USE_FIXED_X28=1"
 fi
 
@@ -93,5 +94,5 @@ LINK_END_NS="$(date +%s%N)"
 LINK_MS="$(( (LINK_END_NS - LINK_START_NS) / 1000000 ))"
 TOTAL_MS="$(( (LINK_END_NS - COMPILE_START_NS) / 1000000 ))"
 
-ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH")"
+ARCHIVE_SIZE="$(stat -c '%s' "$ARCHIVE_PATH" 2>/dev/null || stat -f '%z' "$ARCHIVE_PATH")"
 echo "[OK] Built $ARCHIVE_PATH ($ARCHIVE_SIZE bytes, $OBJ_COUNT objects, compile=${COMPILE_MS} ms, archive=${LINK_MS} ms, total=${TOTAL_MS} ms, $TODO_COUNT TODOs)"

@@ -59,9 +59,16 @@ _NON_WRITING_MNEMONICS: Set[str] = {
 def find_tool(name: str, explicit: Optional[str] = None) -> str:
     if explicit:
         return explicit
-    ndk_cand = Path(DEFAULT_NDK_BIN) / name
-    if ndk_cand.exists():
-        return str(ndk_cand)
+    cands = []
+    ndk_env = os.environ.get("ANDROID_NDK_HOME")
+    if ndk_env:
+        for tag in ("darwin-x86_64", "linux-x86_64", "windows-x86_64"):
+            cands.append(Path(ndk_env) / "toolchains" / "llvm" / "prebuilt" / tag / "bin" / name)
+    cands.append(Path.home() / "Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin" / name)
+    cands.append(Path(DEFAULT_NDK_BIN) / name)
+    for c in cands:
+        if c.exists():
+            return str(c)
     return name
 
 

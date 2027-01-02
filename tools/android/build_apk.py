@@ -47,9 +47,10 @@ EXPECTED_NDK_VERSION = "28.2.13676358"
 EXPECTED_BUILD_TOOLS = "36.0.0"
 
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 EXE = ".exe" if IS_WIN else ""
 BAT = ".bat" if IS_WIN else ""
-HOST_PREBUILT = "windows-x86_64" if IS_WIN else "linux-x86_64"
+HOST_PREBUILT = "windows-x86_64" if IS_WIN else ("darwin-x86_64" if IS_MAC else "linux-x86_64")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -104,6 +105,9 @@ def resolve_sdk_home() -> Path:
             cands.append(Path(os.environ[var]))
     if IS_WIN and os.environ.get("LOCALAPPDATA"):
         cands.append(Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk")
+    if IS_MAC:
+        cands.append(Path.home() / "Library" / "Android" / "sdk")
+    cands.append(Path.home() / "Android" / "Sdk")
     cands.append(Path.home() / "android-sdk")
     for c in cands:
         if c.is_dir():
@@ -130,6 +134,25 @@ def resolve_java_home() -> Path:
         cands.append(Path(os.environ["JAVA_HOME"]))
     if IS_WIN:
         cands.append(Path("D:/tools/jdk-21.0.13.1+2"))
+    elif IS_MAC:
+        for ver in ("21", "17"):
+            try:
+                jh = subprocess.check_output(["/usr/libexec/java_home", "-v", ver],
+                                             stderr=subprocess.DEVNULL, text=True).strip()
+                if jh:
+                    cands.append(Path(jh))
+            except Exception:
+                pass
+        cands.extend([
+            Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home"),
+            Path("/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"),
+            Path("/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"),
+            Path("/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"),
+            Path("/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"),
+        ])
+        jvm_root = Path("/Library/Java/JavaVirtualMachines")
+        if jvm_root.is_dir():
+            cands.extend(sorted(jvm_root.glob("*/Contents/Home"), reverse=True))
     else:
         cands.append(Path("/usr/lib/jvm/java-21-openjdk-amd64"))
     for c in cands:
@@ -139,19 +162,23 @@ def resolve_java_home() -> Path:
 
 
 def resolve_kotlin_lib_dir() -> Path:
-    if os.environ.get("GRADLE_HOME"):
-        gh = Path(os.environ["GRADLE_HOME"]) / "lib"
-        if list(gh.glob("kotlin-compiler-embeddable-*.jar")):
-            return gh
-    home_gh = Path.home() / "gradle-8.7" / "lib"
-    if list(home_gh.glob("kotlin-compiler-embeddable-*.jar")):
-        return home_gh
+    for cand in (
+        Path(os.environ["GRADLE_HOME"]) / "lib" if os.environ.get("GRADLE_HOME") else None,
+        REPO_ROOT / "build" / "host_tools" / "kotlin_lib",
+        Path.home() / "gradle-8.7" / "lib",
+        Path("/opt/homebrew/opt/kotlin/libexec/lib"),
+        Path("/opt/homebrew/opt/gradle/libexec/lib"),
+        Path("/usr/local/opt/kotlin/libexec/lib"),
+        Path("/usr/local/opt/gradle/libexec/lib"),
+    ):
+        if cand and cand.is_dir() and list(cand.glob("kotlin-compiler-embeddable-*.jar")):
+            return cand
     dists = Path.home() / ".gradle" / "wrapper" / "dists"
     if dists.is_dir():
         for jar in sorted(dists.rglob("kotlin-compiler-embeddable-*.jar"), reverse=True):
             if list(jar.parent.glob("kotlin-stdlib-*.jar")):
                 return jar.parent
-    raise RuntimeError("Kotlin compiler JARs not found under GRADLE_HOME or ~/.gradle/wrapper/dists")
+    raise RuntimeError("Kotlin compiler JARs not found under build/host_tools/kotlin_lib, GRADLE_HOME, or ~/.gradle/wrapper/dists")
 
 
 def resolve_cmake_and_ninja(sdk_home: Path) -> Tuple[Path, Path]:
@@ -181,13 +208,16 @@ def resolve_android_vvl_so(ndk_home: Path) -> Path:
     for p in ndk_home.rglob("libVkLayer_khronos_validation.so"):
         if "arm64-v8a" in str(p):
             return p
-    roots: List[Path] = []
+    roots: List[Path] = [REPO_ROOT / "build" / "host_tools" / "vvl_arm64"]
     if IS_WIN:
         roots.append(Path("D:/tools"))
     else:
         roots.extend([Path("/mnt/d/tools"), Path.home() / ".local" / "y700_android_vvl"])
     for r in roots:
         if r.is_dir():
+            direct = r / "libVkLayer_khronos_validation.so"
+            if direct.is_file():
+                return direct
             for p in sorted(r.rglob("libVkLayer_khronos_validation.so"), reverse=True):
                 if "arm64-v8a" in str(p):
                     return p
@@ -268,20 +298,28 @@ def run_host_shader_cli_selftest() -> None:
     srcs = [
         REPO_ROOT / "tools" / "shader_lift" / "sm3_ir.cpp",
         REPO_ROOT / "tools" / "shader_lift" / "sm3_spv_emit.cpp",
+        REPO_ROOT / "runtime" / "w32_modern" / "rhi" / "re_spirv" / "re-spirv.cpp",
         REPO_ROOT / "tools" / "shader_lift" / "dw8_shader_lift_cli.cpp",
     ]
-    need_build = (not cli_bin.is_file()) or any(s.stat().st_mtime > cli_bin.stat().st_mtime for s in srcs)
+    hdrs = [
+        REPO_ROOT / "tools" / "shader_lift" / "sm3_ir.h",
+        REPO_ROOT / "tools" / "shader_lift" / "sm3_spv_emit.h",
+        REPO_ROOT / "runtime" / "w32_modern" / "rhi" / "re_spirv" / "re-spirv.h",
+    ]
+    need_build = (not cli_bin.is_file()) or any(s.stat().st_mtime > cli_bin.stat().st_mtime for s in (srcs + hdrs))
     if need_build:
         cxx = Path("C:/Program Files/LLVM/bin/clang++.exe") if IS_WIN else Path("/usr/bin/clang++")
         if not cxx.is_file():
             alt = shutil.which("clang++") or shutil.which("g++")
             if not alt:
-                print("[5/8] WARN: No host C++ compiler found to build dw8_shader_lift_cli; skipping.")
+                print("[4/7] WARN: No host C++ compiler found to build dw8_shader_lift_cli; skipping.")
                 return
             cxx = Path(alt)
         cmd = [
             str(cxx), "-std=c++20", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
             f"-I{REPO_ROOT / 'tools' / 'shader_lift'}",
+            f"-I{REPO_ROOT / 'runtime' / 'w32_modern' / 'rhi' / 're_spirv'}",
+            f"-I{REPO_ROOT / 'third_party' / 'dxvk' / 'include' / 'spirv' / 'include'}",
             *[str(s) for s in srcs],
         ]
         if IS_WIN:
@@ -291,11 +329,18 @@ def run_host_shader_cli_selftest() -> None:
         cmd.extend(["-o", str(cli_bin)])
         r = run_cmd(cmd, check=False, capture=True)
         if r.returncode != 0:
-            print(f"[5/8] WARN: host dw8_shader_lift_cli compile failed (rc={r.returncode}); stderr tail:\n{r.stderr[-600:]}")
-            return
+            raise RuntimeError(f"host dw8_shader_lift_cli compile failed (rc={r.returncode}):\n{r.stderr[-800:]}")
     r = run_cmd([str(cli_bin), "--self-test"], capture=False)
     if r.returncode != 0:
         raise RuntimeError("dw8_shader_lift_cli --self-test failed")
+    harness_py = REPO_ROOT.parent / "aot-skills" / "harness" / "aot_harness.py"
+    if harness_py.is_file():
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp_spv:
+            run_cmd([str(cli_bin), "--dump-lrz-fixtures", tmp_spv], capture=False)
+            allow_txt = Path(tmp_spv) / "texkill_allowlist.txt"
+            allow_arg = ",".join(ln.strip() for ln in allow_txt.read_text(encoding="utf-8").splitlines() if ln.strip())
+            run_cmd([sys.executable, str(harness_py), "--scan-spv", tmp_spv, "--allow-texkill", allow_arg], capture=False)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -455,22 +500,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"    NT_GNU_BUILD_ID: {build_id}")
 
     # Step 2: Gate 3 (-ffixed-x28 ABI isolation)
-    print("\n[2/7] Gate 3: check_x28_abi.py (Gate A L_* + Gate B non-x28 .o + Gate C)...")
+    print("\n[2/7] Gate 3: check_x28_abi.py (Gate A L_* + Gate B non-x28 .o/.a + Gate C)...")
     jni_obj = next(cmake_dir.rglob("jni_bridge.cpp.o"), None)
-    crash_obj = next(cmake_dir.rglob("dw8_crash_handler.c.o"), None)
-    ring_obj = next(cmake_dir.rglob("dw8_ring_log.c.o"), None)
-    if not jni_obj or not crash_obj or not ring_obj:
-        raise RuntimeError(f"Missing non-x28 objects: jni={jni_obj} crash={crash_obj} ring={ring_obj}")
+    obs_a = cmake_dir / "libdw8_debug_obs.a"
+    w32_a = cmake_dir / "libw32_modern.a"
+    if not jni_obj or not obs_a.is_file() or not w32_a.is_file():
+        raise RuntimeError(f"Missing non-x28 artifacts: jni={jni_obj} obs={obs_a} w32={w32_a}")
 
     run_cmd([
         sys.executable, str(SCRIPT_DIR / "check_x28_abi.py"),
         "--nm", str(nm_bin), "--objdump", str(objdump_bin), "--clang", str(clang_c),
-        "--gate-b", str(jni_obj), str(crash_obj), str(ring_obj),
+        "--gate-b", str(jni_obj), str(obs_a), str(w32_a),
         "--gate-c-tu",
         str(REPO_ROOT / "android" / "app" / "src" / "main" / "cpp" / "jni_bridge.cpp"),
         str(REPO_ROOT / "runtime" / "debug" / "dw8_crash_handler.c"),
         str(REPO_ROOT / "runtime" / "debug" / "dw8_ring_log.c"),
+        str(REPO_ROOT / "runtime" / "debug" / "dw8_bug_bundle.c"),
+        str(REPO_ROOT / "runtime" / "w32_modern" / "rhi" / "vk_adreno_rhi_device.cpp"),
+        str(REPO_ROOT / "runtime" / "audio" / "faudio_backend.c"),
         f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'debug'}",
+        f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'w32_modern' / 'rhi'}",
+        f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'w32_modern' / 'audio'}",
+        f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'vk_adreno'}",
+        f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'x86_librecomp'}",
         f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'core'}",
         f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'hooks'}",
         f"--gate-c-flag=-I{REPO_ROOT / 'runtime' / 'win32'}",

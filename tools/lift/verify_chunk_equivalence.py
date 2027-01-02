@@ -83,9 +83,12 @@ def find_llvm_nm(explicit: Optional[str] = None) -> Optional[str]:
     sdk_env = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or str(Path.home() / "android-sdk")
     candidates = []
     if ndk_env:
-        candidates.append(str(Path(ndk_env) / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin" / "llvm-nm"))
+        for tag in ("darwin-x86_64", "linux-x86_64", "windows-x86_64"):
+            candidates.append(str(Path(ndk_env) / "toolchains" / "llvm" / "prebuilt" / tag / "bin" / "llvm-nm"))
+    for tag in ("darwin-x86_64", "linux-x86_64"):
+        candidates.append(str(Path(sdk_env) / "ndk" / "28.2.13676358" / "toolchains" / "llvm" / "prebuilt" / tag / "bin" / "llvm-nm"))
     candidates.extend([
-        str(Path(sdk_env) / "ndk" / "28.2.13676358" / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin" / "llvm-nm"),
+        str(Path.home() / "Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"),
         "/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm",
     ])
     for tool_name in ("llvm-nm", "llvm-nm-18", "llvm-nm-19", "llvm-nm-17", "nm"):

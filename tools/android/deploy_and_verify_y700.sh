@@ -19,9 +19,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-GAME_DIR="${DW8_GAME_DIR:-/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8}"
-if [[ ! -d "$GAME_DIR" ]]; then
-    GAME_DIR="/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"
+GAME_DIR="${DW8_GAME_DIR:-}"
+if [[ -z "$GAME_DIR" ]]; then
+    for cand_g in \
+        "$REPO_ROOT/game_data/DW8" \
+        "$HOME/DW8" \
+        "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8_RP6_Test/DW8" \
+        "/mnt/d/BaiduNetdiskDownload/wushuang7/DW8"; do
+        if [[ -d "$cand_g" ]]; then
+            GAME_DIR="$cand_g"
+            break
+        fi
+    done
+    [[ -z "$GAME_DIR" ]] && GAME_DIR="$HOME/DW8"
 fi
 APK_PATH="${DW8_APK_PATH:-$REPO_ROOT/build/android_arm64/dw8-recomp-y700.apk}"
 REMOTE_DIR="/sdcard/DW8"
@@ -36,7 +46,26 @@ FORCE_PUSH=0
 LOGCAT_FILE=""
 DRY_RUN=0
 SPV_GATE_ONLY=0
-ADB_BIN="${ADB_BIN:-adb}"
+ADB_BIN="${ADB_BIN:-}"
+if [[ -z "$ADB_BIN" ]]; then
+    if command -v adb >/dev/null 2>&1; then
+        ADB_BIN="adb"
+    else
+        for cand_adb in \
+            "${ANDROID_HOME:-}/platform-tools/adb" \
+            "${ANDROID_SDK_ROOT:-}/platform-tools/adb" \
+            "$HOME/Library/Android/sdk/platform-tools/adb" \
+            "$HOME/Android/Sdk/platform-tools/adb" \
+            "$HOME/android-sdk/platform-tools/adb"; do
+            if [[ -x "$cand_adb" ]]; then
+                ADB_BIN="$cand_adb"
+                break
+            fi
+        done
+        [[ -z "$ADB_BIN" ]] && ADB_BIN="adb"
+    fi
+fi
+host_file_size() { stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1"; }
 
 usage() {
     cat <<EOF
@@ -109,10 +138,16 @@ run_spv_lrz_fp32_gate() {
             break
         fi
     done
-    if [[ -z "$cli_bin" ]] && command -v g++ >/dev/null 2>&1; then
+    local host_cxx=""
+    if command -v clang++ >/dev/null 2>&1; then
+        host_cxx="clang++"
+    elif command -v g++ >/dev/null 2>&1; then
+        host_cxx="g++"
+    fi
+    if [[ -z "$cli_bin" && -n "$host_cxx" ]]; then
         local tmp_cli
         tmp_cli="$(mktemp /tmp/dw8_shader_lift_cli_XXXXXX)"
-        g++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
+        "$host_cxx" -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
             -I"$REPO_ROOT/tools/shader_lift" \
             -I"$REPO_ROOT/runtime/w32_modern/rhi/re_spirv" \
             -I"$REPO_ROOT/third_party/dxvk/include/spirv/include" \
@@ -332,7 +367,7 @@ if [[ "$SKIP_PUSH" == "0" ]]; then
 
     for f in Launch.exe LINKDATA.IDX LINKDATA0.BIN LINKDATA1.BIN LINKDATA2.BIN LINKDATA3.BIN; do
         if [[ -f "$GAME_DIR/$f" ]]; then
-            local_sz="$(stat -c '%s' "$GAME_DIR/$f")"
+            local_sz="$(host_file_size "$GAME_DIR/$f")"
             rem_sz="$("$ADB_BIN" shell "stat -c '%s' '$REMOTE_DIR/$f' 2>/dev/null || echo 0" | tr -d '\r')"
             if [[ "$FORCE_PUSH" == "1" || "$rem_sz" != "$local_sz" ]]; then
                 echo "  Pushing $f ($local_sz B)..."
@@ -344,7 +379,7 @@ if [[ "$SKIP_PUSH" == "0" ]]; then
     for dpk in "$GAME_DIR"/DW8_DLC_*.dpk; do
         if [[ -f "$dpk" ]]; then
             bn="$(basename "$dpk")"
-            local_sz="$(stat -c '%s' "$dpk")"
+            local_sz="$(host_file_size "$dpk")"
             rem_sz="$("$ADB_BIN" shell "stat -c '%s' '$REMOTE_DIR/$bn' 2>/dev/null || echo 0" | tr -d '\r')"
             if [[ "$FORCE_PUSH" == "1" || "$rem_sz" != "$local_sz" ]]; then
                 echo "  Pushing $bn ($local_sz B)..."

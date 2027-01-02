@@ -36,7 +36,9 @@ RING_REC_COMMITTED = 1
 RING_REC_MAX_BYTES = 4096
 
 DEFAULT_SYMBOLIZER_CANDIDATES = [
+    str(Path.home() / "Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-symbolizer"),
     "/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-symbolizer",
+    "/opt/homebrew/opt/llvm/bin/llvm-symbolizer",
     "llvm-symbolizer",
 ]
 

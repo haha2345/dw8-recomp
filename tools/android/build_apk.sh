@@ -194,7 +194,17 @@ if grep -rn "Hor+" "$REPO_ROOT/android/app/src/main/java/"; then
 fi
 echo "[gate 1/9] Hor+ UI text audit: PASS (0 hits)"
 
-SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+UNAME_S="$(uname -s)"
+if [[ "$UNAME_S" == "Darwin" ]]; then
+    NDK_HOST_TAG="darwin-x86_64"
+    DEFAULT_SDK_HOME="$HOME/Library/Android/sdk"
+else
+    NDK_HOST_TAG="linux-x86_64"
+    DEFAULT_SDK_HOME="$HOME/android-sdk"
+fi
+host_file_size() { stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1"; }
+
+SDK_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$DEFAULT_SDK_HOME}}"
 if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
     NDK_HOME="${ANDROID_NDK_HOME}"
 elif [[ -d "${SDK_HOME}/ndk/28.2.13676358" ]]; then
@@ -204,12 +214,20 @@ else
 fi
 GRADLE_HOME="${GRADLE_HOME:-$HOME/gradle-8.7}"
 
-if [[ -d /usr/lib/jvm/java-21-openjdk-amd64 ]]; then
-    export JAVA_HOME="${JAVA_HOME_21:-/usr/lib/jvm/java-21-openjdk-amd64}"
+if [[ -z "${JAVA_HOME:-}" ]]; then
+    if [[ "$UNAME_S" == "Darwin" ]] && [[ -x /usr/libexec/java_home ]]; then
+        JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null || /usr/libexec/java_home -v 17 2>/dev/null || true)"
+    fi
+    if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
+        JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+    elif [[ -z "${JAVA_HOME:-}" && -d /usr/lib/jvm/java-21-openjdk-amd64 ]]; then
+        JAVA_HOME="${JAVA_HOME_21:-/usr/lib/jvm/java-21-openjdk-amd64}"
+    fi
+    export JAVA_HOME
 fi
 export ANDROID_HOME="$SDK_HOME"
 export ANDROID_SDK_ROOT="$SDK_HOME"
-export PATH="$JAVA_HOME/bin:$SDK_HOME/build-tools/36.0.0:$PATH"
+export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$SDK_HOME/build-tools/36.0.0:$PATH"
 
 BUILD_TOOLS="$SDK_HOME/build-tools/36.0.0"
 ANDROID_JAR="$SDK_HOME/platforms/android-36/android.jar"
@@ -218,7 +236,7 @@ D8="$BUILD_TOOLS/d8"
 ZIPALIGN="$BUILD_TOOLS/zipalign"
 APKSIGNER="$BUILD_TOOLS/apksigner"
 
-NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST_TAG/bin"
 CLANG_C="$NDK_BIN/aarch64-linux-android29-clang"
 CLANG_CXX="$NDK_BIN/aarch64-linux-android29-clang++"
 AR_BIN="$NDK_BIN/llvm-ar"
@@ -231,8 +249,16 @@ STRIP_BIN="$NDK_BIN/llvm-strip"
 BOLT_BIN="$NDK_BIN/llvm-bolt"
 QEMU_AARCH64="${QEMU_AARCH64:-/usr/bin/qemu-aarch64}"
 
-KOTLIN_COMPILER_JAR="$(ls "$GRADLE_HOME"/lib/kotlin-compiler-embeddable-*.jar 2>/dev/null | head -n 1 || true)"
-KOTLIN_STDLIB_JAR="$(ls "$GRADLE_HOME"/lib/kotlin-stdlib-*.jar 2>/dev/null | grep -v -E 'jdk7|jdk8' | head -n 1 || true)"
+KOTLIN_LIB_SEARCH=("$REPO_ROOT/build/host_tools/kotlin_lib" "$GRADLE_HOME/lib" "/opt/homebrew/opt/kotlin/libexec/lib" "/opt/homebrew/opt/gradle/libexec/lib")
+KOTLIN_COMPILER_JAR=""
+KOTLIN_STDLIB_JAR=""
+for kdir in "${KOTLIN_LIB_SEARCH[@]}"; do
+    if [[ -d "$kdir" ]]; then
+        KOTLIN_COMPILER_JAR="$(ls "$kdir"/kotlin-compiler-embeddable-*.jar 2>/dev/null | head -n 1 || true)"
+        KOTLIN_STDLIB_JAR="$(ls "$kdir"/kotlin-stdlib-*.jar 2>/dev/null | grep -v -E 'jdk7|jdk8' | head -n 1 || true)"
+        [[ -n "$KOTLIN_COMPILER_JAR" && -n "$KOTLIN_STDLIB_JAR" ]] && break
+    fi
+done
 
 BUILD_ROOT="$REPO_ROOT/build/android_arm64"
 CMAKE_DIR="$BUILD_ROOT/cmake_arm64"
@@ -536,7 +562,7 @@ else
         exit 1
     fi
     "$PROFDATA_BIN" merge -output="$PROFDATA_PATH" "$PGO_RAW_DIR"/*.profraw
-    echo "    Merged PGO profile -> $PROFDATA_PATH ($(stat -c '%s' "$PROFDATA_PATH") bytes)"
+    echo "    Merged PGO profile -> $PROFDATA_PATH ($(host_file_size "$PROFDATA_PATH") bytes)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -974,7 +1000,8 @@ if [[ ! -x "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/runtime/w32_modern/rhi/re_spirv/re-spirv.h" -nt "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/tools/shader_lift/dw8_shader_lift_cli.cpp" -nt "$CLI_BIN" ]]; then
     mkdir -p "$REPO_ROOT/build/host_pc"
-    /usr/bin/clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
+    HOST_CXX="$(command -v clang++ || command -v g++)"
+    "$HOST_CXX" -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
         -I"$REPO_ROOT/tools/shader_lift" \
         -I"$REPO_ROOT/runtime/w32_modern/rhi/re_spirv" \
         -I"$REPO_ROOT/third_party/dxvk/include/spirv/include" \
@@ -1130,7 +1157,7 @@ else
         "$KOTLIN_STDLIB_JAR"
 fi
 
-LIBCPP_SHARED="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+LIBCPP_SHARED="$NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST_TAG/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
 ABI_DIR="$APK_WORK/stage/lib/arm64-v8a"
 ASSETS_PREWARM_DIR="$APK_WORK/stage/assets/prewarm"
 
@@ -1144,9 +1171,9 @@ if [[ "$BUILD_TYPE" == "debug-repro" ]]; then
         VVL_SO="$(find "$NDK_HOME" -path '*arm64-v8a*' -name 'libVkLayer_khronos_validation.so' 2>/dev/null | head -n 1 || true)"
     fi
     if [[ -z "$VVL_SO" ]]; then
-        for base in /mnt/d/tools "$HOME/.local/y700_android_vvl"; do
+        for base in "$REPO_ROOT/build/host_tools/vvl_arm64" /mnt/d/tools "$HOME/.local/y700_android_vvl"; do
             if [[ -d "$base" ]]; then
-                VVL_SO="$(find "$base" -path '*arm64-v8a*' -name 'libVkLayer_khronos_validation.so' 2>/dev/null | head -n 1 || true)"
+                VVL_SO="$(find "$base" -name 'libVkLayer_khronos_validation.so' 2>/dev/null | head -n 1 || true)"
                 [[ -n "$VVL_SO" ]] && break
             fi
         done
@@ -1166,7 +1193,7 @@ PY
     echo "    [OK] Staged Android Khronos VVL layer: $VVL_SO"
 
     if [[ "$DEBUG_HWASAN" == "1" ]]; then
-        HWASAN_RT="$(find "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib" -name 'libclang_rt.hwasan-aarch64-android.so' 2>/dev/null | head -n 1 || true)"
+        HWASAN_RT="$(find "$NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST_TAG/lib" -name 'libclang_rt.hwasan-aarch64-android.so' 2>/dev/null | head -n 1 || true)"
         if [[ -z "$HWASAN_RT" || ! -f "$HWASAN_RT" ]]; then
             echo "[ERR] debug-repro requires libclang_rt.hwasan-aarch64-android.so in NDK $NDK_HOME" >&2
             exit 1

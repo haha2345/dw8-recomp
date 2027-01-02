@@ -373,11 +373,17 @@ def parse_nm_exports(nm_text: str, prefix: str = "Java_com_dw8recomp_") -> Set[s
 def find_llvm_nm(explicit: str | None) -> str:
     if explicit:
         return explicit
-    candidates = [
+    ndk_env = os.environ.get("ANDROID_NDK_HOME")
+    candidates = []
+    if ndk_env:
+        for tag in ("darwin-x86_64", "linux-x86_64", "windows-x86_64"):
+            candidates.append(str(Path(ndk_env) / "toolchains" / "llvm" / "prebuilt" / tag / "bin" / "llvm-nm"))
+    candidates.extend([
+        str(Path.home() / "Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-nm"),
         "/opt/android-ndk/current/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm",
         "llvm-nm",
         "nm",
-    ]
+    ])
     for c in candidates:
         if os.path.isabs(c) and os.path.isfile(c):
             return c
