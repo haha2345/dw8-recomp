@@ -1,16 +1,14 @@
 /*
- * runtime/d3d9_bridge/dxvk_backend.cpp
+ * host_pc/dxvk_oracle/dxvk_backend.cpp
  *
- * Real D3D9 graphics backend powered by dxvk-native (libdxvk_d3d9.so -> Vulkan).
- * Bridges 32-bit guest Win32 D3D9 COM handles, structs, and Lock/Unlock memory
- * mappings cleanly to 64-bit native dxvk-native interfaces.
+ * Host-only offline pixel-reference D3D9 backend powered by dxvk-native.
  */
 #ifdef DW8_ENABLE_DXVK_NATIVE
 
 #include "dxvk_backend.h"
-#include "ui_glyphs.h"
-#include "../core/mem.h"
-#include "../win32/dw8_window_bridge.h"
+#include "../../runtime/d3d9_bridge/ui_glyphs.h"
+#include "../../runtime/core/mem.h"
+#include "../../runtime/win32/dw8_window_bridge.h"
 
 #include <d3d9.h>
 

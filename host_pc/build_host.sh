@@ -68,6 +68,7 @@ C_SOURCES=(
 CXX_SOURCES=(
     "runtime/d3d9_bridge/d3dx9_math.cpp"
     "runtime/d3d9_bridge/d3dx9_c_bridge.cpp"
+    "patches/dw8/dw8_ui_keyconfig_patch.cpp"
 )
 
 MOD_C_SOURCES=()
@@ -233,7 +234,7 @@ if [[ -f "${LIFTED_LIB}" && -f "${DXVK_DIR}/lib/libdxvk_d3d9.so" && -f "${FAUDIO
         )
         FULL_CXX_SOURCES=(
             "${CXX_SOURCES[@]}"
-            "runtime/d3d9_bridge/dxvk_backend.cpp"
+            "host_pc/dxvk_oracle/dxvk_backend.cpp"
         )
         compile_batch_parallel "${BUILD_DIR}/obj_full" "${FULL_C_FLAGS}" "${FULL_CXX_FLAGS}" "${#FULL_C_SOURCES[@]}" "${FULL_C_SOURCES[@]}" "${FULL_CXX_SOURCES[@]}"
         rm -f "${BUILD_DIR}/libdw8_runtime_full.a"

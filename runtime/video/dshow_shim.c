@@ -43,10 +43,6 @@ void dw8_dshow_register_frame_upload_cb(dw8_dshow_frame_upload_fn cb) {
 #include "../audio/faudio_backend.h"
 #endif
 
-#ifdef DW8_ENABLE_DXVK_NATIVE
-#include "../d3d9_bridge/dxvk_backend.h"
-#endif
-
 #ifdef DW8_ENABLE_FFMPEG
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -1331,11 +1327,7 @@ static void upload_frame_to_renderer(dshow_graph_t *g, const uint8_t *bgra,
         (void)ext_cb(d3d9_tex_va, bgra, w, h, stride);
         return;
     }
-#ifdef DW8_ENABLE_DXVK_NATIVE
-    (void)dw8_dxvk_tex_upload_bgra_bottom_up(d3d9_tex_va, bgra, w, h, stride);
-#else
     (void)w; (void)h; (void)stride;
-#endif
 }
 
 static void invoke_renderer_set_media_type(CPU *c, dshow_graph_t *g) {

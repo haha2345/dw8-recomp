@@ -13,7 +13,7 @@
 #include "../runtime/core/pe_loader.h"
 #include "../runtime/debug/dw8_crash_handler.h"
 #include "../runtime/debug/dw8_ring_log.h"
-#include "../runtime/d3d9_bridge/dxvk_backend.h"
+#include "../runtime/d3d9_bridge/d3d9_shim.h"
 #include "../runtime/win32/atomic_file.h"
 #include "../runtime/win32/win32_common.h"
 

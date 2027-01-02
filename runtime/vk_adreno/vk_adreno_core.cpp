@@ -3245,7 +3245,7 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
     VkApplicationInfo app_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app_info.pApplicationName = "DW8_Y700_Recomp";
     app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-    app_info.pEngineName = "ktgl_vk_adreno";
+    app_info.pEngineName = "w32_modern_vk_adreno";
     app_info.engineVersion = VK_MAKE_VERSION(1, 4, 0);
     app_info.apiVersion = VK_API_VERSION_1_4;
 
@@ -3285,8 +3285,8 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
     b.vk.pfn_vkGetPhysicalDeviceProperties(b.phys, &b.phys_props);
 
     b.enc_ring.init(DW8_VK_ENC_RING_BYTES);
-    dw8_ktgl_hook_init();
-    dw8_ktgl_begin_frame(b.out_width, b.out_height);
+    (void)dw8::vk::rhi_cbs().on_backend_init();
+    dw8::vk::rhi_cbs().on_begin_frame(b.out_width, b.out_height);
 
     b.initialized = 1;
     b.active = 1;
@@ -3296,6 +3296,181 @@ int dw8_vk_direct3d_create9(uint32_t /*sdk_ver*/, uint32_t /*d3d9_obj_id*/) {
         std::atexit(dw8_vk_shutdown);
     }
     return 1;
+}
+
+namespace {
+
+struct DefaultRhiEngineState {
+    dw8_rhi_pass_kind_t cur_pass = DW8_RHI_PASS_UNKNOWN;
+    dw8_rhi_shader_const_view_t consts{};
+};
+
+DefaultRhiEngineState g_def_rhi_state;
+
+int def_rhi_init(void) { return 0; }
+void def_rhi_shutdown(void) {}
+void def_rhi_begin_frame(uint32_t, uint32_t) {
+    g_def_rhi_state.cur_pass = DW8_RHI_PASS_UNKNOWN;
+}
+void def_rhi_end_frame(void) {}
+dw8_rhi_pass_kind_t def_rhi_get_pass(void) { return g_def_rhi_state.cur_pass; }
+int def_rhi_is_ui_pass(void) { return g_def_rhi_state.cur_pass == DW8_RHI_PASS_UI_2D ? 1 : 0; }
+int def_rhi_consume_dof(void) { return 0; }
+void def_rhi_notify_draw(int has_rhw, uint32_t prim_count) {
+    if (has_rhw) {
+        g_def_rhi_state.cur_pass = DW8_RHI_PASS_UI_2D;
+    } else if (g_def_rhi_state.cur_pass == DW8_RHI_PASS_UNKNOWN && prim_count > 0u) {
+        g_def_rhi_state.cur_pass = DW8_RHI_PASS_GBUFFER_3D;
+    }
+}
+int def_rhi_on_set_transform(uint32_t, const float *mat4x4, float *out_fixed) {
+    if (mat4x4 && out_fixed && mat4x4 != out_fixed) {
+        std::memcpy(out_fixed, mat4x4, 16u * sizeof(float));
+    }
+    return 0;
+}
+void def_mark_dirty(uint16_t &dmin, uint16_t &dmax, uint8_t &dany,
+                    uint32_t start, uint32_t count, uint32_t limit) {
+    uint32_t end = (start + count > limit) ? limit : (start + count);
+    if (!dany) {
+        dmin = static_cast<uint16_t>(start);
+        dmax = static_cast<uint16_t>(end);
+        dany = 1u;
+    } else {
+        if (start < dmin) dmin = static_cast<uint16_t>(start);
+        if (end > dmax) dmax = static_cast<uint16_t>(end);
+    }
+}
+void def_rhi_set_vs_f(uint32_t start, const float *data, uint32_t count) {
+    if (!data || count == 0u || start >= 256u) return;
+    if (start + count > 256u) count = 256u - start;
+    std::memcpy(&g_def_rhi_state.consts.vs_c[start][0], data, count * 4u * sizeof(float));
+    def_mark_dirty(g_def_rhi_state.consts.dirty_vs_min, g_def_rhi_state.consts.dirty_vs_max,
+                   g_def_rhi_state.consts.vs_dirty_any, start, count, 256u);
+    g_def_rhi_state.consts.vs_generation++;
+}
+void def_rhi_set_ps_f(uint32_t start, const float *data, uint32_t count) {
+    if (!data || count == 0u || start >= 224u) return;
+    if (start + count > 224u) count = 224u - start;
+    std::memcpy(&g_def_rhi_state.consts.ps_c[start][0], data, count * 4u * sizeof(float));
+    def_mark_dirty(g_def_rhi_state.consts.dirty_ps_min, g_def_rhi_state.consts.dirty_ps_max,
+                   g_def_rhi_state.consts.ps_dirty_any, start, count, 224u);
+    g_def_rhi_state.consts.ps_generation++;
+}
+void def_rhi_set_vs_i(uint32_t start, const int32_t *data, uint32_t count) {
+    if (!data || count == 0u || start >= 16u) return;
+    if (start + count > 16u) count = 16u - start;
+    std::memcpy(&g_def_rhi_state.consts.vs_i[start][0], data, count * 4u * sizeof(int32_t));
+    g_def_rhi_state.consts.vs_aux_dirty = 1u;
+}
+void def_rhi_set_ps_i(uint32_t start, const int32_t *data, uint32_t count) {
+    if (!data || count == 0u || start >= 16u) return;
+    if (start + count > 16u) count = 16u - start;
+    std::memcpy(&g_def_rhi_state.consts.ps_i[start][0], data, count * 4u * sizeof(int32_t));
+    g_def_rhi_state.consts.ps_aux_dirty = 1u;
+}
+void def_rhi_set_vs_b(uint32_t start, const int32_t *data, uint32_t count) {
+    if (!data || count == 0u || start >= 16u) return;
+    for (uint32_t i = 0; i < count && (start + i) < 16u; ++i) {
+        const uint32_t bit = 1u << (start + i);
+        if (data[i]) g_def_rhi_state.consts.vs_bool_mask |= bit;
+        else g_def_rhi_state.consts.vs_bool_mask &= ~bit;
+    }
+    g_def_rhi_state.consts.vs_aux_dirty = 1u;
+}
+void def_rhi_set_ps_b(uint32_t start, const int32_t *data, uint32_t count) {
+    if (!data || count == 0u || start >= 16u) return;
+    for (uint32_t i = 0; i < count && (start + i) < 16u; ++i) {
+        const uint32_t bit = 1u << (start + i);
+        if (data[i]) g_def_rhi_state.consts.ps_bool_mask |= bit;
+        else g_def_rhi_state.consts.ps_bool_mask &= ~bit;
+    }
+    g_def_rhi_state.consts.ps_aux_dirty = 1u;
+}
+const dw8_rhi_shader_const_view_t *def_rhi_get_const_state(void) {
+    return &g_def_rhi_state.consts;
+}
+int def_rhi_coalesce_dirty(uint32_t *out_vs_min, uint32_t *out_vs_cnt,
+                           uint32_t *out_ps_min, uint32_t *out_ps_cnt) {
+    int mask = 0;
+    if (out_vs_min) *out_vs_min = 0u;
+    if (out_vs_cnt) *out_vs_cnt = 0u;
+    if (out_ps_min) *out_ps_min = 0u;
+    if (out_ps_cnt) *out_ps_cnt = 0u;
+    if (g_def_rhi_state.consts.vs_dirty_any) {
+        if (out_vs_min) *out_vs_min = g_def_rhi_state.consts.dirty_vs_min;
+        if (out_vs_cnt) *out_vs_cnt = g_def_rhi_state.consts.dirty_vs_max - g_def_rhi_state.consts.dirty_vs_min;
+        g_def_rhi_state.consts.dirty_vs_min = 0u;
+        g_def_rhi_state.consts.dirty_vs_max = 0u;
+        g_def_rhi_state.consts.vs_dirty_any = 0u;
+        mask |= 1;
+    }
+    if (g_def_rhi_state.consts.ps_dirty_any) {
+        if (out_ps_min) *out_ps_min = g_def_rhi_state.consts.dirty_ps_min;
+        if (out_ps_cnt) *out_ps_cnt = g_def_rhi_state.consts.dirty_ps_max - g_def_rhi_state.consts.dirty_ps_min;
+        g_def_rhi_state.consts.dirty_ps_min = 0u;
+        g_def_rhi_state.consts.dirty_ps_max = 0u;
+        g_def_rhi_state.consts.ps_dirty_any = 0u;
+        mask |= 2;
+    }
+    if (g_def_rhi_state.consts.vs_aux_dirty || g_def_rhi_state.consts.ps_aux_dirty) {
+        g_def_rhi_state.consts.vs_aux_dirty = 0u;
+        g_def_rhi_state.consts.ps_aux_dirty = 0u;
+        mask |= 4;
+    }
+    return mask;
+}
+
+constexpr dw8_rhi_engine_callbacks_t kDefaultRhiCallbacks = {
+    def_rhi_init,
+    def_rhi_shutdown,
+    def_rhi_begin_frame,
+    def_rhi_end_frame,
+    def_rhi_get_pass,
+    def_rhi_is_ui_pass,
+    def_rhi_consume_dof,
+    def_rhi_notify_draw,
+    def_rhi_on_set_transform,
+    def_rhi_set_vs_f,
+    def_rhi_set_ps_f,
+    def_rhi_set_vs_i,
+    def_rhi_set_ps_i,
+    def_rhi_set_vs_b,
+    def_rhi_set_ps_b,
+    def_rhi_get_const_state,
+    def_rhi_coalesce_dirty,
+};
+
+dw8_rhi_engine_callbacks_t g_active_rhi_cbs = kDefaultRhiCallbacks;
+
+} /* namespace */
+
+void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs) {
+    dw8_rhi_engine_callbacks_t next = kDefaultRhiCallbacks;
+    if (cbs) {
+        if (cbs->on_backend_init)          next.on_backend_init          = cbs->on_backend_init;
+        if (cbs->on_backend_shutdown)      next.on_backend_shutdown      = cbs->on_backend_shutdown;
+        if (cbs->on_begin_frame)           next.on_begin_frame           = cbs->on_begin_frame;
+        if (cbs->on_end_frame)             next.on_end_frame             = cbs->on_end_frame;
+        if (cbs->get_current_pass)         next.get_current_pass         = cbs->get_current_pass;
+        if (cbs->is_ui_pass)               next.is_ui_pass               = cbs->is_ui_pass;
+        if (cbs->consume_dof_pass_flag)    next.consume_dof_pass_flag    = cbs->consume_dof_pass_flag;
+        if (cbs->notify_draw)              next.notify_draw              = cbs->notify_draw;
+        if (cbs->on_set_transform)         next.on_set_transform         = cbs->on_set_transform;
+        if (cbs->const_set_vs_f)           next.const_set_vs_f           = cbs->const_set_vs_f;
+        if (cbs->const_set_ps_f)           next.const_set_ps_f           = cbs->const_set_ps_f;
+        if (cbs->const_set_vs_i)           next.const_set_vs_i           = cbs->const_set_vs_i;
+        if (cbs->const_set_ps_i)           next.const_set_ps_i           = cbs->const_set_ps_i;
+        if (cbs->const_set_vs_b)           next.const_set_vs_b           = cbs->const_set_vs_b;
+        if (cbs->const_set_ps_b)           next.const_set_ps_b           = cbs->const_set_ps_b;
+        if (cbs->get_const_state)          next.get_const_state          = cbs->get_const_state;
+        if (cbs->coalesce_dirty_constants) next.coalesce_dirty_constants = cbs->coalesce_dirty_constants;
+    }
+    g_active_rhi_cbs = next;
+}
+
+const dw8_rhi_engine_callbacks_t *dw8_vk_get_engine_callbacks(void) {
+    return &g_active_rhi_cbs;
 }
 
 int dw8_vk_is_active(void) {
@@ -3340,7 +3515,7 @@ void dw8_vk_shutdown(void) {
         b.instance = VK_NULL_HANDLE;
     }
     b.enc_ring.shutdown();
-    dw8_ktgl_hook_shutdown();
+    dw8::vk::rhi_cbs().on_backend_shutdown();
     b.prewarm_pso_keys.clear();
     b.prewarm_pso_attrs.clear();
     b.pso_attrs.clear();

@@ -187,6 +187,62 @@ int dw8_vk_draw_indexed_primitive_up(uint32_t prim_type, uint32_t min_vertex_idx
 /* Extension allowlist audit helper (exposed for tests/diagnostics) */
 int dw8_vk_is_extension_allowed(const char *ext_name);
 
+/* Generic w32_modern RHI engine observer & shader-constant callback table
+ * (plume / N64ModernRuntime ultramodern::set_callbacks pattern; zero game-patch headers). */
+typedef enum dw8_rhi_pass_kind {
+    DW8_RHI_PASS_SHADOW      = 0,
+    DW8_RHI_PASS_GBUFFER_3D  = 1,
+    DW8_RHI_PASS_EFFECT      = 2,
+    DW8_RHI_PASS_POST_EFFECT = 3,
+    DW8_RHI_PASS_UI_2D       = 4,
+    DW8_RHI_PASS_UNKNOWN     = 5
+} dw8_rhi_pass_kind_t;
+
+typedef struct dw8_rhi_shader_const_view {
+    float    vs_c[256][4];
+    float    ps_c[224][4];
+    int32_t  vs_i[16][4];
+    int32_t  ps_i[16][4];
+    uint32_t vs_bool_mask;
+    uint32_t ps_bool_mask;
+    uint64_t dirty_vs_f[4];
+    uint64_t dirty_ps_f[4];
+    uint16_t dirty_vs_min;
+    uint16_t dirty_vs_max;
+    uint16_t dirty_ps_min;
+    uint16_t dirty_ps_max;
+    uint32_t vs_generation;
+    uint32_t ps_generation;
+    uint8_t  vs_dirty_any;
+    uint8_t  ps_dirty_any;
+    uint8_t  vs_aux_dirty;
+    uint8_t  ps_aux_dirty;
+} dw8_rhi_shader_const_view_t;
+
+typedef struct dw8_rhi_engine_callbacks {
+    int  (*on_backend_init)(void);
+    void (*on_backend_shutdown)(void);
+    void (*on_begin_frame)(uint32_t out_w, uint32_t out_h);
+    void (*on_end_frame)(void);
+    dw8_rhi_pass_kind_t (*get_current_pass)(void);
+    int  (*is_ui_pass)(void);
+    int  (*consume_dof_pass_flag)(void);
+    void (*notify_draw)(int has_rhw_decl, uint32_t primitive_count);
+    int  (*on_set_transform)(uint32_t state_type, const float *mat4x4, float *out_fixed_mat4x4);
+    void (*const_set_vs_f)(uint32_t start, const float *data, uint32_t count);
+    void (*const_set_ps_f)(uint32_t start, const float *data, uint32_t count);
+    void (*const_set_vs_i)(uint32_t start, const int32_t *data, uint32_t count);
+    void (*const_set_ps_i)(uint32_t start, const int32_t *data, uint32_t count);
+    void (*const_set_vs_b)(uint32_t start, const int32_t *data, uint32_t count);
+    void (*const_set_ps_b)(uint32_t start, const int32_t *data, uint32_t count);
+    const dw8_rhi_shader_const_view_t *(*get_const_state)(void);
+    int  (*coalesce_dirty_constants)(uint32_t *out_vs_min, uint32_t *out_vs_count,
+                                     uint32_t *out_ps_min, uint32_t *out_ps_count);
+} dw8_rhi_engine_callbacks_t;
+
+void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs);
+const dw8_rhi_engine_callbacks_t *dw8_vk_get_engine_callbacks(void);
+
 #ifdef __cplusplus
 }
 #endif

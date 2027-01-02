@@ -48,11 +48,13 @@ dw8_lifted_fn dw8_lookup_fn(uint32_t va);
 /* Pure binary-search lookup in g_dw8_lifted_funcs[] (bypasses dw8_hooks & runtime overrides) */
 dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va);
 
+/* Override an entry in the dispatch lookup table (used by game-specific patch TUs) */
+void dw8_dispatch_override_lifted(uint32_t va, dw8_lifted_fn fn);
+
 /* Direct-callable native CRT overrides (also registered in dispatch table for indirect calls) */
 void dw8_crt_native_memcpy(CPU *c);
 void dw8_crt_native_memmove(CPU *c);
 void dw8_crt_native_memset(CPU *c);
-void dw8_key_config_format_override(CPU *c);
 
 /* Import shim registration & resolution */
 uint32_t dw8_register_import(const char *dll, const char *name, dw8_shim_fn fn);

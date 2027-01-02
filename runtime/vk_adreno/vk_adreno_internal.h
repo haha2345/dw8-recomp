@@ -14,7 +14,6 @@
 #include "vk_adreno_backend.h"
 #include "sm3_spv_emit.h"
 #include "../d3d9_bridge/d3d9_fmt_table.h"
-#include "../ktgl_hook/ktgl_hook.h"
 #include "../sched/dw8_frame_step_gov.h"
 #include "../sched/dw8_present_pacer.h"
 
@@ -73,6 +72,19 @@ typedef struct VkTileMemoryBindInfoQCOM {
 typedef void (VKAPI_PTR *PFN_vkCmdBindTileMemoryQCOM)(
     VkCommandBuffer commandBuffer, const VkTileMemoryBindInfoQCOM *pTileMemoryBindInfo);
 #endif /* VK_QCOM_tile_memory_heap */
+
+#ifndef VK_MEMORY_HEAP_TILE_MEMORY_BIT_QCOM
+#define VK_MEMORY_HEAP_TILE_MEMORY_BIT_QCOM ((VkMemoryHeapFlagBits)0x00000008u)
+#endif
+#ifndef VK_MEMORY_PROPERTY_TILE_MEMORY_BIT_QCOM
+#define VK_MEMORY_PROPERTY_TILE_MEMORY_BIT_QCOM ((VkMemoryPropertyFlagBits)0x00000040u)
+#endif
+#ifndef VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM
+#define VK_IMAGE_USAGE_TILE_MEMORY_BIT_QCOM ((VkImageUsageFlagBits)0x08000000u)
+#endif
+#ifndef VK_BUFFER_USAGE_TILE_MEMORY_BIT_QCOM
+#define VK_BUFFER_USAGE_TILE_MEMORY_BIT_QCOM ((VkBufferUsageFlagBits)0x08000000u)
+#endif
 
 #ifndef VK_KHR_dynamic_rendering_local_read
 #define VK_KHR_dynamic_rendering_local_read 1
@@ -1083,6 +1095,11 @@ bool spv_strict_options_enabled();
 dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32 = nullptr);
 CachedSpvEntry *find_prewarm_spv_entry(AdrenoBackend &b, uint64_t bytecode_hash64,
                                        uint32_t expected_opt_hash32, bool strict_opts);
+
+/* Always non-null engine observer callback table (defaults to standalone D3D9 constant bank) */
+inline const dw8_rhi_engine_callbacks_t &rhi_cbs() {
+    return *dw8_vk_get_engine_callbacks();
+}
 
 } /* namespace dw8::vk */
 

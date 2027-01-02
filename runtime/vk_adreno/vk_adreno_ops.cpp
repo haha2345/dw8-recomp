@@ -389,7 +389,7 @@ VkSampler get_or_create_sampler(AdrenoBackend &b, uint32_t stage) {
     uint32_t max_aniso_raw = b.sampler_states[stage][10]; /* D3DSAMP_MAXANISOTROPY */
     const uint32_t lod_bias_bits = b.sampler_states[stage][8];  /* D3DSAMP_MIPMAPLODBIAS */
     const float max_lod = (mip == 0u) ? 0.0f : 12.0f;
-    const bool is_3d_mipmapped = (max_lod > 0.5f) && !dw8_ktgl_is_ui_pass();
+    const bool is_3d_mipmapped = (max_lod > 0.5f) && !rhi_cbs().is_ui_pass();
     const bool oracle_1200p = (ops_env_truthy("DW8_DXVK_ORACLE_1200P") != 0);
     const bool force_orig = (ops_env_truthy("DW8_FORCE_ORIG") != 0) || oracle_1200p;
 
@@ -993,10 +993,10 @@ TextureObj *active_color_target(AdrenoBackend &b) {
         }
     }
     const bool ui_fallback =
-        dw8_ktgl_is_ui_pass() ||
+        rhi_cbs().is_ui_pass() ||
         (b.composite_touched_this_frame != 0) ||
         (is_rhw_decl_active(b) && b.render_states[7] == 0u && b.render_states[194] == 0u &&
-         dw8_ktgl_get_current_pass() != DW8_KTGL_PASS_POST_EFFECT);
+         rhi_cbs().get_current_pass() != DW8_RHI_PASS_POST_EFFECT);
     /* Keep rs194 linear->sRGB on scene_rt (using PS epilogue fallback if view_srgb is absent on Adreno TILE_MEMORY). */
     return ui_fallback ? &b.composite_rt : &b.scene_rt;
 }
@@ -1007,14 +1007,14 @@ TextureObj *active_depth_target(AdrenoBackend &b) {
     }
     /* Prevent 2D UI pass on composite_rt (3040x1904) from attaching ANY lower-resolution
      * scene_depth or promoted guest depth surface (which would clip renderArea to DRS dims). */
-    if (b.bound_rt[0] == 0u && dw8_ktgl_is_ui_pass()) return nullptr;
+    if (b.bound_rt[0] == 0u && rhi_cbs().is_ui_pass()) return nullptr;
     if (b.bound_ds != 0) {
         auto it = b.textures.find(b.bound_ds);
         if (it != b.textures.end() && it->second.image != VK_NULL_HANDLE) {
             return &it->second;
         }
     }
-    if (dw8_ktgl_is_ui_pass()) return nullptr;
+    if (rhi_cbs().is_ui_pass()) return nullptr;
     return &b.scene_depth;
 }
 
@@ -1482,8 +1482,8 @@ void flush_dirty_constants_to_ubo(AdrenoBackend &b,
                                   VkBuffer &out_vs_buf, uint32_t &out_vs_off,
                                   VkBuffer &out_ps_buf, uint32_t &out_ps_off) {
     uint32_t vs_min = 0, vs_cnt = 0, ps_min = 0, ps_cnt = 0;
-    const int dirty_mask = dw8_ktgl_coalesce_dirty_constants(&vs_min, &vs_cnt, &ps_min, &ps_cnt);
-    const dw8_ktgl_const_state_t *cs = dw8_ktgl_get_const_state();
+    const int dirty_mask = rhi_cbs().coalesce_dirty_constants(&vs_min, &vs_cnt, &ps_min, &ps_cnt);
+    const dw8_rhi_shader_const_view_t *cs = rhi_cbs().get_const_state();
     FrameSync &fs = b.frames[b.cur_frame];
     const uint64_t fid = b.monotonic_frame_counter;
 
@@ -2448,7 +2448,7 @@ void ensure_rendering_started(AdrenoBackend &b) {
     const uint32_t pass_id = (++b.pass_id_counter) & 0xFFu;
     const uint32_t rt_mask = ((rt_count > 0u) ? ((1u << rt_count) - 1u) : 0u) |
                              (ds ? (1u << 31) : 0u) |
-                             (dw8_ktgl_is_ui_pass() ? (1u << 30) : 0u);
+                             (rhi_cbs().is_ui_pass() ? (1u << 30) : 0u);
     b.active_pass_bcr_rt_mask = rt_mask;
     b.active_pass_draw_count = 0u;
     b.active_pass_last_vs_h32 = 0u;
@@ -3237,7 +3237,7 @@ int dw8_vk_begin_scene(void) {
     AdrenoBackend &b = backend();
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (!b.active || b.device == VK_NULL_HANDLE) return 0;
-    dw8_ktgl_begin_frame(b.out_width, b.out_height);
+    rhi_cbs().on_begin_frame(b.out_width, b.out_height);
     ensure_frame_cmd_begun(b);
     return 1;
 }
@@ -3248,7 +3248,7 @@ int dw8_vk_end_scene(void) {
     std::lock_guard<std::recursive_mutex> lk(b.mtx);
     if (!b.active || b.device == VK_NULL_HANDLE) return 0;
     end_rendering_if_active(b);
-    dw8_ktgl_end_frame();
+    rhi_cbs().on_end_frame();
     return 1;
 }
 
@@ -4062,10 +4062,10 @@ int dw8_vk_stretch_rect(uint32_t src_surf_id, const int32_t *src_rect,
     }
     if (dst_surf_id == 0u) {
         const bool ui_dst =
-            dw8_ktgl_is_ui_pass() ||
+            rhi_cbs().is_ui_pass() ||
             (b.composite_touched_this_frame != 0) ||
             (is_rhw_decl_active(b) && b.render_states[7] == 0u && b.render_states[194] == 0u &&
-             dw8_ktgl_get_current_pass() != DW8_KTGL_PASS_POST_EFFECT);
+             rhi_cbs().get_current_pass() != DW8_RHI_PASS_POST_EFFECT);
         dst = ui_dst ? &b.composite_rt : &b.scene_rt;
     } else {
         auto it = b.textures.find(dst_surf_id);
@@ -4623,10 +4623,10 @@ float dw8_vk_depth_bias_scale_for_format(uint32_t vk_depth_format) {
 int dw8_vk_set_transform(uint32_t state_type, const float *mat4x4) {
     using namespace dw8::vk;
     float fixed[16];
-    if (dw8_ktgl_on_set_transform(state_type, mat4x4, fixed)) {
-        /* Hor+ projection override only applies to FFP fallback c0..c3 when no SM3.0 VS is bound */
+    if (rhi_cbs().on_set_transform(state_type, mat4x4, fixed)) {
+        /* FFP projection override only applies to FFP fallback c0..c3 when no SM3.0 VS is bound */
         if (backend().bound_vs == 0u) {
-            dw8_ktgl_const_set_vs_f(0, fixed, 4);
+            rhi_cbs().const_set_vs_f(0, fixed, 4);
         }
     }
     return 1;
@@ -5926,20 +5926,20 @@ int dw8_vk_set_shader(uint32_t shader_id, int is_ps) {
 }
 
 int dw8_vk_set_shader_const_f(int is_ps, uint32_t start, const float *data, uint32_t count) {
-    if (is_ps) dw8_ktgl_const_set_ps_f(start, data, count);
-    else dw8_ktgl_const_set_vs_f(start, data, count);
+    if (is_ps) dw8::vk::rhi_cbs().const_set_ps_f(start, data, count);
+    else dw8::vk::rhi_cbs().const_set_vs_f(start, data, count);
     return 1;
 }
 
 int dw8_vk_set_shader_const_i(int is_ps, uint32_t start, const int32_t *data, uint32_t count) {
-    if (is_ps) dw8_ktgl_const_set_ps_i(start, data, count);
-    else dw8_ktgl_const_set_vs_i(start, data, count);
+    if (is_ps) dw8::vk::rhi_cbs().const_set_ps_i(start, data, count);
+    else dw8::vk::rhi_cbs().const_set_vs_i(start, data, count);
     return 1;
 }
 
 int dw8_vk_set_shader_const_b(int is_ps, uint32_t start, const int32_t *data, uint32_t count) {
-    if (is_ps) dw8_ktgl_const_set_ps_b(start, data, count);
-    else dw8_ktgl_const_set_vs_b(start, data, count);
+    if (is_ps) dw8::vk::rhi_cbs().const_set_ps_b(start, data, count);
+    else dw8::vk::rhi_cbs().const_set_vs_b(start, data, count);
     return 1;
 }
 
@@ -6068,7 +6068,7 @@ int dw8_vk_draw_primitive(uint32_t prim_type, uint32_t start_vertex, uint32_t pr
     if (!b.active || b.device == VK_NULL_HANDLE || prim_count == 0) return 0;
 
     TextureObj *prev_rt = active_color_target(b);
-    dw8_ktgl_notify_draw(is_rhw_decl_active(b), prim_count);
+    rhi_cbs().notify_draw(is_rhw_decl_active(b), prim_count);
     TextureObj *next_rt = active_color_target(b);
     const int want_srgb = (next_rt != nullptr && b.render_states[194] != 0u && next_rt->view_srgb != VK_NULL_HANDLE) ? 1 : 0;
     if (b.rendering_active && (next_rt != prev_rt || want_srgb != b.cur_render_srgb)) end_rendering_if_active(b);
@@ -6078,7 +6078,7 @@ int dw8_vk_draw_primitive(uint32_t prim_type, uint32_t start_vertex, uint32_t pr
     VkBuffer vs_buf = VK_NULL_HANDLE, ps_buf = VK_NULL_HANDLE;
     uint32_t vs_off = 0, ps_off = 0, ffp_vs_flags = 0;
     flush_dirty_constants_to_ubo(b, vs_buf, vs_off, ps_buf, ps_off);
-    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, dw8_ktgl_is_hex_dof_active(), 0, 0, &ffp_vs_flags);
+    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, rhi_cbs().consume_dof_pass_flag(), 0, 0, &ffp_vs_flags);
     if (pipe == VK_NULL_HANDLE) return 0;
 
     EncDrawPayload pkt{};
@@ -6104,7 +6104,7 @@ int dw8_vk_draw_indexed_primitive(uint32_t prim_type, int32_t base_vertex_idx,
     if (!b.active || b.device == VK_NULL_HANDLE || prim_count == 0) return 0;
 
     TextureObj *prev_rt = active_color_target(b);
-    dw8_ktgl_notify_draw(is_rhw_decl_active(b), prim_count);
+    rhi_cbs().notify_draw(is_rhw_decl_active(b), prim_count);
     TextureObj *next_rt = active_color_target(b);
     const int want_srgb = (next_rt != nullptr && b.render_states[194] != 0u && next_rt->view_srgb != VK_NULL_HANDLE) ? 1 : 0;
     if (b.rendering_active && (next_rt != prev_rt || want_srgb != b.cur_render_srgb)) end_rendering_if_active(b);
@@ -6114,7 +6114,7 @@ int dw8_vk_draw_indexed_primitive(uint32_t prim_type, int32_t base_vertex_idx,
     VkBuffer vs_buf = VK_NULL_HANDLE, ps_buf = VK_NULL_HANDLE;
     uint32_t vs_off = 0, ps_off = 0, ffp_vs_flags = 0;
     flush_dirty_constants_to_ubo(b, vs_buf, vs_off, ps_buf, ps_off);
-    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, dw8_ktgl_is_hex_dof_active(), 0, 0, &ffp_vs_flags);
+    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, rhi_cbs().consume_dof_pass_flag(), 0, 0, &ffp_vs_flags);
     if (pipe == VK_NULL_HANDLE) return 0;
 
     uint32_t inst_cnt = 1u;
@@ -6147,7 +6147,7 @@ int dw8_vk_draw_primitive_up(uint32_t prim_type, uint32_t prim_count,
     if (!b.active || b.device == VK_NULL_HANDLE || prim_count == 0) return 0;
 
     TextureObj *prev_rt = active_color_target(b);
-    dw8_ktgl_notify_draw(is_rhw_decl_active(b), prim_count);
+    rhi_cbs().notify_draw(is_rhw_decl_active(b), prim_count);
     TextureObj *next_rt = active_color_target(b);
     const int want_srgb = (next_rt != nullptr && b.render_states[194] != 0u && next_rt->view_srgb != VK_NULL_HANDLE) ? 1 : 0;
     if (b.rendering_active && (next_rt != prev_rt || want_srgb != b.cur_render_srgb)) end_rendering_if_active(b);
@@ -6158,7 +6158,7 @@ int dw8_vk_draw_primitive_up(uint32_t prim_type, uint32_t prim_count,
     VkBuffer vs_buf = VK_NULL_HANDLE, ps_buf = VK_NULL_HANDLE;
     uint32_t vs_off = 0, ps_off = 0, ffp_vs_flags = 0;
     flush_dirty_constants_to_ubo(b, vs_buf, vs_off, ps_buf, ps_off);
-    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, dw8_ktgl_is_hex_dof_active(), 1, stride, &ffp_vs_flags);
+    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, rhi_cbs().consume_dof_pass_flag(), 1, stride, &ffp_vs_flags);
     if (pipe == VK_NULL_HANDLE) return 0;
 
     EncDrawPayload pkt{};
@@ -6199,7 +6199,7 @@ int dw8_vk_draw_indexed_primitive_up(uint32_t prim_type, uint32_t min_vertex_idx
     if (!b.active || b.device == VK_NULL_HANDLE || prim_count == 0) return 0;
 
     TextureObj *prev_rt = active_color_target(b);
-    dw8_ktgl_notify_draw(is_rhw_decl_active(b), prim_count);
+    rhi_cbs().notify_draw(is_rhw_decl_active(b), prim_count);
     TextureObj *next_rt = active_color_target(b);
     const int want_srgb = (next_rt != nullptr && b.render_states[194] != 0u && next_rt->view_srgb != VK_NULL_HANDLE) ? 1 : 0;
     if (b.rendering_active && (next_rt != prev_rt || want_srgb != b.cur_render_srgb)) end_rendering_if_active(b);
@@ -6210,7 +6210,7 @@ int dw8_vk_draw_indexed_primitive_up(uint32_t prim_type, uint32_t min_vertex_idx
     VkBuffer vs_buf = VK_NULL_HANDLE, ps_buf = VK_NULL_HANDLE;
     uint32_t vs_off = 0, ps_off = 0, ffp_vs_flags = 0;
     flush_dirty_constants_to_ubo(b, vs_buf, vs_off, ps_buf, ps_off);
-    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, dw8_ktgl_is_hex_dof_active(), 1, stride, &ffp_vs_flags);
+    VkPipeline pipe = get_or_build_pso_ex(b, prim_type, rhi_cbs().consume_dof_pass_flag(), 1, stride, &ffp_vs_flags);
     if (pipe == VK_NULL_HANDLE) return 0;
 
     EncDrawPayload pkt{};

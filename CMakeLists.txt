@@ -65,6 +65,7 @@ set(DW8_RUNTIME_C_SOURCES
 set(DW8_RUNTIME_CXX_SOURCES
     runtime/d3d9_bridge/d3dx9_math.cpp
     runtime/d3d9_bridge/d3dx9_c_bridge.cpp
+    patches/dw8/dw8_ui_keyconfig_patch.cpp
 )
 
 # Optional per-milestone modular fragments (M1..M4 register additional sources/includes/libs)
@@ -160,6 +161,10 @@ target_compile_options(dw8_runtime PRIVATE
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 target_link_libraries(dw8_runtime PUBLIC Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
+target_link_options(dw8_runtime PUBLIC
+    "-Wl,-u,dw8_patches_on_dispatch_init"
+    "-Wl,-u,dw8_key_config_format_override"
+)
 
 if(DW8_BUILD_HOST_PC)
     set(_DW8_HOST_DET_SRCS "")
@@ -232,7 +237,7 @@ if(DW8_BUILD_HOST_PC)
                 ${DW8_MOD_RUNTIME_SOURCES}
                 runtime/audio/faudio_backend.c
                 runtime/input/sdl_input_backend.c
-                runtime/d3d9_bridge/dxvk_backend.cpp
+                host_pc/dxvk_oracle/dxvk_backend.cpp
             )
             target_compile_definitions(dw8_host_full PRIVATE
                 DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}

@@ -12,7 +12,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "d3d9_ctab.h"
 #include "d3d9_fmt_table.h"
-#include "dxvk_backend.h"
+#include "d3d9_shim.h"
 #include "ui_glyphs.h"
 #include "../core/dispatch.h"
 #include "../core/dw8_stub_tracker.h"
@@ -32,11 +32,20 @@
 #include "../ktgl_hook/ktgl_hook.h"
 #endif
 
+/* Weak hook into runtime/video/dshow_shim.c so headless/no-FFmpeg builds still link cleanly */
+extern void dw8_dshow_register_frame_upload_cb(int (*cb)(uint32_t d3d9_tex_va, const uint8_t *bgra,
+                                                         uint32_t w, uint32_t h, uint32_t stride)) __attribute__((weak));
+
 #ifdef DW8_ENABLE_DXVK_NATIVE
+#include "../../host_pc/dxvk_oracle/dxvk_backend.h"
 /* TU-local write-once mirror of dw8_dxvk_is_active() to avoid a cross-TU call + acquire fence per draw/state call */
 static int g_dxvk_active = 0;
 static inline int dw8_dxvk_active_fast(void) {
     return __builtin_expect(__atomic_load_n(&g_dxvk_active, __ATOMIC_RELAXED), 1);
+}
+static int d3d9_dxvk_upload_bgra_frame(uint32_t d3d9_tex_va, const uint8_t *bgra,
+                                       uint32_t w, uint32_t h, uint32_t stride) {
+    return (int)dw8_dxvk_tex_upload_bgra_bottom_up(d3d9_tex_va, bgra, w, h, stride);
 }
 #elif defined(DW8_ENABLE_VK_ADRENO)
 #include "../vk_adreno/vk_adreno_backend.h"
@@ -64,10 +73,6 @@ static uint32_t g_active_d3d9_va        = 0u;
 static uint32_t g_active_dev_va         = 0u;
 static uint32_t g_active_focus_hwnd     = 0u;
 static uint32_t g_active_behavior_flags = 0u;
-
-/* Weak hook into runtime/video/dshow_shim.c so headless/no-FFmpeg builds still link cleanly */
-extern void dw8_dshow_register_frame_upload_cb(int (*cb)(uint32_t d3d9_tex_va, const uint8_t *bgra,
-                                                         uint32_t w, uint32_t h, uint32_t stride)) __attribute__((weak));
 
 static pthread_mutex_t g_vk_fmv_mtx         = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t        *g_vk_fmv_scratch     = NULL;
@@ -6238,6 +6243,9 @@ static void d3d9_CreateDevice(CPU *c) {
         dw8_ktgl_reset_constants();
         d3d9_ktgl_shared_begin_frame(dev_va);
 #endif
+        if (hr == DW8_S_OK && dw8_dshow_register_frame_upload_cb) {
+            dw8_dshow_register_frame_upload_cb(d3d9_dxvk_upload_bgra_frame);
+        }
         d3d9_sc_set_sb_recording(0);
         d3d9_sc_invalidate_all(dev_va);
         d3d9_reset_shader_const_cache();
@@ -6431,6 +6439,9 @@ void dw8_register_d3d9_shims(void) {
 void dw8_d3d9_shutdown(void) {
     rp6_glyph_release_cache();
 #ifdef DW8_ENABLE_DXVK_NATIVE
+    if (dw8_dshow_register_frame_upload_cb) {
+        dw8_dshow_register_frame_upload_cb(NULL);
+    }
     __atomic_store_n(&g_dxvk_active, 0, __ATOMIC_RELEASE);
     dw8_dxvk_shutdown();
 #if defined(DW8_ENABLE_KTGL_HOOK)

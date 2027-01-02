@@ -122,6 +122,7 @@ int dw8_ktgl_coalesce_dirty_constants(uint32_t *out_vs_min, uint32_t *out_vs_cou
 
 void dw8_ktgl_get_stats(dw8_ktgl_frame_stats_t *out_stats);
 size_t dw8_ktgl_get_hook_descs(dw8_ktgl_hook_desc_t *out_descs, size_t max_descs);
+void dw8_ktgl_register_rhi_callbacks(void);
 
 #ifdef __cplusplus
 }

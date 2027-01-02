@@ -36,7 +36,7 @@
  */
 #include "../runtime/d3d9_bridge/d3d9_ctab.h"
 #include "../runtime/d3d9_bridge/d3d9_fmt_table.h"
-#include "../runtime/d3d9_bridge/dxvk_backend.h"
+#include "../runtime/d3d9_bridge/d3d9_shim.h"
 #include "../runtime/vk_adreno/vk_adreno_backend.h"
 #include "../runtime/vk_adreno/vk_adreno_internal.h"
 #include "../runtime/ktgl_hook/ktgl_hook.h"

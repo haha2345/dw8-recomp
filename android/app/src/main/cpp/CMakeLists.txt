@@ -153,6 +153,7 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/d3d9_bridge/y700_glyphs.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_math.cpp"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_c_bridge.cpp"
+        "${DW8_REPO_ROOT}/patches/dw8/dw8_ui_keyconfig_patch.cpp"
         "${DW8_RUNTIME_DIR}/audio/xaudio2_shim.c"
         "${DW8_RUNTIME_DIR}/video/dshow_shim.c"
         "${DW8_RUNTIME_DIR}/input/dinput8_shim.c"
@@ -281,6 +282,10 @@ target_link_libraries(dw8recomp PRIVATE
 
 if(DW8_LINK_RUNTIME)
     target_compile_definitions(dw8recomp PRIVATE DW8_LINK_RUNTIME=1)
+    target_link_options(dw8recomp PRIVATE
+        "-Wl,-u,dw8_patches_on_dispatch_init"
+        "-Wl,-u,dw8_key_config_format_override"
+    )
     target_link_libraries(dw8recomp PRIVATE dw8_runtime)
 endif()
 

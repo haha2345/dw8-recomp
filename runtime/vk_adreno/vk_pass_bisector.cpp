@@ -840,7 +840,7 @@ void bisect_on_pass_begin(AdrenoBackend &b, TextureObj *rt0, TextureObj *ds, uin
     rec.color_vk_fmt = rt0 ? static_cast<int>(rt0->vk_fmt) : 0;
     rec.depth_vk_fmt = ds ? static_cast<int>(ds->vk_fmt) : 0;
     rec.is_srgb_rt = is_srgb_rt;
-    rec.is_ui_pass = (dw8_ktgl_is_ui_pass() != 0);
+    rec.is_ui_pass = (rhi_cbs().is_ui_pass() != 0);
     rec.force_clear_rt = force_clear_rt;
     rec.force_clear_ds = force_clear_ds;
     g_bs.cur_rec = std::move(rec);

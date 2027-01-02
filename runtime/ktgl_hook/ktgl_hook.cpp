@@ -2,14 +2,23 @@
 #include "../core/cpu.h"
 #include "../core/mem.h"
 #include "../hooks/dw8_hooks.h"
+#include "../vk_adreno/vk_adreno_backend.h"
 
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 
+static_assert(sizeof(dw8_ktgl_const_state_t) == sizeof(dw8_rhi_shader_const_view_t),
+              "dw8_ktgl_const_state_t must match dw8_rhi_shader_const_view_t layout");
+static_assert(offsetof(dw8_ktgl_const_state_t, ps_bool_mask) ==
+                  offsetof(dw8_rhi_shader_const_view_t, ps_bool_mask),
+              "shader constant view bool_mask offset mismatch");
+
 extern "C" {
+__attribute__((weak)) void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs);
 DW8_WEAK_ORIG void L_0047E450_orig(CPU *c);
 DW8_WEAK_ORIG void L_0047CCA0_orig(CPU *c);
 DW8_WEAK_ORIG void L_00551BC0_orig(CPU *c);
@@ -462,6 +471,7 @@ int dw8_ktgl_hook_init(void) {
     }
 
     enforce_ultra_quality_globals();
+    dw8_ktgl_register_rhi_callbacks();
 
     g_ktgl.initialized = 1;
     return installed;
@@ -732,4 +742,42 @@ size_t dw8_ktgl_get_hook_descs(dw8_ktgl_hook_desc_t *out_descs, size_t max_descs
     return g_ktgl.desc_count;
 }
 
+static dw8_rhi_pass_kind_t ktgl_rhi_get_current_pass_adapter(void) {
+    return static_cast<dw8_rhi_pass_kind_t>(dw8_ktgl_get_current_pass());
+}
+
+static const dw8_rhi_shader_const_view_t *ktgl_rhi_get_const_state_adapter(void) {
+    return reinterpret_cast<const dw8_rhi_shader_const_view_t *>(dw8_ktgl_get_const_state());
+}
+
+void dw8_ktgl_register_rhi_callbacks(void) {
+    if (!dw8_vk_register_engine_callbacks) return;
+    static const dw8_rhi_engine_callbacks_t kCbs = {
+        dw8_ktgl_hook_init,
+        dw8_ktgl_hook_shutdown,
+        dw8_ktgl_begin_frame,
+        dw8_ktgl_end_frame,
+        ktgl_rhi_get_current_pass_adapter,
+        dw8_ktgl_is_ui_pass,
+        dw8_ktgl_is_hex_dof_active,
+        dw8_ktgl_notify_draw,
+        dw8_ktgl_on_set_transform,
+        dw8_ktgl_const_set_vs_f,
+        dw8_ktgl_const_set_ps_f,
+        dw8_ktgl_const_set_vs_i,
+        dw8_ktgl_const_set_ps_i,
+        dw8_ktgl_const_set_vs_b,
+        dw8_ktgl_const_set_ps_b,
+        ktgl_rhi_get_const_state_adapter,
+        dw8_ktgl_coalesce_dirty_constants,
+    };
+    dw8_vk_register_engine_callbacks(&kCbs);
+}
+
 } /* extern "C" */
+
+namespace {
+struct KtglAutoRegisterRhi {
+    KtglAutoRegisterRhi() { dw8_ktgl_register_rhi_callbacks(); }
+} g_ktgl_auto_register_rhi;
+} /* namespace */

@@ -5,6 +5,9 @@
  * libdw8_lifted.a; provides a small stub lifted table).
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
 
 #include "../runtime/core/cpu.h"
 #include "../runtime/core/dispatch.h"
