@@ -12,8 +12,10 @@
 #include "../../runtime/core/dispatch.h"
 #include "../../runtime/core/dw8_abi.h"
 #include "../../runtime/core/mem.h"
+#include "../../runtime/debug/x28_boundary.h"
 #include "../../runtime/hooks/dw8_hooks.h"
 #include "../../runtime/ktgl_hook/ktgl_hook.h"
+#include "../../runtime/vk_adreno/vk_adreno_backend.h"
 #include "../../runtime/x86_librecomp/x86_function.hpp"
 
 #include <cstdint>
@@ -117,3 +119,68 @@ extern "C" AOT_HOOK_STRONG_EXPORT void L_00515A60(CPU *c) {
 extern "C" void dw8_ktgl_cam_persp_wrapper(CPU *c) {
     L_00515A60(c);
 }
+
+/* ---- x28-safe RHI callback adapters for non-x28 w32_modern -> -ffixed-x28 dw8_patches ---- */
+namespace {
+
+int ktgl_rhi_init_x28_safe(void) {
+#if defined(__aarch64__)
+    if (g_dw8_mem_base != nullptr) {
+        return static_cast<int>(dw8_x28_trampoline6(
+            0u, 0u, 0u, 0u, 0u, 0u,
+            reinterpret_cast<void *>(&dw8_ktgl_hook_init),
+            static_cast<void *>(g_dw8_mem_base)));
+    }
+#endif
+    return dw8_ktgl_hook_init();
+}
+
+void ktgl_rhi_begin_frame_x28_safe(uint32_t out_w, uint32_t out_h) {
+#if defined(__aarch64__)
+    if (g_dw8_mem_base != nullptr) {
+        (void)dw8_x28_trampoline6(
+            static_cast<uintptr_t>(out_w),
+            static_cast<uintptr_t>(out_h),
+            0u, 0u, 0u, 0u,
+            reinterpret_cast<void *>(&dw8_ktgl_begin_frame),
+            static_cast<void *>(g_dw8_mem_base));
+        return;
+    }
+#endif
+    dw8_ktgl_begin_frame(out_w, out_h);
+}
+
+dw8_rhi_pass_kind_t ktgl_rhi_get_pass_safe(void) {
+    return static_cast<dw8_rhi_pass_kind_t>(dw8_ktgl_get_current_pass());
+}
+
+const dw8_rhi_shader_const_view_t *ktgl_rhi_get_consts_safe(void) {
+    return reinterpret_cast<const dw8_rhi_shader_const_view_t *>(dw8_ktgl_get_const_state());
+}
+
+struct KtglX28SafeRhiInstaller {
+    KtglX28SafeRhiInstaller() {
+        static const dw8_rhi_engine_callbacks_t kSafeCbs = {
+            ktgl_rhi_init_x28_safe,
+            dw8_ktgl_hook_shutdown,
+            ktgl_rhi_begin_frame_x28_safe,
+            dw8_ktgl_end_frame,
+            ktgl_rhi_get_pass_safe,
+            dw8_ktgl_is_ui_pass,
+            dw8_ktgl_is_hex_dof_active,
+            dw8_ktgl_notify_draw,
+            dw8_ktgl_on_set_transform,
+            dw8_ktgl_const_set_vs_f,
+            dw8_ktgl_const_set_ps_f,
+            dw8_ktgl_const_set_vs_i,
+            dw8_ktgl_const_set_ps_i,
+            dw8_ktgl_const_set_vs_b,
+            dw8_ktgl_const_set_ps_b,
+            ktgl_rhi_get_consts_safe,
+            dw8_ktgl_coalesce_dirty_constants,
+        };
+        dw8_vk_register_engine_callbacks(&kSafeCbs);
+    }
+} g_ktgl_x28_safe_rhi_installer;
+
+} /* namespace */

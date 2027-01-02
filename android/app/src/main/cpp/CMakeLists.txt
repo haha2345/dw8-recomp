@@ -47,21 +47,19 @@ option(DW8_ENABLE_SDL2         "Link Android ARM64 SDL2 (AAudio/Gamepad/WSI)" ${
 option(DW8_ENABLE_FAUDIO       "Link Android ARM64 FAudio XAudio2/XAPO backend (NEON)" ${_DW8_DEFAULT_FAUDIO})
 option(DW8_ENABLE_FFMPEG       "Link Android ARM64 static FFmpeg decoder (WMV3/VC-1 + WMAv2 + ASF)" ${_DW8_DEFAULT_FFMPEG})
 option(DW8_LINK_LIFTED_ARCHIVE "Link prebuilt build/android_arm64/libdw8_lifted_arm64.a" ON)
-option(DW8_LINK_RUNTIME        "Compile and link dw8-recomp runtime C/C++ shims" ON)
+option(DW8_LINK_RUNTIME        "Compile and link dw8-recomp 4-layer runtime targets" ON)
 option(DW8_ENABLE_THINLTO      "Enable Clang ThinLTO across runtime and lifted archive" OFF)
 
 set(DW8_ARM64_ISA_FLAGS "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
     CACHE STRING "ARM64 ISA/tuning flags for Snapdragon 8 Elite Gen 5 (SM8850P, Oryon)")
 separate_arguments(DW8_ARM64_ISA_FLAGS_LIST NATIVE_COMMAND "${DW8_ARM64_ISA_FLAGS}")
 
-set(DW8_FIXED_X28_FLAG "-ffixed-x28")
-
 set(DW8_LTO_FLAGS "")
 if(DW8_ENABLE_THINLTO)
     set(DW8_LTO_FLAGS "-flto=thin")
 endif()
 
-message(STATUS "=== dw8-recomp Android ARM64 Y700 Configuration ===")
+message(STATUS "=== dw8-recomp Android ARM64 Y700 4-Layer Configuration ===")
 message(STATUS "  DW8_LINK_RUNTIME        = ${DW8_LINK_RUNTIME}")
 message(STATUS "  DW8_LINK_LIFTED_ARCHIVE = ${DW8_LINK_LIFTED_ARCHIVE}")
 message(STATUS "  DW8_ENABLE_SDL2         = ${DW8_ENABLE_SDL2} (${DW8_SDL2_DIR})")
@@ -115,59 +113,138 @@ if(DW8_ENABLE_FFMPEG)
     )
 endif()
 
-# ---------------------------------------------------------------------------
-# 2. Optional per-milestone modular build fragments (M1..M4)
-# ---------------------------------------------------------------------------
-set(DW8_MOD_RUNTIME_SOURCES "")
-set(DW8_MOD_INCLUDE_DIRS "")
-set(DW8_MOD_COMPILE_DEFS "")
-set(DW8_MOD_LINK_LIBS "")
-foreach(_m_idx 1 2 3 4)
-    if(EXISTS "${DW8_REPO_ROOT}/cmake/m${_m_idx}_sources.cmake")
-        include("${DW8_REPO_ROOT}/cmake/m${_m_idx}_sources.cmake")
-    endif()
-endforeach()
-
 if(EXISTS "${DW8_REPO_ROOT}/tools/shader_lift/CMakeLists.txt")
     add_subdirectory("${DW8_REPO_ROOT}/tools/shader_lift" "${CMAKE_CURRENT_BINARY_DIR}/tools_shader_lift")
 endif()
 
 # ---------------------------------------------------------------------------
-# 3. dw8-recomp runtime library (core, hooks, Win32, vcomp, D3D9/vk_adreno, FAudio, video, SDL2 input)
-#    ALL runtime TUs compile with -ffixed-x28 + ARMv9.2+nosve ISA flags.
+# 2. Layer 0: dw8_debug_obs (FORBIDS -ffixed-x28, cpu.h, dispatch.h)
+# ---------------------------------------------------------------------------
+add_library(dw8_debug_obs STATIC
+    "${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
+    "${DW8_RUNTIME_DIR}/debug/dw8_ring_log.c"
+    "${DW8_RUNTIME_DIR}/debug/dw8_bug_bundle.c"
+)
+target_include_directories(dw8_debug_obs PUBLIC
+    "${DW8_RUNTIME_DIR}/debug"
+)
+set_source_files_properties("${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
+    PROPERTIES COMPILE_OPTIONS "-Wframe-larger-than=4096"
+)
+target_compile_options(dw8_debug_obs PRIVATE
+    -O3
+    -fPIC
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+    ${DW8_ARM64_ISA_FLAGS_LIST}
+    ${DW8_LTO_FLAGS}
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+target_link_libraries(dw8_debug_obs PUBLIC log dl)
+
+# ---------------------------------------------------------------------------
+# 3. Layers 1..3: w32_modern -> x86_librecomp -> dw8_patches
 # ---------------------------------------------------------------------------
 if(DW8_LINK_RUNTIME)
-    set(DW8_RUNTIME_SOURCES
+    # Layer 1: w32_modern (NO -ffixed-x28, NO DW8_USE_FIXED_X28, NO cpu.h/dispatch.h)
+    set(DW8_W32_MODERN_SOURCES
+        "${DW8_RUNTIME_DIR}/win32/archive_vfs.c"
+        "${DW8_RUNTIME_DIR}/win32/atomic_file.c"
+        "${DW8_RUNTIME_DIR}/win32/save_backup.c"
+        "${DW8_RUNTIME_DIR}/audio/faudio_backend.c"
+        "${DW8_RUNTIME_DIR}/input/sdl_input_backend.c"
+        "${DW8_RUNTIME_DIR}/sched/dw8_sched.c"
+        "${DW8_RUNTIME_DIR}/sched/dw8_telemetry.c"
+        "${DW8_RUNTIME_DIR}/sched/dw8_surface_lease.c"
+        "${DW8_RUNTIME_DIR}/sched/dw8_present_pacer.c"
+        "${DW8_RUNTIME_DIR}/sched/dw8_frame_step_gov.c"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_fmt_table.c"
+        "${DW8_RUNTIME_DIR}/w32_modern/rhi/vk_adreno_rhi_device.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_adreno_core.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_adreno_ops.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_pso_prewarm.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_micro_probe.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_pass_bisector.cpp"
+        "${DW8_RUNTIME_DIR}/vk_adreno/vk_vvl_loader.cpp"
+        "${DW8_REPO_ROOT}/tools/shader_lift/sm3_ir.cpp"
+        "${DW8_REPO_ROOT}/tools/shader_lift/sm3_spv_emit.cpp"
+    )
+
+    add_library(w32_modern STATIC ${DW8_W32_MODERN_SOURCES})
+    target_include_directories(w32_modern PUBLIC
+        "${DW8_RUNTIME_DIR}/w32_modern"
+        "${DW8_RUNTIME_DIR}/w32_modern/rhi"
+        "${DW8_RUNTIME_DIR}/w32_modern/audio"
+        "${DW8_RUNTIME_DIR}/win32"
+        "${DW8_RUNTIME_DIR}/audio"
+        "${DW8_RUNTIME_DIR}/input"
+        "${DW8_RUNTIME_DIR}/sched"
+        "${DW8_RUNTIME_DIR}/vk_adreno"
+        "${DW8_REPO_ROOT}/tools/shader_lift"
+    )
+    target_compile_definitions(w32_modern PUBLIC
+        DW8_M2_MEMORY_GOV=1
+        DW8_M2_STREAM_POOL_MIB=640
+        DW8_M2_ORYON_PERF_MASK=0x1E
+        DW8_ENABLE_VK_ADRENO=1
+        DW8_HAVE_Y700_SCHED=1
+        DW8_HAVE_Y700_TELEMETRY=1
+    )
+    target_compile_options(w32_modern PRIVATE
+        -O3
+        -fPIC
+        -fvisibility=hidden
+        -ffunction-sections
+        -fdata-sections
+        ${DW8_ARM64_ISA_FLAGS_LIST}
+        ${DW8_LTO_FLAGS}
+        -Wno-unused-parameter
+        -Wno-unused-function
+        -Wno-missing-field-initializers
+    )
+    target_link_libraries(w32_modern PUBLIC dw8_debug_obs log vulkan m z dl)
+
+    if(DW8_ENABLE_SDL2)
+        target_compile_definitions(w32_modern PUBLIC DW8_ENABLE_SDL2=1)
+        target_link_libraries(w32_modern PUBLIC dw8_sdl2_arm64)
+    endif()
+    if(DW8_ENABLE_FAUDIO)
+        target_compile_definitions(w32_modern PUBLIC DW8_ENABLE_FAUDIO=1)
+        target_link_libraries(w32_modern PUBLIC dw8_faudio_arm64)
+    endif()
+
+    # Layer 2: x86_librecomp (PRIVATE -ffixed-x28 & DW8_USE_FIXED_X28=1)
+    set(DW8_X86_LIBRECOMP_SOURCES
         "${DW8_RUNTIME_DIR}/core/mem.c"
         "${DW8_RUNTIME_DIR}/core/dispatch.c"
         "${DW8_RUNTIME_DIR}/core/pe_loader.c"
+        "${DW8_RUNTIME_DIR}/core/dw8_stub_tracker.c"
+        "${DW8_RUNTIME_DIR}/core/dw8_level_watch.c"
         "${DW8_RUNTIME_DIR}/hooks/dw8_hooks.c"
+        "${DW8_RUNTIME_DIR}/win32/seh_unwinder.c"
+        "${DW8_RUNTIME_DIR}/win32/steam_dlc_table.c"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/y700_glyphs.c"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_math.cpp"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_c_bridge.cpp"
+        "${DW8_RUNTIME_DIR}/x86_librecomp/shims/faudio_guest_bridge.c"
         "${DW8_RUNTIME_DIR}/win32/kernel32_shim.c"
-        "${DW8_RUNTIME_DIR}/win32/archive_vfs.c"
         "${DW8_RUNTIME_DIR}/win32/user32_gdi32_shim.c"
         "${DW8_RUNTIME_DIR}/win32/misc_win32_shim.c"
         "${DW8_RUNTIME_DIR}/win32/steam_api_shim.c"
         "${DW8_RUNTIME_DIR}/vcomp/vcomp_shim.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_shim.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_ctab.c"
-        "${DW8_RUNTIME_DIR}/d3d9_bridge/y700_glyphs.c"
-        "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_math.cpp"
-        "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_c_bridge.cpp"
         "${DW8_RUNTIME_DIR}/audio/xaudio2_shim.c"
         "${DW8_RUNTIME_DIR}/video/dshow_shim.c"
         "${DW8_RUNTIME_DIR}/input/dinput8_shim.c"
-        ${DW8_MOD_RUNTIME_SOURCES}
     )
 
-    if(DW8_ENABLE_FAUDIO)
-        list(APPEND DW8_RUNTIME_SOURCES "${DW8_RUNTIME_DIR}/audio/faudio_backend.c")
-    endif()
-    if(DW8_ENABLE_SDL2)
-        list(APPEND DW8_RUNTIME_SOURCES "${DW8_RUNTIME_DIR}/input/sdl_input_backend.c")
-    endif()
-
-    add_library(dw8_runtime STATIC ${DW8_RUNTIME_SOURCES})
-    target_include_directories(dw8_runtime PUBLIC
+    add_library(x86_librecomp STATIC ${DW8_X86_LIBRECOMP_SOURCES})
+    target_include_directories(x86_librecomp PUBLIC
+        "${DW8_RUNTIME_DIR}/x86_librecomp"
         "${DW8_RUNTIME_DIR}/core"
         "${DW8_RUNTIME_DIR}/hooks"
         "${DW8_RUNTIME_DIR}/win32"
@@ -176,46 +253,39 @@ if(DW8_LINK_RUNTIME)
         "${DW8_THIRD_PARTY_DIR}/DirectXMath/Inc"
         "${DW8_RUNTIME_DIR}/audio"
         "${DW8_RUNTIME_DIR}/input"
-        ${DW8_MOD_INCLUDE_DIRS}
     )
-    target_compile_definitions(dw8_runtime PUBLIC
-        ${DW8_MOD_COMPILE_DEFS}
+    target_compile_definitions(x86_librecomp PUBLIC
+        DW8_ENABLE_KTGL_HOOK=1
     )
-    target_compile_definitions(dw8_runtime PRIVATE
+    target_compile_definitions(x86_librecomp PRIVATE
         DW8_USE_FIXED_X28=1
     )
-    target_compile_options(dw8_runtime PRIVATE
+    target_compile_options(x86_librecomp PRIVATE
         -O3
         -fPIC
         -fvisibility=hidden
         -ffunction-sections
         -fdata-sections
         ${DW8_ARM64_ISA_FLAGS_LIST}
-        ${DW8_FIXED_X28_FLAG}
+        -ffixed-x28
         ${DW8_LTO_FLAGS}
         -Wno-unused-parameter
         -Wno-unused-function
     )
-    target_link_libraries(dw8_runtime PUBLIC log m z ${DW8_MOD_LINK_LIBS})
+    target_link_libraries(x86_librecomp PUBLIC w32_modern dw8_debug_obs)
 
-    if(DW8_ENABLE_SDL2)
-        target_compile_definitions(dw8_runtime PUBLIC DW8_ENABLE_SDL2=1)
-        target_link_libraries(dw8_runtime PUBLIC dw8_sdl2_arm64)
-    endif()
-    if(DW8_ENABLE_FAUDIO)
-        target_compile_definitions(dw8_runtime PUBLIC DW8_ENABLE_FAUDIO=1)
-        target_link_libraries(dw8_runtime PUBLIC dw8_faudio_arm64)
-    endif()
     if(DW8_ENABLE_FFMPEG)
-        target_compile_definitions(dw8_runtime PUBLIC DW8_ENABLE_FFMPEG=1)
-        target_include_directories(dw8_runtime PUBLIC "${DW8_FFMPEG_DIR}/include")
-        target_link_libraries(dw8_runtime PUBLIC ${DW8_FFMPEG_LIBS})
+        target_compile_definitions(x86_librecomp PUBLIC DW8_ENABLE_FFMPEG=1)
+        target_include_directories(x86_librecomp PUBLIC "${DW8_FFMPEG_DIR}/include")
+        target_link_libraries(x86_librecomp PUBLIC ${DW8_FFMPEG_LIBS})
     endif()
 
+    # Layer 3: dw8_patches (OBJECT library, PRIVATE -ffixed-x28 & DW8_USE_FIXED_X28=1)
     add_library(dw8_patches OBJECT
         "${DW8_REPO_ROOT}/patches/dw8/dw8_ui_keyconfig_patch.cpp"
         "${DW8_REPO_ROOT}/patches/dw8/dw8_crt_wpn_audio_patch.cpp"
         "${DW8_REPO_ROOT}/patches/dw8/dw8_ktgl_engine_patch.cpp"
+        "${DW8_RUNTIME_DIR}/ktgl_hook/ktgl_hook.cpp"
     )
     target_include_directories(dw8_patches PRIVATE
         "${DW8_RUNTIME_DIR}/x86_librecomp"
@@ -224,11 +294,14 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/win32"
         "${DW8_RUNTIME_DIR}/d3d9_bridge"
         "${DW8_RUNTIME_DIR}/ktgl_hook"
-        ${DW8_MOD_INCLUDE_DIRS}
+        "${DW8_RUNTIME_DIR}/vk_adreno"
+        "${DW8_RUNTIME_DIR}/w32_modern/rhi"
+        "${DW8_RUNTIME_DIR}/debug"
     )
     target_compile_definitions(dw8_patches PRIVATE
         DW8_USE_FIXED_X28=1
-        ${DW8_MOD_COMPILE_DEFS}
+        DW8_ENABLE_VK_ADRENO=1
+        DW8_ENABLE_KTGL_HOOK=1
     )
     target_compile_options(dw8_patches PRIVATE
         -O3
@@ -237,31 +310,24 @@ if(DW8_LINK_RUNTIME)
         -ffunction-sections
         -fdata-sections
         ${DW8_ARM64_ISA_FLAGS_LIST}
-        ${DW8_FIXED_X28_FLAG}
+        -ffixed-x28
         ${DW8_LTO_FLAGS}
         -Wno-unused-parameter
         -Wno-unused-function
+        -Wno-missing-field-initializers
     )
 endif()
 
 # ---------------------------------------------------------------------------
 # 4. Main JNI shared library: libdw8recomp.so
-#    Note: jni_bridge.cpp, dw8_crash_handler.c, and dw8_ring_log.c are
-#    compiled WITHOUT -ffixed-x28 / DW8_USE_FIXED_X28 per SPEC §4.2.2 & §9.1.
+#    jni_bridge.cpp & dw8_debug_obs compile WITHOUT -ffixed-x28.
 # ---------------------------------------------------------------------------
 add_library(dw8recomp SHARED
     jni_bridge.cpp
-    "${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
-    "${DW8_RUNTIME_DIR}/debug/dw8_ring_log.c"
-    "${DW8_RUNTIME_DIR}/debug/dw8_bug_bundle.c"
 )
 
 target_include_directories(dw8recomp PRIVATE
     "${DW8_RUNTIME_DIR}/debug"
-)
-
-set_source_files_properties("${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
-    PROPERTIES COMPILE_OPTIONS "-Wframe-larger-than=4096"
 )
 
 target_compile_options(dw8recomp PRIVATE
@@ -277,9 +343,6 @@ target_compile_options(dw8recomp PRIVATE
     -Wno-unused-parameter
 )
 
-# Force DT_NEEDED: libvulkan.so despite NDK LLD --as-needed default, emit SHA-1
-# GNU build-id for symbolization archival, and export native window / lease /
-# Vulkan bridge accessors in .dynsym.
 target_link_options(dw8recomp PRIVATE
     ${DW8_LTO_FLAGS}
     "-Wl,--build-id=sha1"
@@ -287,6 +350,7 @@ target_link_options(dw8recomp PRIVATE
     "-Wl,--no-as-needed"
     "-lvulkan"
     "-Wl,--as-needed"
+    "-Wl,-u,dw8_w32_rhi_self_check"
     "-Wl,--export-dynamic-symbol=dw8_android_get_vk_instance_proc_addr"
     "-Wl,--export-dynamic-symbol=dw8_android_get_vulkan_handle"
     "-Wl,--export-dynamic-symbol=dw8_android_get_native_window"
@@ -313,7 +377,9 @@ target_link_libraries(dw8recomp PRIVATE
 if(DW8_LINK_RUNTIME)
     target_compile_definitions(dw8recomp PRIVATE DW8_LINK_RUNTIME=1)
     target_sources(dw8recomp PRIVATE $<TARGET_OBJECTS:dw8_patches>)
-    target_link_libraries(dw8recomp PRIVATE dw8_runtime)
+    target_link_libraries(dw8recomp PRIVATE x86_librecomp w32_modern "-Wl,--whole-archive" dw8_debug_obs "-Wl,--no-whole-archive")
+else()
+    target_link_libraries(dw8recomp PRIVATE "-Wl,--whole-archive" dw8_debug_obs "-Wl,--no-whole-archive")
 endif()
 
 if(DW8_LINK_LIFTED_ARCHIVE AND EXISTS "${DW8_LIFTED_ARCHIVE}")

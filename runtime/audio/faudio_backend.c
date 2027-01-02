@@ -311,13 +311,25 @@ void dw8_combat_audio_get_battle_stats(float *out_true_peak_dbtp,
 
 #ifdef DW8_ENABLE_FAUDIO
 
-#include "../core/cpu.h"
-#include "../core/dispatch.h"
-#include "../core/dw8_abi.h"
-#include "../core/mem.h"
-#include "../win32/win32_common.h"
+#include "../w32_modern/audio/faudio_host_api.h"
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
 #include "../../host_pc/dw8_det_runtime.h"
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#ifndef DW8_LIKELY
+#define DW8_LIKELY(x)   __builtin_expect(!!(x), 1)
+#endif
+#ifndef DW8_UNLIKELY
+#define DW8_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#endif
+#else
+#ifndef DW8_LIKELY
+#define DW8_LIKELY(x)   (x)
+#endif
+#ifndef DW8_UNLIKELY
+#define DW8_UNLIKELY(x) (x)
+#endif
 #endif
 
 #include <FAudio.h>
@@ -498,6 +510,18 @@ static int                    g_engine_paused_applied = 0;
 static void                 (*g_faudio_pause_cb)(int paused) = NULL;
 static dw8_audio_dev_table_t  g_sdl_paused_devs = { NULL, 0u, 0u };
 static uint32_t               g_sdl_max_dev_id_seen = 16u;
+static dw8_faudio_guest_cb_dispatch_fn g_guest_cb_dispatch_fn = NULL;
+static dw8_faudio_guest_cb_shutdown_fn g_guest_cb_shutdown_fn = NULL;
+
+#define DW8_VOICE_HASH_CAP  2048u
+#define DW8_VOICE_HASH_MASK 2047u
+static int16_t g_voice_hash_slot[DW8_VOICE_HASH_CAP]; /* 0 = empty, >0 = slot_idx + 1 */
+
+void dw8_faudio_register_guest_cb_dispatcher(dw8_faudio_guest_cb_dispatch_fn cb_fn,
+                                             dw8_faudio_guest_cb_shutdown_fn shutdown_fn) {
+    __atomic_store_n(&g_guest_cb_dispatch_fn, cb_fn, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_guest_cb_shutdown_fn, shutdown_fn, __ATOMIC_RELEASE);
+}
 
 static uint64_t g_stat_master_voices = 0;
 static uint64_t g_stat_submix_voices = 0;
@@ -871,8 +895,6 @@ static void cb_queue_purge_eng_cb_locked(uint32_t eng_cb_idx) {
 
 static void *faudio_cb_worker(void *arg) {
     (void)arg;
-    DW8_X28_ENTER_HOST();
-    dw8_x28_ensure_base();
     for (;;) {
         pthread_mutex_lock(&g_cb_lock);
         while (g_cb_count == 0 && !g_cb_shutdown) {
@@ -917,28 +939,11 @@ static void *faudio_cb_worker(void *arg) {
         }
         pthread_mutex_unlock(&g_faudio_lock);
 
-        if (alive && ev.guest_cb_va && g_dw8_mem_base) {
-            dw8_x28_ensure_base();
-            uint32_t vtbl = rd32(ev.guest_cb_va);
-            if (vtbl) {
-                uint32_t fn_va = rd32(vtbl + ev.vtbl_slot * 4u);
-                if (fn_va) {
-                    CPU cpu;
-                    memset(&cpu, 0, sizeof(cpu));
-                    cpu.esp     = g_cb_stack_top;
-                    cpu.fs_base = g_cb_tib_va;
-                    cpu.ecx     = ev.guest_cb_va;
-                    cpu.eip     = fn_va;
-
-                    /* x86-32 COM __stdcall: push arguments right-to-left, then 'this', then return VA */
-                    if (ev.nargs >= 2u) push32(&cpu, ev.arg2);
-                    if (ev.nargs >= 1u) push32(&cpu, ev.arg1);
-                    push32(&cpu, ev.guest_cb_va);
-                    push32(&cpu, 0x0EFFFFFEu);
-
-                    dw8_x28_dispatch(&cpu, fn_va);
-                    __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
-                }
+        dw8_faudio_guest_cb_dispatch_fn cb_fn =
+            __atomic_load_n(&g_guest_cb_dispatch_fn, __ATOMIC_ACQUIRE);
+        if (alive && ev.guest_cb_va && cb_fn) {
+            if (cb_fn(ev.guest_cb_va, ev.vtbl_slot, ev.nargs, ev.arg1, ev.arg2, 0) != 0) {
+                __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
             }
         }
 
@@ -949,7 +954,6 @@ static void *faudio_cb_worker(void *arg) {
         pthread_cond_broadcast(&g_cb_done_cond);
         pthread_mutex_unlock(&g_cb_lock);
     }
-    DW8_X28_EXIT_HOST();
     return NULL;
 }
 
@@ -958,21 +962,6 @@ static int ensure_cb_worker_started(void) {
     if (g_cb_thread_started) {
         pthread_mutex_unlock(&g_cb_lock);
         return 0;
-    }
-    if (!g_cb_stack_top) {
-        uint32_t stack_bottom = 0;
-        g_cb_stack_top = dw8_stack_alloc(DW8_CB_STACK_SIZE, &stack_bottom);
-        if (!g_cb_stack_top) {
-            pthread_mutex_unlock(&g_cb_lock);
-            fprintf(stderr, "[faudio] Failed to allocate guest callback stack\n");
-            return -1;
-        }
-        g_cb_tib_va = dw8_tib_alloc(0xFA01u, g_cb_stack_top, stack_bottom);
-        if (!g_cb_tib_va) {
-            pthread_mutex_unlock(&g_cb_lock);
-            fprintf(stderr, "[faudio] Failed to allocate guest callback TIB\n");
-            return -1;
-        }
     }
     g_cb_shutdown = 0;
 #if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
@@ -1193,23 +1182,37 @@ static FAudio *lookup_engine(uint32_t guest_obj, int ensure_init) {
     return eng;
 }
 
+static inline uint32_t voice_hash_idx(uint32_t voice_id) {
+    return ((voice_id * 2654435761u) >> 21) & DW8_VOICE_HASH_MASK;
+}
+
 static inline void clear_guest_voice_tag(uint32_t guest_obj) {
-    if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
-        wr32(guest_obj + 4u, 0u);
-        wr32(guest_obj + 8u, 0u);
+    if (!guest_obj) return;
+    uint32_t h = voice_hash_idx(guest_obj);
+    for (uint32_t step = 0u; step < 16u; ++step) {
+        uint32_t pos = (h + step) & DW8_VOICE_HASH_MASK;
+        int16_t sv = g_voice_hash_slot[pos];
+        if (sv > 0) {
+            int idx = (int)sv - 1;
+            if (idx >= 0 && idx < DW8_MAX_FAUDIO_VOICES && g_voices[idx].guest_obj == guest_obj) {
+                g_voice_hash_slot[pos] = 0;
+            }
+        }
     }
 }
 
 static int find_voice_idx_locked(uint32_t guest_obj) {
-    if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
-        uint32_t tag = rd32(guest_obj + 4u);
-        if (DW8_LIKELY((tag & DW8_VOICE_TAG_MASK) == DW8_VOICE_TAG_MAGIC)) {
-            uint32_t idx = tag & 0xFFFFu;
-            if (DW8_LIKELY(idx < DW8_MAX_FAUDIO_VOICES &&
+    if (!guest_obj) return -1;
+    uint32_t h = voice_hash_idx(guest_obj);
+    for (uint32_t step = 0u; step < 16u; ++step) {
+        uint32_t pos = (h + step) & DW8_VOICE_HASH_MASK;
+        int16_t sv = g_voice_hash_slot[pos];
+        if (sv > 0) {
+            int idx = (int)sv - 1;
+            if (DW8_LIKELY(idx >= 0 && idx < DW8_MAX_FAUDIO_VOICES &&
                            g_voices[idx].used &&
-                           g_voices[idx].guest_obj == guest_obj &&
-                           g_voices[idx].generation == rd32(guest_obj + 8u))) {
-                return (int)idx;
+                           g_voices[idx].guest_obj == guest_obj)) {
+                return idx;
             }
         }
     }
@@ -1252,9 +1255,16 @@ static int alloc_voice_slot_locked(uint32_t guest_obj, dw8_voice_kind_t kind,
             g_voices[i].input_sample_rate = 0u;
             g_voices[i].effect_count      = 0u;
             memset(g_voices[i].effect_kinds, 0, sizeof(g_voices[i].effect_kinds));
-            if (guest_obj >= DW8_COM_ARENA_BASE && guest_obj + 12u <= DW8_HEAP_END) {
-                wr32(guest_obj + 4u, DW8_VOICE_TAG_MAGIC | (uint32_t)i);
-                wr32(guest_obj + 8u, g_voices[i].generation);
+            if (guest_obj) {
+                uint32_t h = voice_hash_idx(guest_obj);
+                for (uint32_t step = 0u; step < 16u; ++step) {
+                    uint32_t pos = (h + step) & DW8_VOICE_HASH_MASK;
+                    int16_t sv = g_voice_hash_slot[pos];
+                    if (sv == 0 || !g_voices[sv - 1].used || g_voices[sv - 1].guest_obj == guest_obj) {
+                        g_voice_hash_slot[pos] = (int16_t)(i + 1);
+                        break;
+                    }
+                }
             }
             if (out_gen) *out_gen = g_voices[i].generation;
             return i;
@@ -1263,25 +1273,25 @@ static int alloc_voice_slot_locked(uint32_t guest_obj, dw8_voice_kind_t kind,
     return -1;
 }
 
-static const FAudioVoiceSends *translate_voice_sends(uint32_t sends_va,
-                                                     FAudioVoiceSends *out_sends,
-                                                     FAudioSendDescriptor *descs,
-                                                     uint32_t max_descs) {
-    if (!sends_va) return NULL;
-    uint32_t count    = rd32(sends_va + 0u);
-    uint32_t list_va  = rd32(sends_va + 4u);
-    if (count == 0u || !list_va) {
+static const FAudioVoiceSends *translate_voice_sends_host(
+        const dw8_faudio_host_send_desc_t *host_sends,
+        uint32_t send_count,
+        int has_sends,
+        FAudioVoiceSends *out_sends,
+        FAudioSendDescriptor *descs,
+        uint32_t max_descs) {
+    if (!has_sends) return NULL;
+    if (send_count == 0u || !host_sends) {
         out_sends->SendCount = 0u;
         out_sends->pSends    = NULL;
         return out_sends;
     }
-    if (count > max_descs) count = max_descs;
-
+    uint32_t count = (send_count > max_descs) ? max_descs : send_count;
     uint32_t valid = 0u;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t flags       = rd32(list_va + i * 8u + 0u) & FAUDIO_SEND_USEFILTER;
-        uint32_t dst_guest   = rd32(list_va + i * 8u + 4u);
-        FAudioVoice *dst_v   = dst_guest ? lookup_voice(dst_guest, NULL) : NULL;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint32_t flags     = host_sends[i].flags & FAUDIO_SEND_USEFILTER;
+        uint32_t dst_guest = host_sends[i].dst_voice_id;
+        FAudioVoice *dst_v = dst_guest ? lookup_voice(dst_guest, NULL) : NULL;
         if (dst_v) {
             descs[valid].Flags        = flags;
             descs[valid].pOutputVoice = dst_v;
@@ -1293,31 +1303,28 @@ static const FAudioVoiceSends *translate_voice_sends(uint32_t sends_va,
     return out_sends;
 }
 
-static const FAudioEffectChain *build_effect_chain(
-        uint32_t chain_va, uint32_t voice_in_ch, uint32_t voice_rate,
+static const FAudioEffectChain *build_effect_chain_host(
+        const dw8_faudio_host_effect_desc_t *host_effects,
+        uint32_t effect_count,
+        int has_chain,
+        uint32_t voice_in_ch, uint32_t voice_rate,
         FAudioEffectChain *out_chain, FAudioEffectDescriptor *out_descs,
         FAPO **out_fapos, uint8_t *out_kinds, uint32_t *out_count) {
     *out_count = 0u;
-    if (!chain_va || voice_in_ch == 0u || voice_in_ch > FAUDIO_MAX_AUDIO_CHANNELS) {
+    if (!has_chain || voice_in_ch == 0u || voice_in_ch > FAUDIO_MAX_AUDIO_CHANNELS) {
         return NULL;
     }
-    uint32_t count   = rd32(chain_va + 0u);
-    uint32_t desc_va = rd32(chain_va + 4u);
-    if (count == 0u || !desc_va) {
+    if (effect_count == 0u || !host_effects) {
         out_chain->EffectCount        = 0u;
         out_chain->pEffectDescriptors = NULL;
         return NULL;
     }
-    if (count > DW8_MAX_VOICE_EFFECTS) count = DW8_MAX_VOICE_EFFECTS;
+    uint32_t count = (effect_count > DW8_MAX_VOICE_EFFECTS) ? DW8_MAX_VOICE_EFFECTS : effect_count;
 
     uint32_t valid = 0u;
     for (uint32_t i = 0u; i < count; ++i) {
-        uint32_t xapo_va    = rd32(desc_va + i * 12u + 0u);
-        uint32_t init_state = rd32(desc_va + i * 12u + 4u) ? 1u : 0u;
-        uint32_t tag        = 0u;
-        if (xapo_va >= DW8_COM_ARENA_BASE && xapo_va + 12u <= DW8_HEAP_END) {
-            tag = rd32(xapo_va + 8u);
-        }
+        uint32_t tag        = host_effects[i].xapo_kind;
+        uint32_t init_state = host_effects[i].initial_state ? 1u : 0u;
 
         FAPO *fapo = NULL;
         if (tag == DW8_XAPO_REVERB) {
@@ -1331,12 +1338,11 @@ static const FAudioEffectChain *build_effect_chain(
         }
 
         if (fapo) {
-            out_fapos[valid]                  = fapo;
-            out_kinds[valid]                  = (uint8_t)tag;
-            out_descs[valid].pEffect          = fapo;
-            out_descs[valid].InitialState     = init_state;
-            /* Keep OutputChannels == voice_in_ch so SetEffectChain never hits FAudio channel-count asserts */
-            out_descs[valid].OutputChannels   = voice_in_ch;
+            out_fapos[valid]                = fapo;
+            out_kinds[valid]                = (uint8_t)tag;
+            out_descs[valid].pEffect        = fapo;
+            out_descs[valid].InitialState   = init_state;
+            out_descs[valid].OutputChannels = voice_in_ch;
             valid++;
         }
     }
@@ -1607,27 +1613,30 @@ uint32_t dw8_faudio_engine_get_device_count(uint32_t guest_obj, uint32_t *out_co
     return hr;
 }
 
-uint32_t dw8_faudio_engine_get_device_details(uint32_t guest_obj, uint32_t index, uint32_t guest_details_va) {
+uint32_t dw8_faudio_host_get_device_details(uint32_t guest_obj, uint32_t index,
+                                            uint8_t out_packed_1068[1068]) {
     FAudio *eng = lookup_engine(guest_obj, 0);
-    if (!eng || !guest_details_va) return DW8_E_INVALIDARG;
+    if (!eng || !out_packed_1068) return DW8_E_INVALIDARG;
 
     FAudioDeviceDetails det;
     memset(&det, 0, sizeof(det));
     uint32_t hr = FAudio_GetDeviceDetails(eng, index, &det);
     if (hr != FAUDIO_OK) return hr;
 
-    /* Copy exact packed XAudio2 2.7 XAUDIO2_DEVICE_DETAILS (1068 bytes) */
-    memcpy(DW8_PTR(guest_details_va + 0u),    det.DeviceID,    sizeof(det.DeviceID));
-    memcpy(DW8_PTR(guest_details_va + 512u),  det.DisplayName, sizeof(det.DisplayName));
-    wr32(guest_details_va + 1024u, (uint32_t)det.Role);
-    memcpy(DW8_PTR(guest_details_va + 1028u), &det.OutputFormat, sizeof(det.OutputFormat));
+    /* Pack exact XAudio2 2.7 XAUDIO2_DEVICE_DETAILS (1068 bytes) into host buffer */
+    uint32_t role_le = (uint32_t)det.Role;
+    memcpy(out_packed_1068 + 0u,    det.DeviceID,     sizeof(det.DeviceID));
+    memcpy(out_packed_1068 + 512u,  det.DisplayName,  sizeof(det.DisplayName));
+    memcpy(out_packed_1068 + 1024u, &role_le,         4u);
+    memcpy(out_packed_1068 + 1028u, &det.OutputFormat, sizeof(det.OutputFormat));
     return DW8_S_OK;
 }
 
-uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
-                                                  uint32_t channels, uint32_t sample_rate,
-                                                  uint32_t flags, uint32_t device_index,
-                                                  uint32_t effect_chain_va) {
+uint32_t dw8_faudio_host_create_mastering_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
+                                                uint32_t channels, uint32_t sample_rate,
+                                                uint32_t flags, uint32_t device_index,
+                                                const dw8_faudio_host_effect_desc_t *effects,
+                                                uint32_t effect_count, int has_effect_chain) {
     (void)flags; /* FAudio requires Flags == 0 for mastering voice */
     FAudio *eng = lookup_engine(guest_engine, 1);
     if (!eng) return DW8_E_FAIL;
@@ -1734,8 +1743,8 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
         return DW8_E_FAIL;
     }
 
-    if (effect_chain_va) {
-        (void)dw8_faudio_voice_set_effect_chain(guest_voice_obj, effect_chain_va);
+    if (has_effect_chain) {
+        (void)dw8_faudio_host_voice_set_effect_chain(guest_voice_obj, effects, effect_count, 1);
     }
 
     const char *wav_path = getenv("DW8_AUDIO_DUMP_WAV");
@@ -1762,16 +1771,20 @@ uint32_t dw8_faudio_engine_create_mastering_voice(uint32_t guest_engine, uint32_
     return DW8_S_OK;
 }
 
-uint32_t dw8_faudio_engine_create_submix_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
-                                               uint32_t channels, uint32_t sample_rate,
-                                               uint32_t flags, uint32_t processing_stage,
-                                               uint32_t sends_va, uint32_t effect_chain_va) {
+uint32_t dw8_faudio_host_create_submix_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
+                                             uint32_t channels, uint32_t sample_rate,
+                                             uint32_t flags, uint32_t processing_stage,
+                                             const dw8_faudio_host_send_desc_t *host_sends,
+                                             uint32_t send_count, int has_sends,
+                                             const dw8_faudio_host_effect_desc_t *effects,
+                                             uint32_t effect_count, int has_effect_chain) {
     FAudio *eng = lookup_engine(guest_engine, 1);
     if (!eng) return DW8_E_FAIL;
 
     FAudioSendDescriptor descs[DW8_MAX_SEND_DESCS];
     FAudioVoiceSends sends;
-    const FAudioVoiceSends *psends = translate_voice_sends(sends_va, &sends, descs, DW8_MAX_SEND_DESCS);
+    const FAudioVoiceSends *psends = translate_voice_sends_host(
+        host_sends, send_count, has_sends, &sends, descs, DW8_MAX_SEND_DESCS);
 
     uint32_t safe_flags = flags & FAUDIO_VOICE_USEFILTER;
     FAudioSubmixVoice *sv = NULL;
@@ -1809,36 +1822,35 @@ uint32_t dw8_faudio_engine_create_submix_voice(uint32_t guest_engine, uint32_t g
         return DW8_E_FAIL;
     }
 
-    if (effect_chain_va) {
-        (void)dw8_faudio_voice_set_effect_chain(guest_voice_obj, effect_chain_va);
+    if (has_effect_chain) {
+        (void)dw8_faudio_host_voice_set_effect_chain(guest_voice_obj, effects, effect_count, 1);
     }
 
     __atomic_fetch_add(&g_stat_submix_voices, 1u, __ATOMIC_RELAXED);
     return DW8_S_OK;
 }
 
-uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
-                                               uint32_t fmt_va, uint32_t flags,
-                                               float max_freq_ratio, uint32_t cb_va,
-                                               uint32_t sends_va, uint32_t effect_chain_va) {
+uint32_t dw8_faudio_host_create_source_voice(uint32_t guest_engine, uint32_t guest_voice_obj,
+                                             const void *wfx_host_bytes, size_t wfx_byte_len,
+                                             uint32_t flags, float max_freq_ratio,
+                                             uint32_t cb_va,
+                                             const dw8_faudio_host_send_desc_t *host_sends,
+                                             uint32_t send_count, int has_sends,
+                                             const dw8_faudio_host_effect_desc_t *effects,
+                                             uint32_t effect_count, int has_effect_chain) {
     FAudio *eng = lookup_engine(guest_engine, 1);
-    if (!eng || !fmt_va) return DW8_E_INVALIDARG;
+    if (!eng || !wfx_host_bytes || wfx_byte_len < sizeof(FAudioWaveFormatEx)) {
+        return DW8_E_INVALIDARG;
+    }
 
-    /* Copy guest WAVEFORMATEX (+ cbSize extension) safely */
     uint8_t fmt_buf[sizeof(FAudioWaveFormatEx) + 512u];
     memset(fmt_buf, 0, sizeof(fmt_buf));
-    memcpy(fmt_buf, DW8_PTR(fmt_va), sizeof(FAudioWaveFormatEx));
+    size_t copy_len = wfx_byte_len;
+    if (copy_len > sizeof(fmt_buf)) copy_len = sizeof(fmt_buf);
+    memcpy(fmt_buf, wfx_host_bytes, copy_len);
     FAudioWaveFormatEx *wfx = (FAudioWaveFormatEx *)fmt_buf;
-
-    uint16_t extra = wfx->cbSize;
-    if (extra > 512u) {
-        extra = 512u;
-        wfx->cbSize = extra;
-    }
-    if (extra > 0u) {
-        memcpy(fmt_buf + sizeof(FAudioWaveFormatEx),
-               DW8_PTR(fmt_va + (uint32_t)sizeof(FAudioWaveFormatEx)),
-               extra);
+    if (wfx->cbSize > 512u) {
+        wfx->cbSize = 512u;
     }
 
     /* Validate format tag so FAudio_assert never triggers on unsupported tags */
@@ -1869,7 +1881,8 @@ uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t g
 
     FAudioSendDescriptor descs[DW8_MAX_SEND_DESCS];
     FAudioVoiceSends sends;
-    const FAudioVoiceSends *psends = translate_voice_sends(sends_va, &sends, descs, DW8_MAX_SEND_DESCS);
+    const FAudioVoiceSends *psends = translate_voice_sends_host(
+        host_sends, send_count, has_sends, &sends, descs, DW8_MAX_SEND_DESCS);
 
     /* Reserve voice slot upfront so callback bridge knows slot_idx + generation */
     uint32_t gen = 0;
@@ -1932,8 +1945,8 @@ uint32_t dw8_faudio_engine_create_source_voice(uint32_t guest_engine, uint32_t g
     }
     pthread_mutex_unlock(&g_faudio_lock);
 
-    if (effect_chain_va) {
-        (void)dw8_faudio_voice_set_effect_chain(guest_voice_obj, effect_chain_va);
+    if (has_effect_chain) {
+        (void)dw8_faudio_host_voice_set_effect_chain(guest_voice_obj, effects, effect_count, 1);
     }
 
     __atomic_fetch_add(&g_stat_source_voices, 1u, __ATOMIC_RELAXED);
@@ -1974,48 +1987,49 @@ uint32_t dw8_faudio_engine_commit_changes(uint32_t guest_obj, uint32_t op_set) {
     return eng ? FAudio_CommitOperationSet(eng, op_set) : DW8_S_OK;
 }
 
-void dw8_faudio_engine_get_perf_data(uint32_t guest_obj, uint32_t guest_perf_va) {
-    if (!guest_perf_va) return;
+void dw8_faudio_host_get_perf_data(uint32_t guest_obj, void *out_perf_64b) {
+    if (!out_perf_64b) return;
     FAudio *eng = lookup_engine(guest_obj, 0);
     if (!eng) {
-        memset(DW8_PTR(guest_perf_va), 0, 64);
+        memset(out_perf_64b, 0, 64);
         return;
     }
     FAudioPerformanceData pd;
     memset(&pd, 0, sizeof(pd));
     FAudio_GetPerformanceData(eng, &pd);
-    /* XAUDIO2_PERFORMANCE_DATA (64 bytes) matches FAudioPerformanceData field-for-field */
-    memcpy(DW8_PTR(guest_perf_va), &pd, 64);
+    memcpy(out_perf_64b, &pd, 64);
 }
 
 /* ---- Voice (IXAudio2Voice) ---- */
 
-void dw8_faudio_voice_get_details(uint32_t guest_voice, uint32_t det_va) {
-    if (!det_va) return;
+void dw8_faudio_host_voice_get_details(uint32_t guest_voice, uint32_t out_details_3u32[3]) {
+    if (!out_details_3u32) return;
     FAudioVoice *v = lookup_voice(guest_voice, NULL);
     if (!v) {
-        wr32(det_va + 0u, 0u);
-        wr32(det_va + 4u, 2u);
-        wr32(det_va + 8u, 48000u);
+        out_details_3u32[0] = 0u;
+        out_details_3u32[1] = 2u;
+        out_details_3u32[2] = 48000u;
         return;
     }
     FAudioVoiceDetails vd;
     memset(&vd, 0, sizeof(vd));
     FAudioVoice_GetVoiceDetails(v, &vd);
-    /* XAudio2 2.7 XAUDIO2_VOICE_DETAILS is 12 bytes (no ActiveFlags field) */
-    wr32(det_va + 0u, vd.CreationFlags);
-    wr32(det_va + 4u, vd.InputChannels);
-    wr32(det_va + 8u, vd.InputSampleRate);
+    out_details_3u32[0] = vd.CreationFlags;
+    out_details_3u32[1] = vd.InputChannels;
+    out_details_3u32[2] = vd.InputSampleRate;
 }
 
-uint32_t dw8_faudio_voice_set_output_voices(uint32_t guest_voice, uint32_t sends_va) {
+uint32_t dw8_faudio_host_voice_set_output_voices(uint32_t guest_voice,
+                                                 const dw8_faudio_host_send_desc_t *host_sends,
+                                                 uint32_t send_count, int has_sends) {
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
     if (!v || kind == DW8_VOICE_MASTER) return DW8_S_OK;
 
     FAudioSendDescriptor descs[DW8_MAX_SEND_DESCS];
     FAudioVoiceSends sends;
-    const FAudioVoiceSends *psends = translate_voice_sends(sends_va, &sends, descs, DW8_MAX_SEND_DESCS);
+    const FAudioVoiceSends *psends = translate_voice_sends_host(
+        host_sends, send_count, has_sends, &sends, descs, DW8_MAX_SEND_DESCS);
     uint32_t hr = FAudioVoice_SetOutputVoices(v, psends);
     if (hr == FAUDIO_OK) {
         pthread_mutex_lock(&g_faudio_lock);
@@ -2041,7 +2055,9 @@ uint32_t dw8_faudio_voice_set_output_voices(uint32_t guest_voice, uint32_t sends
     return hr;
 }
 
-uint32_t dw8_faudio_voice_set_effect_chain(uint32_t guest_voice, uint32_t chain_va) {
+uint32_t dw8_faudio_host_voice_set_effect_chain(uint32_t guest_voice,
+                                                const dw8_faudio_host_effect_desc_t *host_effects,
+                                                uint32_t effect_count, int has_chain) {
     FAudioVoice *v = NULL;
     uint32_t ch = 0u, rate = 0u;
     pthread_mutex_lock(&g_faudio_lock);
@@ -2070,8 +2086,8 @@ uint32_t dw8_faudio_voice_set_effect_chain(uint32_t guest_voice, uint32_t chain_
     memset(kinds, 0, sizeof(kinds));
     uint32_t eff_count = 0u;
 
-    const FAudioEffectChain *pchain = build_effect_chain(
-        chain_va, ch, rate, &chain, descs, fapos, kinds, &eff_count);
+    const FAudioEffectChain *pchain = build_effect_chain_host(
+        host_effects, effect_count, has_chain, ch, rate, &chain, descs, fapos, kinds, &eff_count);
 
     uint32_t hr = FAudioVoice_SetEffectChain(v, pchain);
     release_translated_fapos(fapos, eff_count);
@@ -2118,8 +2134,8 @@ uint32_t dw8_faudio_voice_disable_effect(uint32_t guest_voice, uint32_t index, u
     return FAudioVoice_DisableEffect(v, index, op_set);
 }
 
-void dw8_faudio_voice_get_effect_state(uint32_t guest_voice, uint32_t index, uint32_t enabled_va) {
-    if (!enabled_va) return;
+void dw8_faudio_host_voice_get_effect_state(uint32_t guest_voice, uint32_t index, uint32_t *out_enabled) {
+    if (!out_enabled) return;
     FAudioVoice *v = NULL;
     uint32_t count = 0u;
     pthread_mutex_lock(&g_faudio_lock);
@@ -2133,12 +2149,12 @@ void dw8_faudio_voice_get_effect_state(uint32_t guest_voice, uint32_t index, uin
     if (v && index < count) {
         FAudioVoice_GetEffectState(v, index, &enabled);
     }
-    wr32(enabled_va, enabled ? 1u : 0u);
+    *out_enabled = enabled ? 1u : 0u;
 }
 
-uint32_t dw8_faudio_voice_set_effect_params(uint32_t guest_voice, uint32_t index,
-                                            uint32_t params_va, uint32_t cb, uint32_t op_set) {
-    if (!params_va || cb == 0u) return DW8_S_OK;
+uint32_t dw8_faudio_host_voice_set_effect_params(uint32_t guest_voice, uint32_t index,
+                                                 const void *params_host, uint32_t cb, uint32_t op_set) {
+    if (!params_host || cb == 0u) return DW8_S_OK;
     FAudioVoice *v = NULL;
     uint32_t count = 0u;
     uint8_t kind = DW8_XAPO_NONE;
@@ -2155,7 +2171,7 @@ uint32_t dw8_faudio_voice_set_effect_params(uint32_t guest_voice, uint32_t index
     if (kind == DW8_XAPO_REVERB) {
         if (cb >= (uint32_t)sizeof(FAudioFXReverbParameters)) {
             FAudioFXReverbParameters rp;
-            memcpy(&rp, DW8_PTR(params_va), sizeof(rp));
+            memcpy(&rp, params_host, sizeof(rp));
             return FAudioVoice_SetEffectParameters(v, index, &rp, (uint32_t)sizeof(rp), op_set);
         }
         return DW8_S_OK;
@@ -2164,81 +2180,92 @@ uint32_t dw8_faudio_voice_set_effect_params(uint32_t guest_voice, uint32_t index
     return DW8_S_OK;
 }
 
-uint32_t dw8_faudio_voice_get_effect_params(uint32_t guest_voice, uint32_t index,
-                                            uint32_t params_va, uint32_t cb) {
-    if (!params_va || cb == 0u) return DW8_S_OK;
+uint32_t dw8_faudio_host_voice_query_effect_kind(uint32_t guest_voice, uint32_t index,
+                                                 uint32_t *out_real_channels) {
+    uint32_t kind = DW8_FAUDIO_HOST_XAPO_NONE;
+    uint32_t real_ch = 0u;
+    pthread_mutex_lock(&g_faudio_lock);
+    int idx = find_voice_idx_locked(guest_voice);
+    if (idx >= 0 && g_voices[idx].voice && index < g_voices[idx].effect_count) {
+        kind    = (uint32_t)g_voices[idx].effect_kinds[index];
+        real_ch = g_voices[idx].input_channels;
+    }
+    pthread_mutex_unlock(&g_faudio_lock);
+    if (out_real_channels) *out_real_channels = real_ch;
+    return kind;
+}
+
+uint32_t dw8_faudio_host_voice_get_volumemeter_levels(uint32_t guest_voice, uint32_t index,
+                                                      float *out_peaks, float *out_rms,
+                                                      uint32_t buf_channels) {
+    if (!out_peaks || !out_rms || buf_channels == 0u) return DW8_E_INVALIDARG;
     FAudioVoice *v = NULL;
-    uint32_t count = 0u, real_ch = 0u;
+    uint32_t real_ch = 0u;
     uint8_t kind = DW8_XAPO_NONE;
     pthread_mutex_lock(&g_faudio_lock);
     int idx = find_voice_idx_locked(guest_voice);
     if (idx >= 0 && index < g_voices[idx].effect_count) {
         v       = g_voices[idx].voice;
-        count   = g_voices[idx].effect_count;
         kind    = g_voices[idx].effect_kinds[index];
         real_ch = g_voices[idx].input_channels;
     }
     pthread_mutex_unlock(&g_faudio_lock);
-
-    if (v && index < count) {
-        if (kind == DW8_XAPO_VOLUMEMETER && cb == 12u) {
-            uint32_t p_peak = rd32(params_va + 0u);
-            uint32_t p_rms  = rd32(params_va + 4u);
-            uint32_t ch     = rd32(params_va + 8u);
-            if (real_ch > 0u && real_ch <= FAUDIO_MAX_AUDIO_CHANNELS && ch > 0u && ch <= 16u) {
-                float peak_buf[FAUDIO_MAX_AUDIO_CHANNELS];
-                float rms_buf[FAUDIO_MAX_AUDIO_CHANNELS];
-                memset(peak_buf, 0, sizeof(peak_buf));
-                memset(rms_buf, 0, sizeof(rms_buf));
-                FAudioFXVolumeMeterLevels lvl;
-                lvl.pPeakLevels  = peak_buf;
-                lvl.pRMSLevels   = rms_buf;
-                lvl.ChannelCount = real_ch;
-                uint32_t hr = FAudioVoice_GetEffectParameters(v, index, &lvl, (uint32_t)sizeof(lvl));
-                uint32_t copy_ch = (ch < real_ch) ? ch : real_ch;
-                if (hr == FAUDIO_OK) {
-                    if (p_peak >= 0x10000u) {
-                        memcpy(DW8_PTR(p_peak), peak_buf, (size_t)copy_ch * sizeof(float));
-                        if (ch > copy_ch) memset((float *)DW8_PTR(p_peak) + copy_ch, 0, (size_t)(ch - copy_ch) * sizeof(float));
-                    }
-                    if (p_rms >= 0x10000u) {
-                        memcpy(DW8_PTR(p_rms), rms_buf, (size_t)copy_ch * sizeof(float));
-                        if (ch > copy_ch) memset((float *)DW8_PTR(p_rms) + copy_ch, 0, (size_t)(ch - copy_ch) * sizeof(float));
-                    }
-                    return DW8_S_OK;
-                }
-            }
-        } else if (kind == DW8_XAPO_REVERB && cb >= (uint32_t)sizeof(FAudioFXReverbParameters)) {
-            FAudioFXReverbParameters rp;
-            memset(&rp, 0, sizeof(rp));
-            if (FAudioVoice_GetEffectParameters(v, index, &rp, (uint32_t)sizeof(rp)) == FAUDIO_OK) {
-                memcpy(DW8_PTR(params_va), &rp, sizeof(rp));
-                return DW8_S_OK;
-            }
-        }
+    if (!v || kind != DW8_XAPO_VOLUMEMETER || real_ch == 0u || real_ch > FAUDIO_MAX_AUDIO_CHANNELS) {
+        return DW8_E_FAIL;
     }
 
-    if (params_va >= 0x10000u && cb == 12u) {
-        uint32_t p_peak = rd32(params_va + 0u);
-        uint32_t p_rms  = rd32(params_va + 4u);
-        uint32_t ch     = rd32(params_va + 8u);
-        if (ch > 0u && ch <= 16u) {
-            if (p_peak >= 0x10000u) memset(DW8_PTR(p_peak), 0, (size_t)ch * 4u);
-            if (p_rms  >= 0x10000u) memset(DW8_PTR(p_rms),  0, (size_t)ch * 4u);
-        }
-    } else if (params_va >= 0x10000u && cb > 0u && cb <= 4096u) {
-        memset(DW8_PTR(params_va), 0, cb);
-    }
+    float peak_buf[FAUDIO_MAX_AUDIO_CHANNELS];
+    float rms_buf[FAUDIO_MAX_AUDIO_CHANNELS];
+    memset(peak_buf, 0, sizeof(peak_buf));
+    memset(rms_buf, 0, sizeof(rms_buf));
+    FAudioFXVolumeMeterLevels lvl;
+    lvl.pPeakLevels  = peak_buf;
+    lvl.pRMSLevels   = rms_buf;
+    lvl.ChannelCount = real_ch;
+    uint32_t hr = FAudioVoice_GetEffectParameters(v, index, &lvl, (uint32_t)sizeof(lvl));
+    if (hr != FAUDIO_OK) return hr;
+
+    memset(out_peaks, 0, (size_t)buf_channels * sizeof(float));
+    memset(out_rms,   0, (size_t)buf_channels * sizeof(float));
+    uint32_t copy_ch = (buf_channels < real_ch) ? buf_channels : real_ch;
+    memcpy(out_peaks, peak_buf, (size_t)copy_ch * sizeof(float));
+    memcpy(out_rms,   rms_buf,  (size_t)copy_ch * sizeof(float));
     return DW8_S_OK;
 }
 
-uint32_t dw8_faudio_voice_set_filter_params(uint32_t guest_voice, uint32_t params_va, uint32_t op_set) {
+uint32_t dw8_faudio_host_voice_get_reverb_params(uint32_t guest_voice, uint32_t index,
+                                                 void *out_reverb_host, uint32_t cb) {
+    if (!out_reverb_host || cb < (uint32_t)sizeof(FAudioFXReverbParameters)) {
+        return DW8_E_INVALIDARG;
+    }
+    FAudioVoice *v = NULL;
+    uint8_t kind = DW8_XAPO_NONE;
+    pthread_mutex_lock(&g_faudio_lock);
+    int idx = find_voice_idx_locked(guest_voice);
+    if (idx >= 0 && index < g_voices[idx].effect_count) {
+        v    = g_voices[idx].voice;
+        kind = g_voices[idx].effect_kinds[index];
+    }
+    pthread_mutex_unlock(&g_faudio_lock);
+    if (!v || kind != DW8_XAPO_REVERB) return DW8_E_FAIL;
+
+    FAudioFXReverbParameters rp;
+    memset(&rp, 0, sizeof(rp));
+    uint32_t hr = FAudioVoice_GetEffectParameters(v, index, &rp, (uint32_t)sizeof(rp));
+    if (hr != FAUDIO_OK) return hr;
+    memcpy(out_reverb_host, &rp, sizeof(rp));
+    return DW8_S_OK;
+}
+
+uint32_t dw8_faudio_host_voice_set_filter_params(uint32_t guest_voice, uint32_t type,
+                                                 float frequency, float one_over_q,
+                                                 uint32_t op_set) {
     FAudioVoice *v = lookup_voice(guest_voice, NULL);
-    if (!v || !params_va) return DW8_S_OK;
+    if (!v) return DW8_S_OK;
     FAudioFilterParameters fp;
-    fp.Type      = (FAudioFilterType)rd32(params_va + 0u);
-    fp.Frequency = (float)rdf32(params_va + 4u);
-    fp.OneOverQ  = (float)rdf32(params_va + 8u);
+    fp.Type      = (FAudioFilterType)type;
+    fp.Frequency = frequency;
+    fp.OneOverQ  = one_over_q;
     if (fp.Frequency < 0.0f) fp.Frequency = 0.0f;
     if (fp.Frequency > FAUDIO_MAX_FILTER_FREQUENCY) fp.Frequency = FAUDIO_MAX_FILTER_FREQUENCY;
     if (fp.OneOverQ <= 0.0f) fp.OneOverQ = 0.0001f;
@@ -2246,47 +2273,49 @@ uint32_t dw8_faudio_voice_set_filter_params(uint32_t guest_voice, uint32_t param
     return FAudioVoice_SetFilterParameters(v, &fp, op_set);
 }
 
-void dw8_faudio_voice_get_filter_params(uint32_t guest_voice, uint32_t params_va) {
-    if (!params_va) return;
+void dw8_faudio_host_voice_get_filter_params(uint32_t guest_voice, uint32_t *out_type,
+                                             float *out_frequency, float *out_one_over_q) {
     FAudioVoice *v = lookup_voice(guest_voice, NULL);
     if (!v) {
-        wr32(params_va + 0u, FAUDIO_DEFAULT_FILTER_TYPE);
-        wrf32(params_va + 4u, FAUDIO_DEFAULT_FILTER_FREQUENCY);
-        wrf32(params_va + 8u, FAUDIO_DEFAULT_FILTER_ONEOVERQ);
+        if (out_type)       *out_type       = FAUDIO_DEFAULT_FILTER_TYPE;
+        if (out_frequency)  *out_frequency  = FAUDIO_DEFAULT_FILTER_FREQUENCY;
+        if (out_one_over_q) *out_one_over_q = FAUDIO_DEFAULT_FILTER_ONEOVERQ;
         return;
     }
     FAudioFilterParameters fp;
     memset(&fp, 0, sizeof(fp));
     FAudioVoice_GetFilterParameters(v, &fp);
-    wr32(params_va + 0u, (uint32_t)fp.Type);
-    wrf32(params_va + 4u, fp.Frequency);
-    wrf32(params_va + 8u, fp.OneOverQ);
+    if (out_type)       *out_type       = (uint32_t)fp.Type;
+    if (out_frequency)  *out_frequency  = fp.Frequency;
+    if (out_one_over_q) *out_one_over_q = fp.OneOverQ;
 }
 
-uint32_t dw8_faudio_voice_set_output_filter_params(uint32_t guest_voice, uint32_t dst_voice,
-                                                   uint32_t params_va, uint32_t op_set) {
+uint32_t dw8_faudio_host_voice_set_output_filter_params(uint32_t guest_voice, uint32_t dst_voice,
+                                                        uint32_t type, float frequency,
+                                                        float one_over_q, uint32_t op_set) {
     FAudioVoice *v = lookup_voice(guest_voice, NULL);
-    if (!v || !params_va) return DW8_S_OK;
+    if (!v) return DW8_S_OK;
     FAudioVoice *dst = dst_voice ? lookup_voice(dst_voice, NULL) : NULL;
     FAudioFilterParameters fp;
-    fp.Type      = (FAudioFilterType)rd32(params_va + 0u);
-    fp.Frequency = (float)rdf32(params_va + 4u);
-    fp.OneOverQ  = (float)rdf32(params_va + 8u);
+    fp.Type      = (FAudioFilterType)type;
+    fp.Frequency = frequency;
+    fp.OneOverQ  = one_over_q;
     return FAudioVoice_SetOutputFilterParameters(v, dst, &fp, op_set);
 }
 
-void dw8_faudio_voice_get_output_filter_params(uint32_t guest_voice, uint32_t dst_voice,
-                                               uint32_t params_va) {
-    if (!params_va) return;
+int dw8_faudio_host_voice_get_output_filter_params(uint32_t guest_voice, uint32_t dst_voice,
+                                                   uint32_t *out_type, float *out_frequency,
+                                                   float *out_one_over_q) {
     FAudioVoice *v = lookup_voice(guest_voice, NULL);
-    if (!v) return;
+    if (!v) return 0;
     FAudioVoice *dst = dst_voice ? lookup_voice(dst_voice, NULL) : NULL;
     FAudioFilterParameters fp;
     memset(&fp, 0, sizeof(fp));
     FAudioVoice_GetOutputFilterParameters(v, dst, &fp);
-    wr32(params_va + 0u, (uint32_t)fp.Type);
-    wrf32(params_va + 4u, fp.Frequency);
-    wrf32(params_va + 8u, fp.OneOverQ);
+    if (out_type)       *out_type       = (uint32_t)fp.Type;
+    if (out_frequency)  *out_frequency  = fp.Frequency;
+    if (out_one_over_q) *out_one_over_q = fp.OneOverQ;
+    return 1;
 }
 
 uint32_t dw8_faudio_voice_set_volume(uint32_t guest_voice, float volume, uint32_t op_set) {
@@ -2302,20 +2331,15 @@ void dw8_faudio_voice_get_volume(uint32_t guest_voice, float *out_volume) {
     if (out_volume) *out_volume = vol;
 }
 
-uint32_t dw8_faudio_voice_set_channel_volumes(uint32_t guest_voice, uint32_t channels,
-                                              uint32_t vols_va, uint32_t op_set) {
+uint32_t dw8_faudio_host_voice_set_channel_volumes(uint32_t guest_voice, uint32_t channels,
+                                                   const float *vols_host, uint32_t op_set) {
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
-    if (!v || kind == DW8_VOICE_MASTER || !vols_va ||
+    if (!v || kind == DW8_VOICE_MASTER || !vols_host ||
         channels == 0u || channels > FAUDIO_MAX_AUDIO_CHANNELS) {
         return DW8_S_OK;
     }
 
-    /* Upstream FAudio skips the Channels != voice->outputChannels guard when
-     * audio->version <= 7 (XAudio2 2.7), causing a heap buffer overflow in
-     * FAudioVoice_SetChannelVolumes whenever DW8 passes an XAPO-expanded
-     * channel count (e.g. 6ch into a 2ch submix voice whose XAPO chain was
-     * stripped). Always clamp/pad to the real FAudio voice channel count. */
     FAudioVoiceDetails vd;
     memset(&vd, 0, sizeof(vd));
     FAudioVoice_GetVoiceDetails(v, &vd);
@@ -2324,19 +2348,19 @@ uint32_t dw8_faudio_voice_set_channel_volumes(uint32_t guest_voice, uint32_t cha
 
     float vols[FAUDIO_MAX_AUDIO_CHANNELS];
     uint32_t copy_ch = (channels < real_ch) ? channels : real_ch;
-    memcpy(vols, DW8_PTR(vols_va), copy_ch * sizeof(float));
+    memcpy(vols, vols_host, copy_ch * sizeof(float));
     for (uint32_t i = copy_ch; i < real_ch; ++i) {
         vols[i] = 1.0f;
     }
     return FAudioVoice_SetChannelVolumes(v, real_ch, vols, op_set);
 }
 
-void dw8_faudio_voice_get_channel_volumes(uint32_t guest_voice, uint32_t channels, uint32_t vols_va) {
-    if (!vols_va || channels == 0u || channels > FAUDIO_MAX_AUDIO_CHANNELS) return;
+void dw8_faudio_host_voice_get_channel_volumes(uint32_t guest_voice, uint32_t channels,
+                                               float *out_vols_host) {
+    if (!out_vols_host || channels == 0u || channels > FAUDIO_MAX_AUDIO_CHANNELS) return;
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
-    float out_vols[FAUDIO_MAX_AUDIO_CHANNELS];
-    for (uint32_t i = 0; i < channels; ++i) out_vols[i] = 1.0f;
+    for (uint32_t i = 0; i < channels; ++i) out_vols_host[i] = 1.0f;
     if (v && kind != DW8_VOICE_MASTER) {
         FAudioVoiceDetails vd;
         memset(&vd, 0, sizeof(vd));
@@ -2346,10 +2370,9 @@ void dw8_faudio_voice_get_channel_volumes(uint32_t guest_voice, uint32_t channel
             float real_vols[FAUDIO_MAX_AUDIO_CHANNELS];
             FAudioVoice_GetChannelVolumes(v, real_ch, real_vols);
             uint32_t copy_ch = (channels < real_ch) ? channels : real_ch;
-            memcpy(out_vols, real_vols, copy_ch * sizeof(float));
+            memcpy(out_vols_host, real_vols, copy_ch * sizeof(float));
         }
     }
-    memcpy(DW8_PTR(vols_va), out_vols, channels * sizeof(float));
 }
 
 static FAudioVoice *lookup_default_send_dst(uint32_t guest_voice) {
@@ -2361,20 +2384,18 @@ static FAudioVoice *lookup_default_send_dst(uint32_t guest_voice) {
     return res;
 }
 
-uint32_t dw8_faudio_voice_set_output_matrix(uint32_t guest_voice, uint32_t dst_voice,
-                                            uint32_t src_ch, uint32_t dst_ch,
-                                            uint32_t matrix_va, uint32_t op_set) {
+uint32_t dw8_faudio_host_voice_set_output_matrix(uint32_t guest_voice, uint32_t dst_voice,
+                                                 uint32_t src_ch, uint32_t dst_ch,
+                                                 const float *matrix_host, uint32_t op_set) {
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
-    if (!v || kind == DW8_VOICE_MASTER || !matrix_va || src_ch == 0u || dst_ch == 0u) return DW8_S_OK;
+    if (!v || kind == DW8_VOICE_MASTER || !matrix_host || src_ch == 0u || dst_ch == 0u) return DW8_S_OK;
     if (src_ch > FAUDIO_MAX_AUDIO_CHANNELS || dst_ch > FAUDIO_MAX_AUDIO_CHANNELS) return DW8_E_INVALIDARG;
     FAudioVoice *dst = dst_voice ? lookup_voice(dst_voice, NULL) : NULL;
     if (dst_voice != 0u && !dst) return DW8_S_OK;
     FAudioVoice *eff_dst = dst ? dst : lookup_default_send_dst(guest_voice);
     if (!eff_dst) return DW8_S_OK;
 
-    /* Query real FAudio voice channel dimensions upfront so both immediate and
-     * queued OperationSet calls always match real_src x real_dst safely. */
     FAudioVoiceDetails vd_src, vd_dst;
     memset(&vd_src, 0, sizeof(vd_src));
     FAudioVoice_GetVoiceDetails(v, &vd_src);
@@ -2385,12 +2406,6 @@ uint32_t dw8_faudio_voice_set_output_matrix(uint32_t guest_voice, uint32_t dst_v
         FAudioVoice_GetVoiceDetails(eff_dst, &vd_dst);
         if (vd_dst.InputChannels > 0u) real_dst = vd_dst.InputChannels;
     }
-
-    size_t count = (size_t)src_ch * (size_t)dst_ch;
-    float stack_mat[64];
-    float *mat = (count <= 64u) ? stack_mat : (float *)malloc(count * sizeof(float));
-    if (!mat) return DW8_E_FAIL;
-    memcpy(mat, DW8_PTR(matrix_va), count * sizeof(float));
 
     uint32_t hr = DW8_S_OK;
     if (real_src > 0u && real_dst > 0u &&
@@ -2404,7 +2419,7 @@ uint32_t dw8_faudio_voice_set_output_matrix(uint32_t guest_voice, uint32_t dst_v
                 for (uint32_t d = 0; d < real_dst; ++d) {
                     for (uint32_t s = 0; s < real_src; ++s) {
                         if (d < dst_ch && s < src_ch) {
-                            remapped[d * real_src + s] = mat[d * src_ch + s];
+                            remapped[d * real_src + s] = matrix_host[d * src_ch + s];
                         } else if (d == s) {
                             remapped[d * real_src + s] = 1.0f;
                         }
@@ -2415,26 +2430,21 @@ uint32_t dw8_faudio_voice_set_output_matrix(uint32_t guest_voice, uint32_t dst_v
             }
         }
     } else {
-        hr = FAudioVoice_SetOutputMatrix(v, dst, src_ch, dst_ch, mat, op_set);
+        hr = FAudioVoice_SetOutputMatrix(v, dst, src_ch, dst_ch, matrix_host, op_set);
         if (hr != FAUDIO_OK) hr = DW8_S_OK;
     }
-
-    if (mat != stack_mat) free(mat);
     return hr;
 }
 
-void dw8_faudio_voice_get_output_matrix(uint32_t guest_voice, uint32_t dst_voice,
-                                        uint32_t src_ch, uint32_t dst_ch,
-                                        uint32_t matrix_va) {
-    if (!matrix_va || src_ch == 0u || dst_ch == 0u) return;
+void dw8_faudio_host_voice_get_output_matrix(uint32_t guest_voice, uint32_t dst_voice,
+                                             uint32_t src_ch, uint32_t dst_ch,
+                                             float *out_matrix_host) {
+    if (!out_matrix_host || src_ch == 0u || dst_ch == 0u) return;
     if (src_ch > FAUDIO_MAX_AUDIO_CHANNELS || dst_ch > FAUDIO_MAX_AUDIO_CHANNELS) return;
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
     size_t count = (size_t)src_ch * (size_t)dst_ch;
-    float stack_mat[64];
-    float *mat = (count <= 64u) ? stack_mat : (float *)malloc(count * sizeof(float));
-    if (!mat) return;
-    memset(mat, 0, count * sizeof(float));
+    memset(out_matrix_host, 0, count * sizeof(float));
 
     if (v && kind != DW8_VOICE_MASTER) {
         FAudioVoice *dst = dst_voice ? lookup_voice(dst_voice, NULL) : NULL;
@@ -2459,7 +2469,7 @@ void dw8_faudio_voice_get_output_matrix(uint32_t guest_voice, uint32_t dst_voice
                     uint32_t cs = (src_ch < real_src) ? src_ch : real_src;
                     for (uint32_t d = 0; d < cd; ++d) {
                         for (uint32_t s = 0; s < cs; ++s) {
-                            mat[d * src_ch + s] = rmat[d * real_src + s];
+                            out_matrix_host[d * src_ch + s] = rmat[d * real_src + s];
                         }
                     }
                     if (rmat != rstack) free(rmat);
@@ -2467,8 +2477,6 @@ void dw8_faudio_voice_get_output_matrix(uint32_t guest_voice, uint32_t dst_voice
             }
         }
     }
-    memcpy(DW8_PTR(matrix_va), mat, count * sizeof(float));
-    if (mat != stack_mat) free(mat);
 }
 
 void dw8_faudio_voice_destroy(uint32_t guest_voice) {
@@ -2551,32 +2559,30 @@ uint32_t dw8_faudio_source_stop(uint32_t guest_voice, uint32_t flags, uint32_t o
     return FAudioSourceVoice_Stop(v, flags, op_set);
 }
 
-uint32_t dw8_faudio_source_submit_buffer(uint32_t guest_voice, uint32_t buf_va, uint32_t buf_wma_va) {
+uint32_t dw8_faudio_host_source_submit_buffer(uint32_t guest_voice,
+                                              const dw8_faudio_host_buffer_t *buf_host,
+                                              const dw8_faudio_host_wma_t *wma_host) {
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
-    if (!v || kind != DW8_VOICE_SOURCE || !buf_va) return DW8_E_INVALIDARG;
+    if (!v || kind != DW8_VOICE_SOURCE || !buf_host) return DW8_E_INVALIDARG;
 
-    /* 32-bit guest XAUDIO2_BUFFER (36 bytes) */
     FAudioBuffer fb;
     memset(&fb, 0, sizeof(fb));
-    fb.Flags       = rd32(buf_va + 0u);
-    fb.AudioBytes  = rd32(buf_va + 4u);
-    uint32_t data_va = rd32(buf_va + 8u);
-    fb.pAudioData  = data_va ? (const uint8_t *)DW8_PTR(data_va) : NULL;
-    fb.PlayBegin   = rd32(buf_va + 12u);
-    fb.PlayLength  = rd32(buf_va + 16u);
-    fb.LoopBegin   = rd32(buf_va + 20u);
-    fb.LoopLength  = rd32(buf_va + 24u);
-    fb.LoopCount   = rd32(buf_va + 28u);
-    uint32_t ctx_va = rd32(buf_va + 32u);
-    fb.pContext    = (void *)(uintptr_t)ctx_va;
+    fb.Flags      = buf_host->flags;
+    fb.AudioBytes = buf_host->audio_bytes;
+    fb.pAudioData = buf_host->audio_data_host;
+    fb.PlayBegin  = buf_host->play_begin;
+    fb.PlayLength = buf_host->play_length;
+    fb.LoopBegin  = buf_host->loop_begin;
+    fb.LoopLength = buf_host->loop_length;
+    fb.LoopCount  = buf_host->loop_count;
+    fb.pContext   = (void *)(uintptr_t)buf_host->context_token;
 
     FAudioBufferWMA wma;
     const FAudioBufferWMA *pwma = NULL;
-    if (buf_wma_va) {
-        uint32_t pkt_va = rd32(buf_wma_va + 0u);
-        wma.pDecodedPacketCumulativeBytes = pkt_va ? (const uint32_t *)DW8_PTR(pkt_va) : NULL;
-        wma.PacketCount = rd32(buf_wma_va + 4u);
+    if (wma_host) {
+        wma.pDecodedPacketCumulativeBytes = wma_host->decoded_packet_cum_bytes_host;
+        wma.PacketCount                   = wma_host->packet_count;
         pwma = &wma;
     }
 
@@ -2609,21 +2615,22 @@ uint32_t dw8_faudio_source_exit_loop(uint32_t guest_voice, uint32_t op_set) {
     return FAudioSourceVoice_ExitLoop(v, op_set);
 }
 
-void dw8_faudio_source_get_state(uint32_t guest_voice, uint32_t state_va) {
-    if (!state_va) return;
+void dw8_faudio_host_source_get_state(uint32_t guest_voice, uint32_t *out_ctx,
+                                      uint32_t *out_queued, uint64_t *out_samples_played) {
     dw8_voice_kind_t kind = DW8_VOICE_NONE;
     FAudioVoice *v = lookup_voice(guest_voice, &kind);
     if (!v || kind != DW8_VOICE_SOURCE) {
-        memset(DW8_PTR(state_va), 0, 16);
+        if (out_ctx)            *out_ctx            = 0u;
+        if (out_queued)         *out_queued         = 0u;
+        if (out_samples_played) *out_samples_played = 0ULL;
         return;
     }
     FAudioVoiceState st;
     memset(&st, 0, sizeof(st));
     FAudioSourceVoice_GetState(v, &st, 0u);
-    /* 32-bit guest XAUDIO2_VOICE_STATE (16 bytes): pCurrentBufferContext(4), BuffersQueued(4), SamplesPlayed(8) */
-    wr32(state_va + 0u, (uint32_t)(uintptr_t)st.pCurrentBufferContext);
-    wr32(state_va + 4u, st.BuffersQueued);
-    wr64(state_va + 8u, st.SamplesPlayed);
+    if (out_ctx)            *out_ctx            = (uint32_t)(uintptr_t)st.pCurrentBufferContext;
+    if (out_queued)         *out_queued         = st.BuffersQueued;
+    if (out_samples_played) *out_samples_played = st.SamplesPlayed;
 }
 
 uint32_t dw8_faudio_source_set_freq_ratio(uint32_t guest_voice, float ratio, uint32_t op_set) {
@@ -2949,12 +2956,19 @@ void dw8_faudio_shutdown(void) {
     memset(g_engines, 0, sizeof(g_engines));
     memset(g_voices, 0, sizeof(g_voices));
     memset(g_eng_cbs, 0, sizeof(g_eng_cbs));
+    memset(g_voice_hash_slot, 0, sizeof(g_voice_hash_slot));
     atomic_store_explicit(&g_pause_reasons, 0u, memory_order_release);
     atomic_store_explicit(&g_duck_requested, 0, memory_order_release);
     g_engine_paused_applied = 0;
     dw8_audio_dev_table_free(&g_sdl_paused_devs);
     g_sdl_max_dev_id_seen = 16u;
     pthread_mutex_unlock(&g_faudio_lock);
+
+    dw8_faudio_guest_cb_shutdown_fn sh_fn =
+        __atomic_load_n(&g_guest_cb_shutdown_fn, __ATOMIC_ACQUIRE);
+    if (sh_fn) {
+        sh_fn();
+    }
 
     for (int i = 0; i < eng_count; ++i) {
         for (int r = 0; r < 64 && FAudio_Release(engines_to_release[i]) > 0u; ++r) {
@@ -2973,21 +2987,7 @@ static void faudio_det_drain_cb_queue_sync(void) {
         pthread_mutex_unlock(&g_cb_lock);
         return;
     }
-    if (!g_cb_stack_top && g_dw8_mem_base) {
-        uint32_t stack_bottom = 0u;
-        g_cb_stack_top = dw8_stack_alloc(DW8_CB_STACK_SIZE, &stack_bottom);
-        if (g_cb_stack_top) {
-            g_cb_tib_va = dw8_tib_alloc(0xFA01u, g_cb_stack_top, stack_bottom);
-        }
-    }
     pthread_mutex_unlock(&g_cb_lock);
-
-    void *saved_active_cpu = NULL;
-#if defined(__GNUC__) || defined(__clang__)
-    if ((uintptr_t)dw8_crash_get_active_cpu != 0u) {
-        saved_active_cpu = dw8_crash_get_active_cpu();
-    }
-#endif
 
     for (uint32_t drained = 0u; drained < DW8_CB_QUEUE_CAP; ++drained) {
         pthread_mutex_lock(&g_cb_lock);
@@ -3020,38 +3020,11 @@ static void faudio_det_drain_cb_queue_sync(void) {
         }
         pthread_mutex_unlock(&g_faudio_lock);
 
-        if (alive && ev.guest_cb_va && g_dw8_mem_base && g_cb_stack_top && g_cb_tib_va) {
-            dw8_x28_ensure_base();
-            uint32_t vtbl = rd32(ev.guest_cb_va);
-            if (vtbl) {
-                uint32_t fn_va = rd32(vtbl + ev.vtbl_slot * 4u);
-                if (fn_va) {
-                    CPU cb_cpu;
-                    memset(&cb_cpu, 0, sizeof(cb_cpu));
-                    cb_cpu.esp     = g_cb_stack_top;
-                    cb_cpu.fs_base = g_cb_tib_va;
-                    cb_cpu.ecx     = ev.guest_cb_va;
-                    cb_cpu.eip     = fn_va;
-
-                    if (ev.nargs >= 2u) push32(&cb_cpu, ev.arg2);
-                    if (ev.nargs >= 1u) push32(&cb_cpu, ev.arg1);
-                    push32(&cb_cpu, ev.guest_cb_va);
-                    push32(&cb_cpu, 0x0EFFFFFEu);
-
-#if defined(__GNUC__) || defined(__clang__)
-                    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
-                        dw8_crash_set_active_cpu(&cb_cpu);
-                    }
-#endif
-                    dw8_x28_dispatch(&cb_cpu, fn_va);
-#if defined(__GNUC__) || defined(__clang__)
-                    if ((uintptr_t)dw8_crash_set_active_cpu != 0u) {
-                        dw8_crash_set_active_cpu(saved_active_cpu);
-                    }
-#endif
-                    dw8_x28_ensure_base();
-                    __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
-                }
+        dw8_faudio_guest_cb_dispatch_fn cb_fn =
+            __atomic_load_n(&g_guest_cb_dispatch_fn, __ATOMIC_ACQUIRE);
+        if (alive && ev.guest_cb_va && cb_fn) {
+            if (cb_fn(ev.guest_cb_va, ev.vtbl_slot, ev.nargs, ev.arg1, ev.arg2, 1) != 0) {
+                __atomic_fetch_add(&g_stat_callbacks_dispatched, 1u, __ATOMIC_RELAXED);
             }
         }
     }
