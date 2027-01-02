@@ -61,14 +61,15 @@ EXACT_18_MXCSR_FUNCS: Tuple[str, ...] = (
 )
 
 _TOP_FUNC_HDR_RE = re.compile(
-    r"^(?:DW8_WEAK_SYM\s+void|static\s+uint32_t|void)\s+(L_[0-9A-Fa-f]{8})(_orig|_native)?\s*\("
+    r"^(?:__attribute__\(\(weak,\s*noinline\)\)\s+void|DW8_WEAK_SYM\s+void|static\s+void|static\s+uint32_t|void)\s+"
+    r"(?:(__imp__|_dw8_base_)?(L_[0-9A-Fa-f]{8})(_native)?)\s*\("
 )
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/")
 _IC_IDENT_RE = re.compile(r"\b_ic_[cjsw]+\d+\b")
 _INSN_TRACE_RE = re.compile(r"/\*\s*([0-9A-Fa-f]{8}(?:\+[0-9A-Fa-f]{8})?):")
 _DIRECT_CALL_RE = re.compile(r"\b(L_[0-9A-Fa-f]{8})\s*\(\s*c\s*\)")
 _TABLE_ENTRY_RE = re.compile(r"\{\s*0x([0-9A-Fa-f]{8})u\s*,\s*(L_[0-9A-Fa-f]{8})\s*\}")
-_IC_BSS_SYM_RE = re.compile(r"^(L_[0-9A-Fa-f]{8})\._ic_[cjsw]+\d+$")
+_IC_BSS_SYM_RE = re.compile(r"^(?:__imp__)?(L_[0-9A-Fa-f]{8})\._ic_[cjsw]+\d+$")
 
 
 def find_llvm_nm(explicit: Optional[str] = None) -> Optional[str]:
@@ -147,12 +148,21 @@ def parse_chunks_directory(chunks_dir: Path) -> dict:
             if not m:
                 i += 1
                 continue
-            fn_name = m.group(1).upper()
-            kind = m.group(2) or "main"
+            fn_name = m.group(2).upper()
+            prefix = m.group(1) or ""
+            suffix = m.group(3) or ""
+            if suffix == "_native":
+                kind = "_native"
+            elif prefix == "__imp__":
+                kind = "__imp__"
+            elif prefix == "_dw8_base_":
+                kind = "_base"
+            else:
+                kind = "main"
             start_i = i
             i += 1
             if i >= n or lines[i].strip() != "{":
-                raise ValueError(f"malformed function opening brace at {cf}:{i + 1} for {fn_name}{m.group(2) or ''}")
+                raise ValueError(f"malformed function opening brace at {cf}:{i + 1} for {prefix}{fn_name}{suffix}")
             depth = 0
             while i < n:
                 clean_ln = _BLOCK_COMMENT_RE.sub("", lines[i])
@@ -190,12 +200,16 @@ def parse_chunks_directory(chunks_dir: Path) -> dict:
         total_ic_slots += ic_count
         body_sha = hashlib.sha256(norm_body.encode("utf-8")).hexdigest()
 
-        # Extract x86 instruction trace from primary implementation (_native if present else main)
-        primary_blks = [b for k, _, b in blks if k == "_native"] or [b for k, _, b in blks if k == "main"]
+        # Extract x86 instruction trace from primary implementation (_native if present, else __imp__, else main)
+        primary_blks = (
+            [b for k, _, b in blks if k == "_native"]
+            or [b for k, _, b in blks if k == "__imp__"]
+            or [b for k, _, b in blks if k == "main"]
+        )
         insn_addrs = _INSN_TRACE_RE.findall(primary_blks[0]) if primary_blks else []
         insn_sig_sha = hashlib.sha256(",".join(a.upper() for a in insn_addrs).encode("utf-8")).hexdigest()
 
-        # Record direct callees (excluding self-call / own _orig)
+        # Record direct callees (excluding self-call / own __imp__ body)
         callees = sorted({
             c.upper()
             for c in _DIRECT_CALL_RE.findall(composite_raw)
@@ -517,24 +531,32 @@ def compare_snapshots(
 def run_self_test() -> int:
     """Built-in double-blind self-test (positive control + fault injections + --allow-wrapper)."""
     f1 = (
-        "void L_00401000(CPU * __restrict c)\n"
+        "void __imp__L_00401000(CPU * __restrict c)\n"
         "{\n"
         "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;\n"
         "    (void)_dw8_m;\n"
         "    { uint32_t _ct = c->eax; push32(c, 0x00401005u); static dw8_ic_bimorphic_t _ic_c91 = {{0u, 0u, NULL}, {0u, 0u, NULL}}; dw8_ic2_call(c, &_ic_c91, _ct); } /* 00401000: call eax */\n"
         "    default: { static dw8_ic_bimorphic_t _ic_sw402 = {{0u, 0u, NULL}, {0u, 0u, NULL}}; dw8_ic2_call(c, &_ic_sw402, _jt); return; } /* 00401002: jmp dword ptr [eax*4] */\n"
+        "}\n\n"
+        "__attribute__((weak, noinline)) void L_00401000(CPU * __restrict c)\n"
+        "{\n"
+        "    __imp__L_00401000(c);\n"
         "}\n"
     )
     f2_base = (
-        "void L_005158A0(CPU * __restrict c)\n"
+        "void __imp__L_005158A0(CPU * __restrict c)\n"
         "{\n"
         "    c->esp -= 4u; /* 005158A0: sub esp, 4 */\n"
         "    push32(c, 0x005158A8u); L_00515A60(c); /* 005158A3: call 0x515a60 */\n"
         "    c->esp += 4u; return; /* 005158A8: ret */\n"
+        "}\n\n"
+        "__attribute__((weak, noinline)) void L_005158A0(CPU * __restrict c)\n"
+        "{\n"
+        "    __imp__L_005158A0(c);\n"
         "}\n"
     )
     f3_base = (
-        "DW8_WEAK_SYM void L_00515A60_orig(CPU * __restrict c)\n"
+        "static void _dw8_base_L_00515A60(CPU * __restrict c)\n"
         "{\n"
         "    c->eax += 1u; /* 00515A60: add eax, 1 */\n"
         "    c->esp += 4u; return; /* 00515A63: ret */\n"
@@ -544,11 +566,15 @@ def run_self_test() -> int:
         "    c->eax += 1u; /* 00515A60: add eax, 1 */\n"
         "    return c->eax; /* 00515A63: ret */\n"
         "}\n\n"
-        "void L_00515A60(CPU * __restrict c)\n"
+        "void __imp__L_00515A60(CPU * __restrict c)\n"
         "{\n"
-        "    if (DW8_UNLIKELY(g_dw8_force_orig)) { L_00515A60_orig(c); return; }\n"
+        "    if (DW8_UNLIKELY(g_dw8_force_orig)) { _dw8_base_L_00515A60(c); return; }\n"
         "    c->eax = L_00515A60_native(c);\n"
         "    c->esp += 4u;\n"
+        "}\n\n"
+        "__attribute__((weak, noinline)) void L_00515A60(CPU * __restrict c)\n"
+        "{\n"
+        "    __imp__L_00515A60(c);\n"
         "}\n"
     )
     tbl = (
@@ -652,17 +678,25 @@ def run_self_test() -> int:
         assert len(EXACT_18_MXCSR_FUNCS) == 18 and len(set(EXACT_18_MXCSR_FUNCS)) == 18
         mx_fn = "L_009CD8D0"
         f_mx_base = (
-            f"void {mx_fn}(CPU * __restrict c)\n"
+            f"void __imp__{mx_fn}(CPU * __restrict c)\n"
             "{\n"
             "    wr32_stk((c->esp + 4u), 0x00001F80u); /* 009CD8DC: stmxcsr dword ptr [esp + 4] */\n"
             "    c->esp += 4u; return; /* 009CD90B: ret */\n"
+            "}\n\n"
+            f"__attribute__((weak, noinline)) void {mx_fn}(CPU * __restrict c)\n"
+            "{\n"
+            f"    __imp__{mx_fn}(c);\n"
             "}\n"
         )
         f_mx_caller = (
-            "void L_00402000(CPU * __restrict c)\n"
+            "void __imp__L_00402000(CPU * __restrict c)\n"
             "{\n"
             f"    push32(c, 0x00402008u); {mx_fn}(c); /* 00402003: call 0x9cd8d0 */\n"
             "    c->esp += 4u; return; /* 00402008: ret */\n"
+            "}\n\n"
+            "__attribute__((weak, noinline)) void L_00402000(CPU * __restrict c)\n"
+            "{\n"
+            "    __imp__L_00402000(c);\n"
             "}\n"
         )
         tbl_mx = (

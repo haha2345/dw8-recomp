@@ -1235,7 +1235,7 @@ class DW8Lifter(Lifter):
         if start in CRT_DIRECT_OVERRIDES:
             if start in (0x005B1DD0, 0x005B3A90):
                 return "\n".join([
-                    f"DW8_WEAK_SYM void L_{start:08X}_orig(CPU * __restrict c)",
+                    f"void __imp__L_{start:08X}(CPU * __restrict c)",
                     "{",
                     "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
                     "    uint32_t _dst = _dw8_rd32(_dw8_m, c->esp + 4u);",
@@ -1254,15 +1254,15 @@ class DW8Lifter(Lifter):
                     "    c->esp += 4u;",
                     "}",
                     "",
-                    f"void L_{start:08X}(CPU * __restrict c)",
+                    f"__attribute__((weak, noinline)) void L_{start:08X}(CPU * __restrict c)",
                     "{",
-                    f"    if (DW8_UNLIKELY(g_dw8_force_orig)) {{ L_{start:08X}_orig(c); return; }}",
+                    f"    if (DW8_UNLIKELY(g_dw8_force_orig)) {{ __imp__L_{start:08X}(c); return; }}",
                     f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
                     "}",
                 ])
             if start == 0x005B3910:
                 return "\n".join([
-                    "DW8_WEAK_SYM void L_005B3910_orig(CPU * __restrict c)",
+                    "void __imp__L_005B3910(CPU * __restrict c)",
                     "{",
                     "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
                     "    uint32_t _dst = _dw8_rd32(_dw8_m, c->esp + 4u);",
@@ -1276,16 +1276,21 @@ class DW8Lifter(Lifter):
                     "    c->esp += 4u;",
                     "}",
                     "",
-                    "void L_005B3910(CPU * __restrict c)",
+                    "__attribute__((weak, noinline)) void L_005B3910(CPU * __restrict c)",
                     "{",
-                    "    if (DW8_UNLIKELY(g_dw8_force_orig)) { L_005B3910_orig(c); return; }",
+                    "    if (DW8_UNLIKELY(g_dw8_force_orig)) { __imp__L_005B3910(c); return; }",
                     f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
                     "}",
                 ])
             return "\n".join([
-                f"void L_{start:08X}(CPU * __restrict c)",
+                f"void __imp__L_{start:08X}(CPU * __restrict c)",
                 "{",
                 f"    {CRT_DIRECT_OVERRIDES[start]}(c);",
+                "}",
+                "",
+                f"__attribute__((weak, noinline)) void L_{start:08X}(CPU * __restrict c)",
+                "{",
+                f"    __imp__L_{start:08X}(c);",
                 "}",
             ])
 
@@ -1352,19 +1357,47 @@ class DW8Lifter(Lifter):
                 start, insns, labels, body_lines, orig_body_lines, insn_line_spans, stats=self.opt_stats
             )
             if used_hot and hot_out is not None:
-                return "\n".join(hot_out)
+                norm_hot = []
+                old_orig_hdr = f"DW8_WEAK_SYM void L_{start:08X}_orig(CPU * __restrict c)"
+                new_base_hdr = f"static void _dw8_base_L_{start:08X}(CPU * __restrict c)"
+                old_orig_call = f"L_{start:08X}_orig(c)"
+                new_base_call = f"_dw8_base_L_{start:08X}(c)"
+                old_main_hdr = f"void L_{start:08X}(CPU * __restrict c)"
+                new_imp_hdr = f"void __imp__L_{start:08X}(CPU * __restrict c)"
+                for ln in hot_out:
+                    if ln == old_orig_hdr:
+                        norm_hot.append(new_base_hdr)
+                    elif ln == old_main_hdr:
+                        norm_hot.append(new_imp_hdr)
+                    else:
+                        norm_hot.append(ln.replace(old_orig_call, new_base_call))
+                norm_hot.extend([
+                    "",
+                    f"__attribute__((weak, noinline)) void L_{start:08X}(CPU * __restrict c)",
+                    "{",
+                    f"    __imp__L_{start:08X}(c);",
+                    "}",
+                ])
+                return "\n".join(norm_hot)
 
         if self.enable_ssa:
             body_lines = promote_local_ssa(body_lines, stats=self.opt_stats)
 
         out = [
-            f"void L_{start:08X}(CPU * __restrict c)",
+            f"void __imp__L_{start:08X}(CPU * __restrict c)",
             "{",
             "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
             "    (void)_dw8_m;",
         ]
         out.extend(body_lines)
-        out.append("}")
+        out.extend([
+            "}",
+            "",
+            f"__attribute__((weak, noinline)) void L_{start:08X}(CPU * __restrict c)",
+            "{",
+            f"    __imp__L_{start:08X}(c);",
+            "}",
+        ])
         return "\n".join(out)
 
     def lift_function(self, code, start, ret_live_out=ALL_FLAGS):
@@ -1419,6 +1452,7 @@ def write_lifted_decls(out_dir, lifted_vas):
         lines.append(f"extern void {wrapper_fn}(CPU *c);")
     lines.append("")
     for va in lifted_vas:
+        lines.append(f"extern void __imp__L_{va:08X}(CPU *c);")
         lines.append(f"extern void L_{va:08X}(CPU *c);")
     lines += [
         "",
@@ -2262,14 +2296,17 @@ def selftest():
     out_uc = lf.lift_function(ucomi_code, 0x00401000)
     assert "!(_fa > _fb)" in out_uc and "sse_compare" not in out_uc, out_uc
 
-    # 24. 5-domain TBAA + SSA register promotion + DW8_HOT_ABI=1 dual-entry native ABI + _orig fallback
+    # 24. 5-domain TBAA + SSA register promotion + DW8_HOT_ABI=1 dual-entry native ABI + __imp__ / weak split
     #     sub esp, 8 (83 EC 08); mov eax, [esp+12] (8B 44 24 0C); mov [esp+4], eax (89 44 24 04);
     #     mov eax, [esp+4] (8B 44 24 04); add eax, 1 (83 C0 01); add esp, 8 (83 C4 08); ret (C3)
     hot_code = b"\x83\xec\x08\x8b\x44\x24\x0c\x89\x44\x24\x04\x8b\x44\x24\x04\x83\xc0\x01\x83\xc4\x08\xc3"
     lf_hot = DW8Lifter(None, 0x00400000, 0x00200000, enable_hot_abi=True)
     out_hot = lf_hot.lift_function(hot_code, 0x00401000)
-    assert "DW8_WEAK_SYM void L_00401000_orig(" in out_hot, out_hot
+    assert "static void _dw8_base_L_00401000(" in out_hot, out_hot
     assert "static uint32_t L_00401000_native(CPU * __restrict c, uint32_t _arg0)" in out_hot, out_hot
+    assert "void __imp__L_00401000(CPU * __restrict c)" in out_hot, out_hot
+    assert "__attribute__((weak, noinline)) void L_00401000(CPU * __restrict c)" in out_hot, out_hot
+    assert "_orig(" not in out_hot, out_hot
     assert "_lslot_m4" in out_hot, out_hot
     assert "rd32_stk(" in out_hot, out_hot
 
@@ -2279,14 +2316,16 @@ def selftest():
     )
     assert eli2 == eli and rlo2 == rlo and mk2 == mk and scc_stats["scc_count"] == 4, scc_stats
 
-    # 26. CRT overrides emit non-recursive L_*_orig scalar fallbacks
+    # 26. CRT overrides emit non-recursive __imp__L_* scalar fallbacks + weak, noinline L_* wrappers
     for crt_va in (0x005B1DD0, 0x005B3A90, 0x005B3910):
         crt_out = lf_hot.emit_function_ir(crt_va, crt_va, [], set(), {})
-        assert f"L_{crt_va:08X}_orig(" in crt_out, crt_out
-        orig_body = crt_out.split(f"void L_{crt_va:08X}(")[0]
-        assert "dw8_crt_native_" not in orig_body, orig_body
+        assert f"void __imp__L_{crt_va:08X}(" in crt_out, crt_out
+        assert f"__attribute__((weak, noinline)) void L_{crt_va:08X}(" in crt_out, crt_out
+        assert "_orig(" not in crt_out, crt_out
+        imp_body = crt_out.split(f"__attribute__((weak, noinline)) void L_{crt_va:08X}(")[0]
+        assert "dw8_crt_native_" not in imp_body, imp_body
 
-    print("[OK] dw8_lift.py selftest: all 26 ISA, LOCK, SIMD, SCC-EFLAGS, peephole, TBAA, SSA, HOT_ABI & CRT _orig assertions passed!")
+    print("[OK] dw8_lift.py selftest: all 26 ISA, LOCK, SIMD, SCC-EFLAGS, peephole, TBAA, SSA, HOT_ABI & __imp__/weak assertions passed!")
 
 
 def resolve_bind_range(pe, image_base):
@@ -2383,7 +2422,57 @@ def main():
         file=sys.stderr,
     )
 
-    all_bounds = load_bounds(args.funcs)
+    if os.path.isfile(args.funcs):
+        all_bounds = load_bounds(args.funcs)
+    else:
+        table_c = os.path.join(args.out_dir, "dw8_lifted_table.c")
+        if not os.path.isfile(table_c):
+            raise FileNotFoundError(f"Neither {args.funcs} nor {table_c} exists to seed function bounds")
+        with open(table_c, "r", encoding="utf-8") as tf:
+            seed_vas = sorted({int(m.group(1), 16) for m in re.finditer(r"\{\s*0x([0-9A-Fa-f]{8})u\s*,", tf.read())})
+        max_pc_by_va = {}
+        hdr_re = re.compile(
+            r"^(?:DW8_WEAK_SYM\s+|static\s+|__attribute__\(\([^)]*\)\)\s+)*"
+            r"(?:void|uint32_t)\s+(?:_dw8_base_|__imp__)?(L_[0-9A-Fa-f]{8})(?:_orig|_native)?\s*\("
+        )
+        pc_re = re.compile(r"/\*\s*([0-9A-Fa-f]{8})(?:\+([0-9A-Fa-f]{8}))?:")
+        for cpath in sorted(glob.glob(os.path.join(args.out_dir, "dw8_chunk_*.c"))):
+            cur_va = None
+            with open(cpath, "r", encoding="utf-8") as cf:
+                for raw_ln in cf:
+                    hm = hdr_re.match(raw_ln)
+                    if hm:
+                        cur_va = int(hm.group(1)[2:], 16)
+                        continue
+                    if raw_ln.startswith("}"):
+                        cur_va = None
+                        continue
+                    if cur_va is not None and "/*" in raw_ln:
+                        pm = pc_re.search(raw_ln)
+                        if pm:
+                            pc_val = int(pm.group(2) or pm.group(1), 16)
+                            prev_max = max_pc_by_va.get(cur_va, 0)
+                            if pc_val > prev_max:
+                                max_pc_by_va[cur_va] = pc_val
+        from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+        probe_md = Cs(CS_ARCH_X86, CS_MODE_32)
+        all_bounds = {}
+        for idx_va, sva in enumerate(seed_vas):
+            nxt_va = seed_vas[idx_va + 1] if idx_va + 1 < len(seed_vas) else args.text_end
+            max_cap = max(1, min(args.text_end, nxt_va) - sva)
+            mpc = max_pc_by_va.get(sva)
+            if mpc is not None and mpc >= sva:
+                ins_iter = probe_md.disasm(read_va(mpc, 15), mpc, count=1)
+                ins0 = next(ins_iter, None)
+                exact_sz = (mpc + (ins0.size if ins0 is not None else 1)) - sva
+                all_bounds[sva] = max(1, min(args.text_end - sva, exact_sz))
+            else:
+                all_bounds[sva] = max_cap
+        print(
+            f"[*] Seeded {len(all_bounds)} function bounds from {table_c} "
+            f"(exact chunk spans={len(max_pc_by_va)})",
+            file=sys.stderr,
+        )
     bind_lo, bind_hi = resolve_bind_range(pe, image_base)
 
     def is_bind(va):

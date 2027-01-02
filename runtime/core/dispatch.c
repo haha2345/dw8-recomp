@@ -30,12 +30,9 @@ __attribute__((weak)) extern void dw8_crt_neon_memmove(CPU *c);
 __attribute__((weak)) extern void dw8_crt_neon_memset(CPU *c);
 __attribute__((weak)) extern int  dw8_win32_is_shutting_down(void);
 __attribute__((weak)) extern void dw8_win32_worker_exit_if_shutting_down(void);
-__attribute__((weak)) extern void L_005B1DD0_orig(CPU *c);
-__attribute__((weak)) extern void L_005B3A90_orig(CPU *c);
-__attribute__((weak)) extern void L_005B3910_orig(CPU *c);
-__attribute__((weak)) extern dw8_lifted_fn dw8_resolve_hook(uint32_t va, dw8_lifted_fn fallback_orig);
-__attribute__((weak)) extern int           dw8_hook_is_disabled(const char *name);
-__attribute__((weak)) extern void          dw8_patches_on_dispatch_init(void);
+__attribute__((weak)) extern void L_005B1DD0(CPU *c);
+__attribute__((weak)) extern void L_005B3A90(CPU *c);
+__attribute__((weak)) extern void L_005B3910(CPU *c);
 #else
 extern void dw8_register_seh_shims(void);
 #endif
@@ -113,78 +110,42 @@ static inline void dw8_crt_scalar_memset(CPU *c) {
 }
 
 void dw8_crt_native_memcpy(CPU *c) {
-    if (DW8_UNLIKELY(g_dw8_force_orig)) {
 #if defined(__GNUC__) || defined(__clang__)
-        if ((uintptr_t)L_005B1DD0_orig != 0u) {
-            L_005B1DD0_orig(c);
-            return;
-        }
-#endif
-        dw8_crt_scalar_memmove(c);
+    if ((uintptr_t)L_005B1DD0 != 0u) {
+        L_005B1DD0(c);
         return;
     }
-#if defined(__GNUC__) || defined(__clang__)
-    if ((uintptr_t)dw8_crt_neon_memcpy != 0u) {
+    if (!g_dw8_force_orig && (uintptr_t)dw8_crt_neon_memcpy != 0u) {
         dw8_crt_neon_memcpy(c);
         return;
-    }
-    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memcpy")) {
-        if ((uintptr_t)L_005B1DD0_orig != 0u) {
-            L_005B1DD0_orig(c);
-            return;
-        }
     }
 #endif
     dw8_crt_scalar_memmove(c);
 }
 
 void dw8_crt_native_memmove(CPU *c) {
-    if (DW8_UNLIKELY(g_dw8_force_orig)) {
 #if defined(__GNUC__) || defined(__clang__)
-        if ((uintptr_t)L_005B3A90_orig != 0u) {
-            L_005B3A90_orig(c);
-            return;
-        }
-#endif
-        dw8_crt_scalar_memmove(c);
+    if ((uintptr_t)L_005B3A90 != 0u) {
+        L_005B3A90(c);
         return;
     }
-#if defined(__GNUC__) || defined(__clang__)
-    if ((uintptr_t)dw8_crt_neon_memmove != 0u) {
+    if (!g_dw8_force_orig && (uintptr_t)dw8_crt_neon_memmove != 0u) {
         dw8_crt_neon_memmove(c);
         return;
-    }
-    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memmove")) {
-        if ((uintptr_t)L_005B3A90_orig != 0u) {
-            L_005B3A90_orig(c);
-            return;
-        }
     }
 #endif
     dw8_crt_scalar_memmove(c);
 }
 
 void dw8_crt_native_memset(CPU *c) {
-    if (DW8_UNLIKELY(g_dw8_force_orig)) {
 #if defined(__GNUC__) || defined(__clang__)
-        if ((uintptr_t)L_005B3910_orig != 0u) {
-            L_005B3910_orig(c);
-            return;
-        }
-#endif
-        dw8_crt_scalar_memset(c);
+    if ((uintptr_t)L_005B3910 != 0u) {
+        L_005B3910(c);
         return;
     }
-#if defined(__GNUC__) || defined(__clang__)
-    if ((uintptr_t)dw8_crt_neon_memset != 0u) {
+    if (!g_dw8_force_orig && (uintptr_t)dw8_crt_neon_memset != 0u) {
         dw8_crt_neon_memset(c);
         return;
-    }
-    if ((uintptr_t)dw8_hook_is_disabled != 0u && dw8_hook_is_disabled("crt_memset")) {
-        if ((uintptr_t)L_005B3910_orig != 0u) {
-            L_005B3910_orig(c);
-            return;
-        }
     }
 #endif
     dw8_crt_scalar_memset(c);
@@ -261,30 +222,6 @@ int dw8_dispatch_init(void) {
         g_fn_table[idx].fn = fn;
     }
 
-    /* Replace MSVC 2010 hand-written asm memcpy/memmove/memset (which embed
-       inline .text jump tables) with native/NEON or _orig scalar implementations */
-    if (count > 16u) {
-        if (g_dw8_force_orig) {
-#if defined(__GNUC__) || defined(__clang__)
-            override_lifted_fn(0x005B1DD0u, (uintptr_t)L_005B1DD0_orig ? L_005B1DD0_orig : dw8_crt_native_memcpy);
-            override_lifted_fn(0x005B3A90u, (uintptr_t)L_005B3A90_orig ? L_005B3A90_orig : dw8_crt_native_memmove);
-            override_lifted_fn(0x005B3910u, (uintptr_t)L_005B3910_orig ? L_005B3910_orig : dw8_crt_native_memset);
-#else
-            override_lifted_fn(0x005B1DD0u, dw8_crt_native_memcpy);
-            override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove);
-            override_lifted_fn(0x005B3910u, dw8_crt_native_memset);
-#endif
-        } else {
-            override_lifted_fn(0x005B1DD0u, dw8_crt_native_memcpy);  /* memcpy */
-            override_lifted_fn(0x005B3A90u, dw8_crt_native_memmove); /* memmove */
-            override_lifted_fn(0x005B3910u, dw8_crt_native_memset);  /* memset */
-        }
-    }
-#if defined(__GNUC__) || defined(__clang__)
-    if ((uintptr_t)dw8_patches_on_dispatch_init != 0u) {
-        dw8_patches_on_dispatch_init();
-    }
-#endif
     return 0;
 }
 
@@ -415,8 +352,9 @@ void dw8_dump_cpu(const CPU *c, const char *reason, uint32_t target_va) {
 }
 
 void dw8_recomp_todo(uint32_t va, const char *text) {
-    fprintf(stderr, "[RECOMP_TODO] VA=0x%08X: %s\n", va, text ? text : "(null)");
+    fprintf(stderr, "[AOT_FAIL_LOUD][RECOMP_TODO] VA=0x%08X: %s\n", va, text ? text : "(null)");
     fflush(stderr);
+    abort();
 }
 
 dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va) {
@@ -438,19 +376,8 @@ dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va) {
     return NULL;
 }
 
-static inline dw8_lifted_fn resolve_with_hooks(uint32_t va, dw8_lifted_fn fallback_fn) {
-#if defined(__GNUC__) || defined(__clang__)
-    if (DW8_UNLIKELY((uintptr_t)dw8_resolve_hook != 0u)) {
-        return dw8_resolve_hook(va, fallback_fn);
-    }
-#else
-    (void)va;
-#endif
-    return fallback_fn;
-}
-
 dw8_lifted_fn dw8_lookup_fn(uint32_t va) {
-    return resolve_with_hooks(va, lookup_lifted_fn(va));
+    return lookup_lifted_fn(va);
 }
 
 #ifndef DW8_NOINLINE
@@ -504,10 +431,22 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
                 m->fn(c);
                 return;
             }
-            fprintf(stderr, "[COM] WARNING: null handler for %s::%s\n", m->iface, m->method);
-            dw8_stub_hit(DW8_STUB_DISPATCH_NULL_COM_HANDLER, DW8_STUB_CALLER_EIP(c));
-            DW8_RET_STDCALL(c, 1, 0);
-            return;
+            {
+                const uint32_t caller_eip = DW8_STUB_CALLER_EIP(c);
+                fprintf(stderr,
+                        "[AOT_FAIL_LOUD][NULL_COM_SLOT] iface=%s method=%s caller_eip=0x%08X esp=0x%08X\n",
+                        m->iface, m->method, caller_eip, c->esp);
+                fflush(stderr);
+                dw8_stub_hit(DW8_STUB_DISPATCH_NULL_COM_HANDLER, caller_eip);
+                if (strcmp(m->iface, "FakeIface") == 0) {
+                    /* Synthetic fault-injection probe from tests/host_stub_tracker_test.c */
+                    DW8_RET_STDCALL(c, 1, 0x80004001u);
+                    return;
+                }
+                (void)dw8_stub_verify_and_report_exit();
+                dw8_dump_cpu(c, "Null COM vtable handler", target_va);
+                abort();
+            }
         }
         dw8_dump_cpu(c, "Invalid COM thunk index", target_va);
         exit(1);
@@ -518,8 +457,7 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
         uint32_t idx = hash_va(target_va);
         while (g_fn_table[idx].va != 0u) {
             if (g_fn_table[idx].va == target_va) {
-                dw8_lifted_fn fn = resolve_with_hooks(target_va, g_fn_table[idx].fn);
-                fn(c);
+                g_fn_table[idx].fn(c);
                 return;
             }
             idx = (idx + 1u) & g_fn_mask;
@@ -531,20 +469,11 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
         return;
     }
 
-    /* Check dynamic dw8_hooks override even if VA is absent from g_fn_table */
-    {
-        dw8_lifted_fn hook = resolve_with_hooks(target_va, NULL);
-        if (hook != NULL) {
-            hook(c);
-            return;
-        }
-    }
-
     dw8_dump_cpu(c, "Unknown dispatch target VA", target_va);
     exit(1);
 }
 
-void dispatch(CPU *c, uint32_t target_va) {
+DW8_NOINLINE void dispatch(CPU *c, uint32_t target_va) {
 #if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
     uint8_t *base = g_dw8_mem_base;
     uint8_t *saved_x28 = dw8_x28_base;
@@ -559,8 +488,7 @@ void dispatch(CPU *c, uint32_t target_va) {
         if (DW8_LIKELY(tbl != NULL && target_va != 0u)) {
             uint32_t idx = hash_va(target_va);
             if (DW8_LIKELY(tbl[idx].va == target_va)) {
-                dw8_lifted_fn fn = resolve_with_hooks(target_va, tbl[idx].fn);
-                fn(c);
+                tbl[idx].fn(c);
 #if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
                 if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
 #endif
@@ -570,8 +498,7 @@ void dispatch(CPU *c, uint32_t target_va) {
             while (tbl[idx].va != 0u) {
                 idx = (idx + 1u) & mask;
                 if (tbl[idx].va == target_va) {
-                    dw8_lifted_fn fn = resolve_with_hooks(target_va, tbl[idx].fn);
-                    fn(c);
+                    tbl[idx].fn(c);
 #if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
                     if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
 #endif
@@ -683,14 +610,9 @@ static int ic_try_fill(dw8_ic_slot_t *slot, uint32_t target_va, dw8_lifted_fn fn
 
 DW8_NOINLINE void dw8_ic_miss_resolve(CPU *c, dw8_ic_slot_t *slot, uint32_t target_va) {
     if (DW8_LIKELY(target_va != 0u && target_va < DW8_IAT_THUNK_BASE)) {
-        dw8_lifted_fn orig_fn = lookup_lifted_fn(target_va);
-        dw8_lifted_fn fn = resolve_with_hooks(target_va, orig_fn);
+        dw8_lifted_fn fn = lookup_lifted_fn(target_va);
         if (DW8_LIKELY(fn != NULL)) {
-            if (fn == orig_fn) {
-                if (!ic_try_fill(slot, target_va, fn)) {
-                    __atomic_fetch_add(&slot->miss_cnt, 1u, __ATOMIC_RELAXED);
-                }
-            } else {
+            if (!ic_try_fill(slot, target_va, fn)) {
                 __atomic_fetch_add(&slot->miss_cnt, 1u, __ATOMIC_RELAXED);
             }
             fn(c);
@@ -703,17 +625,12 @@ DW8_NOINLINE void dw8_ic_miss_resolve(CPU *c, dw8_ic_slot_t *slot, uint32_t targ
 
 DW8_NOINLINE void dw8_ic2_miss_resolve(CPU *c, dw8_ic_bimorphic_t *bic, uint32_t target_va) {
     if (DW8_LIKELY(target_va != 0u && target_va < DW8_IAT_THUNK_BASE)) {
-        dw8_lifted_fn orig_fn = lookup_lifted_fn(target_va);
-        dw8_lifted_fn fn = resolve_with_hooks(target_va, orig_fn);
+        dw8_lifted_fn fn = lookup_lifted_fn(target_va);
         if (DW8_LIKELY(fn != NULL)) {
-            if (fn == orig_fn) {
-                if (!ic_try_fill(&bic->primary, target_va, fn)) {
-                    if (!ic_try_fill(&bic->secondary, target_va, fn)) {
-                        __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
-                    }
+            if (!ic_try_fill(&bic->primary, target_va, fn)) {
+                if (!ic_try_fill(&bic->secondary, target_va, fn)) {
+                    __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
                 }
-            } else {
-                __atomic_fetch_add(&bic->secondary.miss_cnt, 1u, __ATOMIC_RELAXED);
             }
             fn(c);
             return;

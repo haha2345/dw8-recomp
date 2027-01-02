@@ -1,28 +1,16 @@
 /*
  * runtime/hooks/dw8_hooks.c
  *
- * Signature/pattern scanner over guest .text/.rdata and Clean Hook registry
- * with DW8_FORCE_ORIG=1 / DW8_DISABLE_HOOK_<NAME>=1 fallback support.
+ * Signature/pattern scanner over guest .text/.rdata and environment-based
+ * DW8_FORCE_ORIG=1 / DW8_DISABLE_HOOK_<NAME>=1 bisection query helper.
  */
 #include "dw8_hooks.h"
+#include "../core/cpu.h"
 #include "../core/mem.h"
 
 #include <ctype.h>
-#include <pthread.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct {
-    char          name[64];
-    uint32_t      va;
-    dw8_lifted_fn hook_fn;
-    dw8_lifted_fn orig_fn;
-} dw8_hook_entry_t;
-
-static pthread_mutex_t  g_hooks_mtx = PTHREAD_MUTEX_INITIALIZER;
-static dw8_hook_entry_t g_hooks[DW8_MAX_HOOKS];
-static size_t           g_hook_count = 0;
 
 static int env_truthy(const char *val) {
     if (!val || !val[0]) return 0;
@@ -88,86 +76,4 @@ uint32_t dw8_pattern_scan(uint32_t start_va, uint32_t end_va,
         }
     }
     return 0u;
-}
-
-int dw8_register_hook(const char *name, uint32_t va,
-                      dw8_lifted_fn hook_fn, dw8_lifted_fn *out_orig) {
-    if (!name || !name[0] || va == 0u || !hook_fn) {
-        return -1;
-    }
-
-    pthread_mutex_lock(&g_hooks_mtx);
-
-    /* Update existing hook at same VA if already registered */
-    for (size_t i = 0; i < g_hook_count; ++i) {
-        if (g_hooks[i].va == va) {
-            dw8_lifted_fn prev = g_hooks[i].hook_fn;
-            if (out_orig) {
-                if (*out_orig == NULL) {
-                    *out_orig = prev;
-                } else {
-                    g_hooks[i].orig_fn = *out_orig;
-                }
-            }
-            snprintf(g_hooks[i].name, sizeof(g_hooks[i].name), "%s", name);
-            g_hooks[i].hook_fn = hook_fn;
-            if (g_hooks[i].orig_fn == NULL) {
-                g_hooks[i].orig_fn = prev;
-            }
-            pthread_mutex_unlock(&g_hooks_mtx);
-            return 0;
-        }
-    }
-
-    if (g_hook_count >= DW8_MAX_HOOKS) {
-        pthread_mutex_unlock(&g_hooks_mtx);
-        return -1;
-    }
-
-    dw8_hook_entry_t *ent = &g_hooks[g_hook_count++];
-    memset(ent, 0, sizeof(*ent));
-    snprintf(ent->name, sizeof(ent->name), "%s", name);
-    ent->va = va;
-    ent->hook_fn = hook_fn;
-    if (out_orig && *out_orig != NULL) {
-        ent->orig_fn = *out_orig;
-    }
-
-    pthread_mutex_unlock(&g_hooks_mtx);
-    return 0;
-}
-
-dw8_lifted_fn dw8_resolve_hook(uint32_t va, dw8_lifted_fn fallback_orig) {
-    if (va == 0u) {
-        return fallback_orig;
-    }
-
-    pthread_mutex_lock(&g_hooks_mtx);
-    dw8_lifted_fn resolved = fallback_orig;
-    for (size_t i = 0; i < g_hook_count; ++i) {
-        if (g_hooks[i].va == va) {
-            if (dw8_hook_is_disabled(g_hooks[i].name)) {
-                resolved = fallback_orig ? fallback_orig : g_hooks[i].orig_fn;
-            } else {
-                resolved = g_hooks[i].hook_fn;
-            }
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_hooks_mtx);
-    return resolved;
-}
-
-size_t dw8_hooks_count(void) {
-    pthread_mutex_lock(&g_hooks_mtx);
-    size_t n = g_hook_count;
-    pthread_mutex_unlock(&g_hooks_mtx);
-    return n;
-}
-
-void dw8_hooks_reset(void) {
-    pthread_mutex_lock(&g_hooks_mtx);
-    memset(g_hooks, 0, sizeof(g_hooks));
-    g_hook_count = 0;
-    pthread_mutex_unlock(&g_hooks_mtx);
 }

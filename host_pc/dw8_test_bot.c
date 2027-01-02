@@ -662,16 +662,11 @@ int dw8_cheat_apply_prep_slots(const dw8_mem_scan_symbol_table_t *symtab,
  * 5. In-Battle Cheats & Authentic `L_00901580` `force_victory()` Transition
  * ============================================================================ */
 
-__attribute__((weak)) extern void __real_L_00901580(CPU *c);
+__attribute__((weak)) extern void __imp__L_00901580(CPU *c);
 
 /* Host-only DW8_TEST_AUTOMATION defeat guard for `--bot-cheats invincible`:
- * In Free Mode patrol across arbitrary officer/stage pairings, off-screen allied
- * commanders or scripted escape/timer events can fire battle outcome opcode 0x136
- * (`L_00901580`, `[desc+4] != 2`) before the Combat Bot finishes its 900-960 frame
- * moveset cycle. While `DW8_CHEAT_INVINCIBLE` is active, ignore non-victory outcome
- * signals (`[desc+4] != 2`) so active combat continues cleanly until `force_victory()`
- * (or natural victory `[desc+4] == 2`). */
-__attribute__((used)) void __wrap_L_00901580(CPU *c) {
+ * Strong link-time override over weak lifted `L_00901580`, forwarding to `__imp__L_00901580`. */
+__attribute__((visibility("default"), used)) void L_00901580(CPU *c) {
     if ((g_cheat_mask & DW8_CHEAT_INVINCIBLE) != 0u && !g_stats.force_victory_triggered) {
         uint32_t desc_va = 0u, outcome = 0xFFFFFFFFu;
         if (dw8_mem_scan_safe_read(c->esp + 4u, 4u, &desc_va)) {
@@ -687,8 +682,8 @@ __attribute__((used)) void __wrap_L_00901580(CPU *c) {
             }
         }
     }
-    if ((uintptr_t)__real_L_00901580 != 0u) {
-        __real_L_00901580(c);
+    if ((uintptr_t)__imp__L_00901580 != 0u) {
+        __imp__L_00901580(c);
     }
 }
 

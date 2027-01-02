@@ -153,7 +153,6 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/d3d9_bridge/y700_glyphs.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_math.cpp"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3dx9_c_bridge.cpp"
-        "${DW8_REPO_ROOT}/patches/dw8/dw8_ui_keyconfig_patch.cpp"
         "${DW8_RUNTIME_DIR}/audio/xaudio2_shim.c"
         "${DW8_RUNTIME_DIR}/video/dshow_shim.c"
         "${DW8_RUNTIME_DIR}/input/dinput8_shim.c"
@@ -212,6 +211,37 @@ if(DW8_LINK_RUNTIME)
         target_include_directories(dw8_runtime PUBLIC "${DW8_FFMPEG_DIR}/include")
         target_link_libraries(dw8_runtime PUBLIC ${DW8_FFMPEG_LIBS})
     endif()
+
+    add_library(dw8_patches OBJECT
+        "${DW8_REPO_ROOT}/patches/dw8/dw8_ui_keyconfig_patch.cpp"
+        "${DW8_REPO_ROOT}/patches/dw8/dw8_crt_wpn_audio_patch.cpp"
+        "${DW8_REPO_ROOT}/patches/dw8/dw8_ktgl_engine_patch.cpp"
+    )
+    target_include_directories(dw8_patches PRIVATE
+        "${DW8_RUNTIME_DIR}/x86_librecomp"
+        "${DW8_RUNTIME_DIR}/core"
+        "${DW8_RUNTIME_DIR}/hooks"
+        "${DW8_RUNTIME_DIR}/win32"
+        "${DW8_RUNTIME_DIR}/d3d9_bridge"
+        "${DW8_RUNTIME_DIR}/ktgl_hook"
+        ${DW8_MOD_INCLUDE_DIRS}
+    )
+    target_compile_definitions(dw8_patches PRIVATE
+        DW8_USE_FIXED_X28=1
+        ${DW8_MOD_COMPILE_DEFS}
+    )
+    target_compile_options(dw8_patches PRIVATE
+        -O3
+        -fPIC
+        -fvisibility=hidden
+        -ffunction-sections
+        -fdata-sections
+        ${DW8_ARM64_ISA_FLAGS_LIST}
+        ${DW8_FIXED_X28_FLAG}
+        ${DW8_LTO_FLAGS}
+        -Wno-unused-parameter
+        -Wno-unused-function
+    )
 endif()
 
 # ---------------------------------------------------------------------------
@@ -282,10 +312,7 @@ target_link_libraries(dw8recomp PRIVATE
 
 if(DW8_LINK_RUNTIME)
     target_compile_definitions(dw8recomp PRIVATE DW8_LINK_RUNTIME=1)
-    target_link_options(dw8recomp PRIVATE
-        "-Wl,-u,dw8_patches_on_dispatch_init"
-        "-Wl,-u,dw8_key_config_format_override"
-    )
+    target_sources(dw8recomp PRIVATE $<TARGET_OBJECTS:dw8_patches>)
     target_link_libraries(dw8recomp PRIVATE dw8_runtime)
 endif()
 
@@ -294,18 +321,6 @@ if(DW8_LINK_LIFTED_ARCHIVE AND EXISTS "${DW8_LIFTED_ARCHIVE}")
     add_library(dw8_lifted_arm64 STATIC IMPORTED GLOBAL)
     set_target_properties(dw8_lifted_arm64 PROPERTIES
         IMPORTED_LOCATION "${DW8_LIFTED_ARCHIVE}"
-    )
-    target_link_options(dw8recomp PRIVATE
-        "-Wl,--wrap=L_008AEFA0"
-        "-Wl,--wrap=L_008B0500"
-        "-Wl,--wrap=L_0086BBF0"
-        "-Wl,--wrap=L_0086BAF0"
-        "-Wl,--wrap=L_0086BA50"
-        "-Wl,--wrap=L_0083B450"
-        "-Wl,--wrap=L_008B8410"
-        "-Wl,--wrap=L_008B8C00"
-        "-Wl,--wrap=L_0086BC90"
-        "-Wl,--wrap=L_008A89A0"
     )
     target_link_libraries(dw8recomp PRIVATE dw8_lifted_arm64)
 else()

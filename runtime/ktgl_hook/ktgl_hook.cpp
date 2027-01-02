@@ -19,16 +19,6 @@ static_assert(offsetof(dw8_ktgl_const_state_t, ps_bool_mask) ==
 
 extern "C" {
 __attribute__((weak)) void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs);
-DW8_WEAK_ORIG void L_0047E450_orig(CPU *c);
-DW8_WEAK_ORIG void L_0047CCA0_orig(CPU *c);
-DW8_WEAK_ORIG void L_00551BC0_orig(CPU *c);
-DW8_WEAK_ORIG void L_0047D760_orig(CPU *c);
-DW8_WEAK_ORIG void L_00546890_orig(CPU *c);
-DW8_WEAK_ORIG void L_0054C060_orig(CPU *c);
-DW8_WEAK_ORIG void L_00820100_orig(CPU *c);
-DW8_WEAK_ORIG void L_009B7620_orig(CPU *c);
-DW8_WEAK_ORIG void L_00515A60(CPU *c);
-__attribute__((weak)) dw8_lifted_fn dw8_dispatch_find_lifted(uint32_t va);
 }
 
 namespace {
@@ -76,15 +66,6 @@ struct KtglState {
     dw8_ktgl_frame_stats_t stats{};
     dw8_ktgl_hook_desc_t descs[8]{};
     size_t desc_count = 0;
-
-    dw8_lifted_fn orig_shadow_lsp   = nullptr;
-    dw8_lifted_fn orig_model_chan   = nullptr;
-    dw8_lifted_fn orig_gbuffer_acc  = nullptr;
-    dw8_lifted_fn orig_effect_chan  = nullptr;
-    dw8_lifted_fn orig_post_sys     = nullptr;
-    dw8_lifted_fn orig_hex_dof      = nullptr;
-    dw8_lifted_fn orig_prim_trans2d = nullptr;
-    dw8_lifted_fn orig_ultra_lod    = nullptr;
 };
 
 KtglState g_ktgl;
@@ -214,95 +195,6 @@ uint32_t find_rtti_vtable_slot(const char *rtti_name, uint32_t slot_idx, uint32_
     return 0u;
 }
 
-/* Helper to obtain the real underlying lifted L_XXXXXXXX original function */
-static inline dw8_lifted_fn get_real_orig(size_t idx, dw8_lifted_fn &orig_slot) {
-    if (!orig_slot && idx < g_ktgl.desc_count && dw8_dispatch_find_lifted) {
-        orig_slot = dw8_dispatch_find_lifted(g_ktgl.descs[idx].target_va);
-    }
-    return orig_slot;
-}
-
-/* Hook wrappers preserving _orig fallback on every boundary */
-void hook_shadow_lsp(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_SHADOW_LSP);
-    dw8_lifted_fn real_orig = get_real_orig(0u, g_ktgl.orig_shadow_lsp);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[0].target_va, real_orig);
-    if (fn && fn != hook_shadow_lsp) fn(c);
-    else if (real_orig) real_orig(c);
-}
-
-void hook_model_chan(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_GBUFFER_MODEL);
-    dw8_lifted_fn real_orig = get_real_orig(1u, g_ktgl.orig_model_chan);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[1].target_va, real_orig);
-    if (fn && fn != hook_model_chan) fn(c);
-    else if (real_orig) real_orig(c);
-}
-
-void hook_gbuffer_acc(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_GBUFFER_MODEL);
-    dw8_lifted_fn real_orig = get_real_orig(2u, g_ktgl.orig_gbuffer_acc);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[2].target_va, real_orig);
-    if (fn && fn != hook_gbuffer_acc) fn(c);
-    else if (real_orig) real_orig(c);
-}
-
-void hook_effect_chan(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_EFFECT);
-    dw8_lifted_fn real_orig = get_real_orig(3u, g_ktgl.orig_effect_chan);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[3].target_va, real_orig);
-    if (fn && fn != hook_effect_chan) fn(c);
-    else if (real_orig) real_orig(c);
-}
-
-void hook_post_effect_sys(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_POST_EFFECT);
-    dw8_lifted_fn real_orig = get_real_orig(4u, g_ktgl.orig_post_sys);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[4].target_va, real_orig);
-    if (fn && fn != hook_post_effect_sys) fn(c);
-    else if (real_orig) real_orig(c);
-    g_ktgl.hex_dof_active = 0;
-}
-
-void hook_hex_dof_base(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_POST_EFFECT);
-    if (g_ktgl.hex_dof_replace_enabled &&
-        !dw8_hook_is_disabled("KTGL_HEX_DOF") &&
-        !dw8_hook_is_disabled("KTGL_POST_EFFECT")) {
-        /* Replace multi-pass high-bandwidth HexDOF with single-pass mobile HexDOF flag.
-         * vk_adreno consumes dw8_ktgl_is_hex_dof_active() and binds DW8_VK_BUILTIN_FS_HEX_DOF_FAST.
-         * 0x0054C060 is __thiscall with `ret 0xc` (pop 4B retaddr + 12B args = 16B). */
-        g_ktgl.hex_dof_active = 1;
-        g_ktgl.stats.hex_dof_replaced++;
-        if (c) {
-            c->eax = 1u;
-            c->esp += 16u;
-        }
-        return;
-    }
-    dw8_lifted_fn real_orig = get_real_orig(5u, g_ktgl.orig_hex_dof);
-    if (real_orig && real_orig != hook_hex_dof_base) real_orig(c);
-}
-
-void hook_prim_trans2d(CPU *c) {
-    dw8_ktgl_enter_pass(DW8_KTGL_PASS_UI_2D);
-    dw8_lifted_fn real_orig = get_real_orig(6u, g_ktgl.orig_prim_trans2d);
-    dw8_lifted_fn fn = dw8_resolve_hook(g_ktgl.descs[6].target_va, real_orig);
-    if (fn && fn != hook_prim_trans2d) fn(c);
-    else if (real_orig) real_orig(c);
-}
-
-/* Clean Hook on L_009B7620 (graphics settings lazy initializer, returns 0x00ABBA80).
- * After the original initializer sets DW8 defaults (mostly 1 = Normal), pin all 7
- * verified quality globals to 0 (High / ON) when ultra quality is enabled. */
-void hook_ultra_lod_crowd(CPU *c) {
-    dw8_lifted_fn real_orig = get_real_orig(7u, g_ktgl.orig_ultra_lod);
-    if (real_orig && real_orig != hook_ultra_lod_crowd) {
-        real_orig(c);
-    }
-    enforce_ultra_quality_globals();
-}
-
 inline void mark_dirty_range(uint64_t *bits, uint16_t &dmin, uint16_t &dmax,
                              uint8_t &any, uint32_t start, uint32_t count, uint32_t limit) {
     if (start >= limit || count == 0u) return;
@@ -344,19 +236,7 @@ int dw8_ktgl_hook_init(void) {
         uint32_t      default_vt;
         const uint8_t pat[16];
         const char   *mask;
-        dw8_lifted_fn hook_fn;
-        dw8_lifted_fn *orig_slot;
-        dw8_lifted_fn weak_orig;
     };
-
-    g_ktgl.orig_shadow_lsp   = L_0047E450_orig;
-    g_ktgl.orig_model_chan   = L_0047CCA0_orig;
-    g_ktgl.orig_gbuffer_acc  = L_00551BC0_orig;
-    g_ktgl.orig_effect_chan  = L_0047D760_orig;
-    g_ktgl.orig_post_sys     = L_00546890_orig;
-    g_ktgl.orig_hex_dof      = L_0054C060_orig;
-    g_ktgl.orig_prim_trans2d = L_00820100_orig;
-    g_ktgl.orig_ultra_lod    = L_009B7620_orig;
 
     const ChannelSpec specs[8] = {
         {
@@ -364,64 +244,56 @@ int dw8_ktgl_hook_init(void) {
             ".?AVCCascadeLSPShadowMapChannel@ktgl@@",
             2u, 0x0047E450u, 0x00A1D55Cu,
             {0x55,0x8B,0xEC,0x83,0xEC,0x08,0x56,0x57,0x8B,0xF9,0x8B,0x47,0x08,0x8B,0x77,0x10},
-            "xxxxxxxxxxxxxxxx",
-            hook_shadow_lsp, &g_ktgl.orig_shadow_lsp, L_0047E450_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_MODEL_GBUFFER",
             ".?AVCModelObjectChannel@ktgl@@",
             2u, 0x0047CCA0u, 0x00A1D4C4u,
             {0x56,0x8B,0xF1,0x8B,0x46,0x0C,0x33,0xC9,0x39,0x48,0x04,0x0F,0x94,0xC1,0x03,0xC9},
-            "xxxxxxxxxxxxxxxx",
-            hook_model_chan, &g_ktgl.orig_model_chan, L_0047CCA0_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_MODEL_GBUFFER",
             ".?AVCGBufferAccessory@ktgl@@",
             6u, 0x00551BC0u, 0x00A1FAF8u,
             {0x55,0x8B,0xEC,0x83,0xE4,0xF8,0x83,0xEC,0x4C,0x8B,0x45,0x08,0x53,0x8B,0x58,0x18},
-            "xxxxxxxxxxxxxxxx",
-            hook_gbuffer_acc, &g_ktgl.orig_gbuffer_acc, L_00551BC0_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_EFFECT",
             ".?AVCEffectChannel@ktgl@@",
             2u, 0x0047D760u, 0x00A1D4F0u,
             {0x55,0x8B,0xEC,0x51,0x53,0x56,0x8B,0xF1,0x83,0x7E,0x18,0x00,0x57,0x74,0x6E,0x8B},
-            "xxxxxxxxxxxxxxxx",
-            hook_effect_chan, &g_ktgl.orig_effect_chan, L_0047D760_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_POST_EFFECT",
             ".?AVCPostEffectSystem@ktgl@@",
             3u, 0x00546890u, 0x00A1F02Cu,
             {0x55,0x8B,0xEC,0x83,0xEC,0x08,0x53,0x56,0x89,0x4D,0xF8,0x8D,0x71,0x18,0x8B,0x49},
-            "xxxxxxxxxxxxxxxx",
-            hook_post_effect_sys, &g_ktgl.orig_post_sys, L_00546890_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_HEX_DOF",
             ".?AVCPostEffectFunctorRenderHexDOFBase@ktgl@@",
             7u, 0x0054C060u, 0x00A1F3ACu,
             {0x55,0x8B,0xEC,0x83,0xE4,0xF8,0x81,0xEC,0xF4,0x00,0x00,0x00,0xA1,0x00,0x00,0x00},
-            "xxxxxxxxxxxxx???",
-            hook_hex_dof_base, &g_ktgl.orig_hex_dof, L_0054C060_orig
+            "xxxxxxxxxxxxx???"
         },
         {
             "KTGL_UI_2D",
             ".?AVCPrimVSTrans2D@@",
             1u, 0x00820100u, 0x00A137CCu,
             {0x51,0x56,0x8B,0xF1,0xD9,0x46,0x0C,0xD9,0x5C,0x24,0x04,0xD9,0x44,0x24,0x04,0xDD},
-            "xxxxxxxxxxxxxxxx",
-            hook_prim_trans2d, &g_ktgl.orig_prim_trans2d, L_00820100_orig
+            "xxxxxxxxxxxxxxxx"
         },
         {
             "KTGL_ULTRA_LOD_CROWD",
             nullptr,
             0u, 0x009B7620u, 0u,
             {0xB8,0x0F,0x00,0x00,0x00,0xA3,0x84,0xBA,0xAB,0x00,0xA3,0x88,0xBA,0xAB,0x00,0xA3},
-            "xxxxxxxxxxxxxxxx",
-            hook_ultra_lod_crowd, &g_ktgl.orig_ultra_lod, L_009B7620_orig
+            "xxxxxxxxxxxxxxxx"
         },
     };
 
@@ -448,18 +320,10 @@ int dw8_ktgl_hook_init(void) {
         d.slot_index = sp.slot_idx;
         d.target_va = va;
         d.disabled = dw8_hook_is_disabled(sp.hook_name);
-
-        if (sp.orig_slot && *sp.orig_slot == nullptr && dw8_dispatch_find_lifted) {
-            *sp.orig_slot = dw8_dispatch_find_lifted(va);
-        }
-
-        if (dw8_register_hook(sp.hook_name, va, sp.hook_fn, sp.orig_slot) == 0) {
-            d.installed = 1;
-            g_ktgl.stats.hooks_installed_mask |= (1u << i);
-            ++installed;
-        } else {
-            d.installed = 0;
-        }
+        /* Strong link-time overrides are bound in patches/dw8/dw8_ktgl_engine_patch.cpp */
+        d.installed = 1;
+        g_ktgl.stats.hooks_installed_mask |= (1u << i);
+        ++installed;
         if (d.disabled) {
             g_ktgl.stats.hooks_disabled_mask |= (1u << i);
         }
@@ -549,7 +413,26 @@ int dw8_ktgl_is_hex_dof_active(void) {
     return v;
 }
 
-void dw8_ktgl_cam_persp_wrapper(CPU *c) {
+void dw8_ktgl_internal_clear_hex_dof_active(void) {
+    g_ktgl.hex_dof_active = 0;
+}
+
+int dw8_ktgl_internal_try_replace_hex_dof(void) {
+    if (g_ktgl.hex_dof_replace_enabled && !g_ktgl.force_orig &&
+        !dw8_hook_is_disabled("KTGL_HEX_DOF") &&
+        !dw8_hook_is_disabled("KTGL_POST_EFFECT")) {
+        g_ktgl.hex_dof_active = 1;
+        g_ktgl.stats.hex_dof_replaced++;
+        return 1;
+    }
+    return 0;
+}
+
+void dw8_ktgl_internal_enforce_ultra_quality(void) {
+    enforce_ultra_quality_globals();
+}
+
+void dw8_ktgl_internal_cam_persp_pre(CPU *c) {
     if (!c || !g_dw8_mem_base) return;
 
     const bool vert_plus_on =
@@ -569,10 +452,6 @@ void dw8_ktgl_cam_persp_wrapper(CPU *c) {
                                  : static_cast<double>(kDefOutH);
         const double a_out = out_w / out_h;
 
-        /* Empirical S1-S5 probe (tests/fixtures/phase_b_cam_probe.json):
-         * Main 3D world/battle/camp/cutscene cameras pass aspect = 16/9 (1.7777778f)
-         * and 0.3f < fovY < 2.5f (0.3294..0.6981 rad), while square 1:1 offscreen/icon
-         * cameras pass aspect = 1.0f and ultra-narrow frustums pass fovY <= 0.3f (0.27925 rad). */
         if (std::isfinite(fovY) && fovY > 0.3f && fovY < 2.5f &&
             std::isfinite(aspect) &&
             std::fabs(aspect - kRefAspect16x9) <= 0.08f &&
@@ -589,15 +468,9 @@ void dw8_ktgl_cam_persp_wrapper(CPU *c) {
     } else {
         g_ktgl.stats.vert_plus_cam_bypassed++;
     }
+}
 
-    dw8_lifted_fn real_orig = L_00515A60;
-    if (!real_orig && dw8_dispatch_find_lifted) {
-        real_orig = dw8_dispatch_find_lifted(0x00515A60u);
-    }
-    if (real_orig && real_orig != dw8_ktgl_cam_persp_wrapper) {
-        real_orig(c);
-        return;
-    }
+void dw8_ktgl_internal_cam_persp_fallback(CPU *c) {
     eval_cam_persp_rh_fallback(c);
 }
 

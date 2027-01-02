@@ -65,7 +65,12 @@ set(DW8_RUNTIME_C_SOURCES
 set(DW8_RUNTIME_CXX_SOURCES
     runtime/d3d9_bridge/d3dx9_math.cpp
     runtime/d3d9_bridge/d3dx9_c_bridge.cpp
+)
+
+set(DW8_PATCHES_CXX_SOURCES
     patches/dw8/dw8_ui_keyconfig_patch.cpp
+    patches/dw8/dw8_crt_wpn_audio_patch.cpp
+    patches/dw8/dw8_ktgl_engine_patch.cpp
 )
 
 # Optional per-milestone modular fragments (M1..M4 register additional sources/includes/libs)
@@ -96,6 +101,7 @@ target_include_directories(dw8_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge/sal_compat"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DirectXMath/Inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dxvk/include/vulkan/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/audio"
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/input"
     ${DW8_MOD_INCLUDE_DIRS}
@@ -161,10 +167,42 @@ target_compile_options(dw8_runtime PRIVATE
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 target_link_libraries(dw8_runtime PUBLIC Threads::Threads m dl ZLIB::ZLIB ${DW8_MOD_LINK_LIBS})
-target_link_options(dw8_runtime PUBLIC
-    "-Wl,-u,dw8_patches_on_dispatch_init"
-    "-Wl,-u,dw8_key_config_format_override"
+
+add_library(dw8_patches OBJECT ${DW8_PATCHES_CXX_SOURCES})
+target_include_directories(dw8_patches PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/x86_librecomp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hooks"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/d3d9_bridge"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/ktgl_hook"
+    ${DW8_MOD_INCLUDE_DIRS}
 )
+target_compile_definitions(dw8_patches PRIVATE
+    DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
+    ${DW8_MOD_COMPILE_DEFS}
+)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    target_compile_definitions(dw8_patches PRIVATE DW8_USE_FIXED_X28=1)
+endif()
+target_compile_options(dw8_patches PRIVATE
+    -O3
+    -g
+    -ffunction-sections
+    -fdata-sections
+    ${DW8_TARGET_ARCH_FLAGS}
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+enable_testing()
+add_executable(test_x86_function tests/test_x86_function.cpp)
+target_include_directories(test_x86_function PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/x86_librecomp"
+)
+target_compile_options(test_x86_function PRIVATE -O2 -Wall -Wextra -Werror)
+add_test(NAME test_x86_function COMMAND test_x86_function)
 
 if(DW8_BUILD_HOST_PC)
     set(_DW8_HOST_DET_SRCS "")
@@ -178,7 +216,12 @@ if(DW8_BUILD_HOST_PC)
         )
     endif()
 
-    add_executable(smoke_test host_pc/smoke_test.c ${_DW8_HOST_DET_SRCS})
+    add_executable(smoke_test
+        host_pc/smoke_test.c
+        ${_DW8_HOST_DET_SRCS}
+        $<TARGET_OBJECTS:dw8_patches>
+        patches/dw8/dw8_standalone_imp_stubs.cpp
+    )
     target_compile_definitions(smoke_test PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
     target_compile_options(smoke_test PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
     target_link_options(smoke_test PRIVATE "-Wl,--gc-sections")
@@ -186,20 +229,14 @@ if(DW8_BUILD_HOST_PC)
 
     set(DW8_LIFTED_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/build/lifted/libdw8_lifted.a")
     if(DW8_LINK_LIFTED AND EXISTS "${DW8_LIFTED_ARCHIVE}")
-        set(_DW8_WPN_WRAP_OPTS
-            "-Wl,--wrap=L_008AEFA0" "-Wl,--wrap=L_008B0500"
-            "-Wl,--wrap=L_0086BBF0" "-Wl,--wrap=L_0086BAF0"
-            "-Wl,--wrap=L_0086BA50" "-Wl,--wrap=L_0083B450"
-            "-Wl,--wrap=L_008B8410" "-Wl,--wrap=L_008B8C00"
-            "-Wl,--wrap=L_0086BC90" "-Wl,--wrap=L_008A89A0"
+        add_executable(dw8_host
+            host_pc/main.c
+            ${_DW8_HOST_DET_SRCS}
+            $<TARGET_OBJECTS:dw8_patches>
         )
-        if(_DW8_TEST_AUTOMATION_INT)
-            list(APPEND _DW8_WPN_WRAP_OPTS "-Wl,--wrap=L_00901580")
-        endif()
-        add_executable(dw8_host host_pc/main.c ${_DW8_HOST_DET_SRCS})
         target_compile_definitions(dw8_host PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
         target_compile_options(dw8_host PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra)
-        target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic" ${_DW8_WPN_WRAP_OPTS})
+        target_link_options(dw8_host PRIVATE "-Wl,--gc-sections" "-rdynamic")
         target_link_libraries(dw8_host PRIVATE "${DW8_LIFTED_ARCHIVE}" dw8_runtime dw8_debug_obs)
 
         set(DW8_DXVK_X64_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/dxvk_native_x64")
@@ -232,6 +269,7 @@ if(DW8_BUILD_HOST_PC)
             add_executable(dw8_host_full
                 host_pc/main.c
                 ${_DW8_HOST_DET_SRCS}
+                $<TARGET_OBJECTS:dw8_patches>
                 ${DW8_RUNTIME_C_SOURCES}
                 ${DW8_RUNTIME_CXX_SOURCES}
                 ${DW8_MOD_RUNTIME_SOURCES}
@@ -263,8 +301,7 @@ if(DW8_BUILD_HOST_PC)
                 ${DW8_MOD_INCLUDE_DIRS}
             )
             target_compile_options(dw8_host_full PRIVATE -O3 -g -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-            target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib"
-                ${_DW8_WPN_WRAP_OPTS})
+            target_link_options(dw8_host_full PRIVATE "-Wl,--gc-sections" "-rdynamic" "-Wl,-rpath,${DW8_DXVK_X64_DIR}/lib")
             target_link_libraries(dw8_host_full PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
                 dw8_debug_obs
@@ -284,6 +321,7 @@ if(DW8_BUILD_HOST_PC)
             add_executable(dw8_host_y700
                 host_pc/main.c
                 ${_DW8_HOST_DET_SRCS}
+                $<TARGET_OBJECTS:dw8_patches>
                 ${DW8_RUNTIME_C_SOURCES}
                 ${DW8_RUNTIME_CXX_SOURCES}
                 ${DW8_MOD_RUNTIME_SOURCES}
@@ -315,7 +353,6 @@ if(DW8_BUILD_HOST_PC)
             )
             target_compile_options(dw8_host_y700 PRIVATE -O3 -g -funsigned-char -ffunction-sections -fdata-sections ${DW8_TARGET_ARCH_FLAGS} -Wall -Wextra -Wno-unused-parameter)
             target_link_options(dw8_host_y700 PRIVATE "-Wl,--gc-sections" "-rdynamic"
-                ${_DW8_WPN_WRAP_OPTS}
                 "-Wl,-u,dw8_atomic_write_file"
                 "-Wl,-u,dw8_android_acquire_window_for_present"
                 "-Wl,-u,dw8_watchdog_heartbeat"
