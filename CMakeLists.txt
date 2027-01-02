@@ -428,13 +428,50 @@ if(DW8_BUILD_HOST_PC)
                 dl
             )
 
-            # Y700 production-stack simulator (vk_adreno + thin RHI + ktgl_hook + FAudio + SDL2 + FFmpeg, NO dxvk-native)
+            # Host vk_adreno native target (w32_modern_y700 isolated without -ffixed-x28/cpu.h + x86_librecomp + dw8_patches)
+            add_library(w32_modern_y700 STATIC
+                ${DW8_W32_MODERN_CORE_SOURCES}
+                ${DW8_W32_MODERN_VK_SOURCES}
+            )
+            target_compile_definitions(w32_modern_y700 PRIVATE
+                DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
+                DW8_ENABLE_FAUDIO=1
+                DW8_ENABLE_SDL2=1
+                DW8_ENABLE_VK_ADRENO=1
+                DW8_M2_MEMORY_GOV=1
+                DW8_M2_STREAM_POOL_MIB=640
+                DW8_M2_ORYON_PERF_MASK=0x1E
+                DW8_HAVE_Y700_SCHED=1
+                DW8_HAVE_Y700_TELEMETRY=1
+            )
+            target_include_directories(w32_modern_y700 PRIVATE
+                "${DW8_REPO_ROOT}/runtime/w32_modern"
+                "${DW8_REPO_ROOT}/runtime/w32_modern/rhi"
+                "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv"
+                "${DW8_REPO_ROOT}/runtime/w32_modern/audio"
+                "${DW8_REPO_ROOT}/runtime/win32"
+                "${DW8_REPO_ROOT}/runtime/d3d9_bridge"
+                "${DW8_REPO_ROOT}/runtime/sched"
+                "${DW8_REPO_ROOT}/runtime/vk_adreno"
+                "${DW8_REPO_ROOT}/tools/shader_lift"
+                "${DW8_REPO_ROOT}/third_party/dxvk/include/vulkan/include"
+                "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
+                "${DW8_REPO_ROOT}/third_party/FAudio/include"
+                "${DW8_REPO_ROOT}/runtime/audio"
+                "${DW8_REPO_ROOT}/runtime/input"
+                ${SDL2_INCLUDE_DIRS}
+            )
+            target_compile_options(w32_modern_y700 PRIVATE
+                -O3 -g -funsigned-char -ffunction-sections -fdata-sections
+                ${DW8_TARGET_ARCH_BASE_FLAGS}
+                -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+            )
+            target_link_libraries(w32_modern_y700 PUBLIC dw8_debug_obs)
+
             add_executable(dw8_host_y700
                 host_pc/main.c
                 ${_DW8_HOST_DET_SRCS}
                 $<TARGET_OBJECTS:dw8_patches>
-                ${DW8_W32_MODERN_CORE_SOURCES}
-                ${DW8_W32_MODERN_VK_SOURCES}
                 ${DW8_X86_LIBRECOMP_SOURCES}
             )
             target_compile_definitions(dw8_host_y700 PRIVATE
@@ -453,7 +490,6 @@ if(DW8_BUILD_HOST_PC)
             target_include_directories(dw8_host_y700 PRIVATE
                 "${DW8_REPO_ROOT}/runtime/w32_modern"
                 "${DW8_REPO_ROOT}/runtime/w32_modern/rhi"
-                "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv"
                 "${DW8_REPO_ROOT}/runtime/w32_modern/audio"
                 "${DW8_REPO_ROOT}/runtime/x86_librecomp"
                 "${DW8_REPO_ROOT}/runtime/core"
@@ -464,10 +500,7 @@ if(DW8_BUILD_HOST_PC)
                 "${DW8_REPO_ROOT}/runtime/sched"
                 "${DW8_REPO_ROOT}/runtime/ktgl_hook"
                 "${DW8_REPO_ROOT}/runtime/vk_adreno"
-                "${DW8_REPO_ROOT}/tools/shader_lift"
                 "${DW8_REPO_ROOT}/third_party/DirectXMath/Inc"
-                "${DW8_REPO_ROOT}/third_party/dxvk/include/vulkan/include"
-                "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
                 "${DW8_REPO_ROOT}/third_party/FAudio/include"
                 "${DW8_REPO_ROOT}/runtime/audio"
                 "${DW8_REPO_ROOT}/runtime/input"
@@ -484,6 +517,7 @@ if(DW8_BUILD_HOST_PC)
                 "-Wl,-u,dw8_w32_rhi_self_check")
             target_link_libraries(dw8_host_y700 PRIVATE
                 "${DW8_LIFTED_ARCHIVE}"
+                w32_modern_y700
                 dw8_debug_obs
                 "${DW8_FAUDIO_X64_LIB}"
                 ${_DW8_HOST_FFMPEG_LIBS}

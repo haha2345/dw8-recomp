@@ -52,7 +52,6 @@
 #include <android/native_window.h>
 #endif
 
-#include "../core/dw8_abi.h"
 #include "../win32/atomic_file.h"
 
 extern "C" {
@@ -869,9 +868,7 @@ extern "C" int dw8_vk_run_device_facts_probe(void *native_window,
     /* Load Vulkan loader */
 #ifdef __ANDROID__
     if (dw8_android_get_vk_instance_proc_addr) {
-        DW8_X28_ENTER_HOST();
         c.gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dw8_android_get_vk_instance_proc_addr());
-        DW8_X28_EXIT_HOST();
     }
 #endif
     if (!c.gipa) {

@@ -238,6 +238,8 @@ typedef struct dw8_rhi_engine_callbacks {
     const dw8_rhi_shader_const_view_t *(*get_const_state)(void);
     int  (*coalesce_dirty_constants)(uint32_t *out_vs_min, uint32_t *out_vs_count,
                                      uint32_t *out_ps_min, uint32_t *out_ps_count);
+    int  (*read_frame_step_state)(uint32_t *out_step_val, uint32_t *out_cutscene_val);
+    void (*write_frame_step_state)(uint32_t next_step_val);
 } dw8_rhi_engine_callbacks_t;
 
 void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs);

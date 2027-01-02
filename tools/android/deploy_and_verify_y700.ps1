@@ -4,24 +4,28 @@
 One-click Lenovo Legion Y700 Gen 5 (TB323FU) deployment & hardware acceptance suite.
 
 .DESCRIPTION
-1. Verifies adb connection to Y700 Gen 5 (arm64-v8a / TB323FU).
-2. Pushes/mounts external DW8 assets (Launch.exe, LINKDATA.IDX, LINKDATA0..3.BIN,
-   RES/ without H*.bin, DW8_DLC_00..03.dpk, and dw8_save/TecmoKoei) to /sdcard/DW8.
-3. Installs build/android_arm64/dw8-recomp-y700.apk and grants MANAGE_EXTERNAL_STORAGE.
-4. Runs live gameplay + lock-screen / background swapchain hot-recovery stress test.
-5. Parses logcat + on-device sysfs telemetry and asserts:
-   - VK_GOOGLE_display_timing 120 Hz 2:1 lock -> 60.0 FPS (+/-0.5)
-   - P99 frame time < 17.5 ms
-   - pso_misses == 0
-   - Heavy-scene total device power < 7.0 W
-   - Battery < 36.0 C, Skin < 40.0 C
-   - Swapchain hot-recovery < 20.0 ms
+1. Runs binary SPIR-V LRZ & pure-FP32 preflight gate via aot_harness.py --scan-spv.
+2. Verifies adb connection to Y700 Gen 5 (arm64-v8a / TB323FU).
+3. Pushes/mounts external DW8 assets (Launch.exe, LINKDATA.IDX, LINKDATA0..3.BIN,
+   full RES/ including all 47 H*.bin HD FMVs, DW8_DLC_00..03.dpk) to /sdcard/DW8,
+   and initializes isolated QA save vault /sdcard/DW8/qa_sandbox (leaving user
+   saves in /sdcard/DW8/dw8_save untouched).
+4. Installs build/android_arm64/dw8-recomp-y700.apk and grants MANAGE_EXTERNAL_STORAGE.
+5. Runs live gameplay in isolated qa_sandbox + lock-screen / background swapchain
+   hot-recovery stress test, scans any dumped on-device .spv via aot_harness.py --scan-spv,
+   and asserts telemetry (FPS 60.0 +/-0.5, P99 < 17.5 ms, VUID == 0, high_risk_hits == 0,
+   power < 7.0 W, Battery < 36.0 C, Skin < 40.0 C, hot_recovery_ms < 20.0 ms).
 #>
 [CmdletBinding()]
 param(
     [string]$GameDir = "D:\BaiduNetdiskDownload\wushuang7\DW8_RP6_Test\DW8",
     [string]$ApkPath = "",
     [string]$RemoteDir = "/sdcard/DW8",
+    [string]$QaSandboxDir = "",
+    [string]$SpvDir = "",
+    [string]$AllowTexkill = "sm3_ps_source_texkill",
+    [string]$AotHarnessPath = "",
+    [switch]$Stage1ColdPso,
     [int]$DurationSec = 45,
     [switch]$SkipPush,
     [switch]$ForcePush,
@@ -41,6 +45,39 @@ if (-not (Test-Path $GameDir)) {
     if (Test-Path $FallbackDir) { $GameDir = $FallbackDir }
 }
 
+if ([string]::IsNullOrWhiteSpace($QaSandboxDir)) {
+    $QaSandboxDir = ($RemoteDir.TrimEnd('/')) + "/qa_sandbox"
+}
+if ([string]::IsNullOrWhiteSpace($AotHarnessPath)) {
+    $AotHarnessPath = Join-Path (Split-Path -Parent $RepoRoot) "aot-skills\harness\aot_harness.py"
+}
+
+function Invoke-SpvLrzFp32Gate {
+    param([string]$TargetSpvDir = "")
+    if (-not (Test-Path $AotHarnessPath)) {
+        throw "aot_harness.py not found at $AotHarnessPath"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetSpvDir)) {
+        Write-Host "[SPV-GATE] Scanning SPIR-V directory via aot_harness.py --scan-spv: $TargetSpvDir"
+        if (-not [string]::IsNullOrWhiteSpace($AllowTexkill)) {
+            & python $AotHarnessPath --scan-spv $TargetSpvDir --allow-texkill $AllowTexkill
+        } else {
+            & python $AotHarnessPath --scan-spv $TargetSpvDir
+        }
+        if ($LASTEXITCODE -ne 0) { throw "aot_harness.py --scan-spv failed on $TargetSpvDir" }
+        return
+    }
+    if (Get-Command wsl -ErrorAction SilentlyContinue) {
+        $wslRepo = (& wsl wslpath -a ($RepoRoot -replace '\\','/')).Trim()
+        $wslHarness = (& wsl wslpath -a ($AotHarnessPath -replace '\\','/')).Trim()
+        Write-Host "[SPV-GATE] Dumping & scanning 19 LRZ/FP32 SPIR-V fixtures via WSL2 + aot_harness.py --scan-spv..."
+        & wsl -e bash "$wslRepo/tools/android/deploy_and_verify_y700.sh" --spv-gate-only --aot-harness "$wslHarness"
+        if ($LASTEXITCODE -ne 0) { throw "SPIR-V LRZ/FP32 fixture gate failed" }
+    } else {
+        throw "SpvDir not provided and WSL unavailable to generate SPIR-V fixtures"
+    }
+}
+
 function Parse-And-AssertTelemetry {
     param(
         [string[]]$LogLines,
@@ -57,6 +94,7 @@ function Parse-And-AssertTelemetry {
     $skinVals = New-Object System.Collections.Generic.List[double]
     $recovVals = New-Object System.Collections.Generic.List[double]
     $vuidVals = New-Object System.Collections.Generic.List[long]
+    $hrVals = New-Object System.Collections.Generic.List[long]
 
     foreach ($line in $LogLines) {
         if ($line -match '(?:fps|FPS)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)') {
@@ -70,6 +108,9 @@ function Parse-And-AssertTelemetry {
         }
         if ($line -match '(?:vuid_errors|vuid)\s*[:=]\s*([0-9]+)') {
             $vuidVals.Add([long]$Matches[1])
+        }
+        if ($line -match 'high_risk_hits\s*[:=]\s*([0-9]+)') {
+            $hrVals.Add([long]$Matches[1])
         }
         if ($line -match 'power_w\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)') {
             $pwrVals.Add([double]$Matches[1])
@@ -120,11 +161,14 @@ function Parse-And-AssertTelemetry {
     }
 
     if ($psoMissVals.Count -eq 0) {
-        $failures.Add("Missing pso_misses telemetry in logcat (expected pso_misses == 0)")
+        if (-not $Stage1ColdPso) {
+            $failures.Add("Missing pso_misses telemetry in logcat (expected pso_misses == 0)")
+        }
     } else {
         $maxMiss = ($psoMissVals | Measure-Object -Maximum).Maximum
-        Write-Host ("[METRIC] PSO misses:      {0} (limit == 0)" -f $maxMiss)
-        if ($maxMiss -ne 0) {
+        $lbl = if ($Stage1ColdPso) { "stage1 cold allowed" } else { "limit == 0" }
+        Write-Host ("[METRIC] PSO misses:      {0} ({1})" -f $maxMiss, $lbl)
+        if (-not $Stage1ColdPso -and $maxMiss -ne 0) {
             $failures.Add("pso_misses == $maxMiss (expected 0)")
         }
     }
@@ -134,6 +178,14 @@ function Parse-And-AssertTelemetry {
         Write-Host ("[METRIC] VUID errors:     {0} (limit == 0)" -f $maxVuid)
         if ($maxVuid -ne 0) {
             $failures.Add("vuid_errors == $maxVuid (expected 0)")
+        }
+    }
+
+    if ($hrVals.Count -gt 0) {
+        $maxHr = ($hrVals | Measure-Object -Maximum).Maximum
+        Write-Host ("[METRIC] High-risk stubs: {0} (limit == 0)" -f $maxHr)
+        if ($maxHr -ne 0) {
+            $failures.Add("high_risk_hits == $maxHr (expected 0)")
         }
     }
 
@@ -195,12 +247,14 @@ if (-not [string]::IsNullOrWhiteSpace($LogcatFile)) {
 
 if ($DryRun) {
     Write-Host "=== DW8-Recomp Y700 Deploy & Verify (DRY RUN) ==="
-    Write-Host "RepoRoot:  $RepoRoot"
-    Write-Host "ApkPath:   $ApkPath (exists=$(Test-Path $ApkPath))"
-    Write-Host "GameDir:   $GameDir (exists=$(Test-Path $GameDir))"
-    Write-Host "RemoteDir: $RemoteDir"
+    Write-Host "RepoRoot:     $RepoRoot"
+    Write-Host "ApkPath:      $ApkPath (exists=$(Test-Path $ApkPath))"
+    Write-Host "GameDir:      $GameDir (exists=$(Test-Path $GameDir))"
+    Write-Host "RemoteDir:    $RemoteDir"
+    Write-Host "QaSandboxDir: $QaSandboxDir (user dw8_save strictly isolated)"
+    Invoke-SpvLrzFp32Gate -TargetSpvDir $SpvDir
     $sampleLog = @(
-        "I/DW8JNI  ( 1000): fps=60.0 p99_ms=14.20 pso_misses=0 vuid_errors=0 Pwr=5.85W power_w=5.85 Bat=33.4C bat_c=33.4 Skin=37.2C skin_c=37.2 hot_recovery_ms=11.40 frames=1800",
+        "I/DW8JNI  ( 1000): fps=60.0 p99_ms=14.20 pso_misses=0 vuid_errors=0 high_risk_hits=0 Pwr=5.85W power_w=5.85 Bat=33.4C bat_c=33.4 Skin=37.2C skin_c=37.2 hot_recovery_ms=11.40 frames=1800",
         "I/DW8Vk   ( 1000): frame=1800 fps=60.00 p99_ms=14.10 pso_misses=0 hot_recovery_ms=11.40 vuid=0",
         "I/DW8Sched( 1000): fps=60.0 p99_ms=14.20 frames=1800 target_ns=13333333 actual_ns=13200000",
         "I/DW8Telemetry( 1000): Pwr=5.85W power_w=5.85 Bat=33.4C bat_c=33.4 Skin=37.2C skin_c=37.2 SoC=58.0C gpu=Adreno840v2 busy=62% (Bypass) gov=NORMAL pe=1 fdm=0 drs=0",
@@ -209,6 +263,8 @@ if ($DryRun) {
     Parse-And-AssertTelemetry -LogLines $sampleLog
     exit 0
 }
+
+Invoke-SpvLrzFp32Gate -TargetSpvDir $SpvDir
 
 if (-not (Test-Path $ApkPath)) {
     throw "APK not found at $ApkPath. Run tools/android/build_apk.sh first."
@@ -232,13 +288,13 @@ if ($model -notmatch "TB323FU|Y700") {
     Write-Warning "Connected device model '$model' is not TB323FU (Legion Y700 Gen 5)."
 }
 
-# 1. Push / mount external game data (RES without H*.bin, DLC .dpk, dw8_save/TecmoKoei)
+# 1. Push / mount external game data (full RES/ including all 47 H*.bin, DLC .dpk) + initialize isolated QA sandbox
 if (-not $SkipPush) {
     if (-not (Test-Path $GameDir)) {
         throw "Game directory not found: $GameDir"
     }
-    Write-Host "[1/5] Syncing external DW8 assets to $RemoteDir ..."
-    & adb shell "mkdir -p '$RemoteDir/RES' '$RemoteDir/dw8_save/TecmoKoei'" | Out-Null
+    Write-Host "[1/5] Syncing external DW8 assets to $RemoteDir (isolated QA vault: $QaSandboxDir) ..."
+    & adb shell "mkdir -p '$RemoteDir/RES'" | Out-Null
 
     $coreFiles = @("Launch.exe", "LINKDATA.IDX", "LINKDATA0.BIN", "LINKDATA1.BIN", "LINKDATA2.BIN", "LINKDATA3.BIN")
     foreach ($f in $coreFiles) {
@@ -262,33 +318,30 @@ if (-not $SkipPush) {
         }
     }
 
-    # Push RES/ excluding H*.bin (forces M*.bin SD movie fallback)
+    # Push full RES/ including all 47 H*.bin HD FMVs (D-01 Option B: NEVER strip H*.bin)
     $resDir = Join-Path $GameDir "RES"
     if (Test-Path $resDir) {
         $remResCnt = [int]((& adb shell "ls '$RemoteDir/RES' 2>/dev/null | wc -l" | Out-String).Trim())
-        if ($ForcePush -or $remResCnt -lt 200) {
-            $stageRes = Join-Path $env:TEMP "dw8_y700_res_stage"
-            if (Test-Path $stageRes) { Remove-Item -Recurse -Force $stageRes }
-            New-Item -ItemType Directory -Path $stageRes | Out-Null
-            Get-ChildItem -Path $resDir -File | Where-Object { $_.Name -notlike "H*.bin" } | ForEach-Object {
-                Copy-Item $_.FullName -Destination (Join-Path $stageRes $_.Name)
-            }
-            Write-Host "  Pushing RES/ (excluding H*.bin for M*.bin SD fallback)..."
-            & adb push "$stageRes/." "$RemoteDir/RES/" | Out-Null
-            Remove-Item -Recurse -Force $stageRes
+        $hasH0 = (& adb shell "[ -f '$RemoteDir/RES/H00000.bin' ] && echo 1 || echo 0" | Out-String).Trim()
+        if ($ForcePush -or $remResCnt -lt 240 -or $hasH0 -ne "1") {
+            Write-Host "  Pushing full RES/ (including all 47 H*.bin HD FMVs)..."
+            & adb push "$resDir/." "$RemoteDir/RES/" | Out-Null
         } else {
-            Write-Host "  RES/ already populated on device ($remResCnt files); skipping push."
+            Write-Host "  RES/ already populated on device ($remResCnt files, H00000.bin present); skipping push."
         }
     }
 
-    # Push dw8_save/TecmoKoei
+    # Initialize isolated QA save vault (M-09: never touch $RemoteDir/dw8_save)
+    Write-Host "  Initializing isolated QA save vault at $QaSandboxDir (leaving $RemoteDir/dw8_save untouched)..."
+    & adb shell "rm -rf '$QaSandboxDir' && mkdir -p '$QaSandboxDir/TecmoKoei/Shin Sangokumusou 7 TC/Savedata'" | Out-Null
     $saveSrc = Join-Path $GameDir "dw8_save\TecmoKoei"
     if (Test-Path $saveSrc) {
-        Write-Host "  Syncing dw8_save/TecmoKoei..."
-        & adb push "$saveSrc/." "$RemoteDir/dw8_save/TecmoKoei/" | Out-Null
+        Write-Host "  Seeding QA sandbox save data into $QaSandboxDir/TecmoKoei..."
+        & adb push "$saveSrc/." "$QaSandboxDir/TecmoKoei/" | Out-Null
     }
 } else {
-    Write-Host "[1/5] Skipping external asset push (-SkipPush)"
+    Write-Host "[1/5] Skipping external asset push (-SkipPush); ensuring isolated QA save vault $QaSandboxDir..."
+    & adb shell "mkdir -p '$QaSandboxDir/TecmoKoei/Shin Sangokumusou 7 TC/Savedata'" | Out-Null
 }
 
 # 2. Install APK + permissions
@@ -296,11 +349,12 @@ Write-Host "[2/5] Installing $ApkPath ..."
 & adb install -r -g $ApkPath
 & adb shell "appops set com.dw8recomp MANAGE_EXTERNAL_STORAGE allow || true"
 
-# 3. Launch app & run gameplay + lock-screen/background hot-recovery test
-Write-Host "[3/5] Launching com.dw8recomp/.MainActivity and running ${DurationSec}s telemetry capture..."
+# 3. Launch app inside isolated QA save vault & run gameplay + lock-screen/background hot-recovery test
+$qaEnvOverride = "DW8_QA_SANDBOX_DIR=$QaSandboxDir;DW8_DOCS_DIR=$QaSandboxDir"
+Write-Host "[3/5] Launching com.dw8recomp/.MainActivity (${DurationSec}s telemetry capture, qa_sandbox=$QaSandboxDir)..."
 & adb logcat -c
 & adb shell "am force-stop com.dw8recomp || true"
-& adb shell "am start -n com.dw8recomp/.MainActivity --es game_dir '$RemoteDir' --ez autoLaunch true"
+& adb shell "am start -n com.dw8recomp/.MainActivity --es game_dir '$RemoteDir' --es dw8_env '$qaEnvOverride' --ez autoLaunch true"
 Start-Sleep -Seconds ([Math]::Max(10, $DurationSec - 10))
 
 # Sample physical Y700 sysfs thermal & power nodes directly during active load
@@ -327,10 +381,25 @@ Start-Sleep -Seconds 2
 & adb shell "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && am start -n com.dw8recomp/.MainActivity"
 Start-Sleep -Seconds 5
 
-# 5. Collect and verify logcat telemetry
-Write-Host "[5/5] Parsing logcat & sysfs telemetry..."
-$logDump = & adb logcat -d -s DW8JNI:I DW8Vk:I DW8Sched:I DW8Telemetry:I
+# 5. Collect logcat, scan any on-device dumped SPIR-V modules, and verify telemetry
+Write-Host "[5/5] Parsing logcat, scanning on-device SPIR-V dumps (if any), & sysfs telemetry..."
+$logDump = & adb logcat -d -s DW8JNI:I DW8Vk:I DW8Sched:I DW8Telemetry:I DW8Diag:I
 & adb shell "am force-stop com.dw8recomp || true"
+
+$remoteSpvList = (& adb shell "find '$RemoteDir/diag' /sdcard/Download -maxdepth 3 -name '*.spv' 2>/dev/null" | Out-String).Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+if ($remoteSpvList.Count -gt 0) {
+    $devSpvTmp = Join-Path $env:TEMP ("dw8_dev_spv_" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $devSpvTmp | Out-Null
+    try {
+        foreach ($rspv in $remoteSpvList) {
+            $leaf = Split-Path -Leaf $rspv
+            & adb pull $rspv (Join-Path $devSpvTmp $leaf) | Out-Null
+        }
+        Invoke-SpvLrzFp32Gate -TargetSpvDir $devSpvTmp
+    } finally {
+        Remove-Item -Recurse -Force $devSpvTmp -ErrorAction SilentlyContinue
+    }
+}
 
 $logOutPath = Join-Path $RepoRoot "build\android_arm64\y700_verify_logcat.txt"
 $logDump | Out-File -FilePath $logOutPath -Encoding utf8

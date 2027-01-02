@@ -573,6 +573,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent?.hasExtra("dw8_env") == true) {
+            applyEarlyEnvOverrides(intent)
+        }
         if (::launchButton.isInitialized) {
             val autoLaunch = applyIntentOverrides(intent)
             if (diagMicroProbeRequested) {

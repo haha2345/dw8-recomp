@@ -81,12 +81,10 @@ ssize_t dw8_archive_pread_entry(uint32_t entry_idx, void *buf, size_t nbytes, ui
 int     dw8_archive_read_entire_file(const char *rel_path, uint8_t **out_buf, size_t *out_size);
 int     dw8_archive_enum_dir(const char *dir_rel, dw8_arc_enum_cb_t cb, void *userdata);
 
-/* On-demand NEON/CRC32 & zlib decompression helpers (stream pool aware, zero io_uring/MOPS) */
+/* On-demand NEON/CRC32 & zlib decompression helpers (zero io_uring/MOPS, zero guest-RAM dependency) */
 uint32_t dw8_vfs_crc32_fast(uint32_t seed, const void *data, size_t len);
 int      dw8_vfs_decompress_zlib(const void *src, size_t src_len,
                                  void *dst, size_t dst_cap, size_t *out_len);
-uint32_t dw8_vfs_inflate_to_stream_pool(const void *src, size_t src_len,
-                                        size_t expected_out_len, size_t *out_len);
 
 /* Non-destructive standalone archive inspector (does not disturb mounted game) */
 int dw8_archive_inspect(const char *archive_path, dw8_archive_summary_t *out);

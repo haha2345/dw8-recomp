@@ -953,7 +953,10 @@ Java_com_dw8recomp_MainActivity_nativeApplyConfig(
     g_configured_vsync.store(static_cast<int>(vsync), std::memory_order_release);
 
     const std::string internal_dir = JStringToStd(env, jInternalDataDir);
-    const std::string docs_dir = JoinPath(internal_dir, "dw8_docs");
+    const char *qa_sb = getenv("DW8_QA_SANDBOX_DIR");
+    const std::string docs_dir = (qa_sb && qa_sb[0])
+        ? std::string(qa_sb)
+        : JoinPath(internal_dir, "dw8_docs");
     const std::string save_dir = JoinPath(docs_dir, "TecmoKoei/Shin Sangokumusou 7 TC/Savedata");
     if (!EnsureDir(save_dir)) {
         DW8_JNI_LOGE("Failed to create save/config directory: %s", save_dir.c_str());

@@ -38,7 +38,7 @@ android {
                         "-DDW8_ENABLE_FAUDIO=ON",
                         "-DDW8_ENABLE_SDL2=ON",
                         "-DDW8_ENABLE_FFMPEG=ON",
-                        "-DDW8_ENABLE_THINLTO=ON",
+                        "-DDW8_ENABLE_THINLTO=OFF",
                         "-DDW8_LINK_LIFTED_ARCHIVE=ON"
                     )
                     cFlags("-O3", "-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve", "-mtune=cortex-x4")

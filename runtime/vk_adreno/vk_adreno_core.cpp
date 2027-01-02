@@ -1,10 +1,10 @@
 #include "vk_adreno_internal.h"
 #include "vk_pso_prewarm.h"
 #include "vk_vvl_loader.h"
-#include "../core/dw8_abi.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -376,9 +376,7 @@ bool load_vulkan_loader(VkDispatch &vk) {
 
 #ifdef __ANDROID__
     if (dw8_android_get_vk_instance_proc_addr) {
-        DW8_X28_ENTER_HOST();
         void *p = dw8_android_get_vk_instance_proc_addr();
-        DW8_X28_EXIT_HOST();
         if (p) {
             vk.pfn_vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(p);
         }
@@ -2565,7 +2563,6 @@ static void *enc_worker_entry(void *arg) {
 #endif
     if (dw8_sched_register_vk_enc_thread) dw8_sched_register_vk_enc_thread();
     else if (dw8_sched_pin_vk_enc_thread) dw8_sched_pin_vk_enc_thread();
-    dw8_x28_ensure_base();
 
     alignas(16) uint8_t pkt_buf[kEncMaxPacketBytes];
     for (;;) {
@@ -3486,6 +3483,12 @@ int def_rhi_coalesce_dirty(uint32_t *out_vs_min, uint32_t *out_vs_cnt,
     }
     return mask;
 }
+int def_rhi_read_frame_step(uint32_t *out_step, uint32_t *out_cutscene) {
+    if (out_step) *out_step = 0u;
+    if (out_cutscene) *out_cutscene = 0u;
+    return 0;
+}
+void def_rhi_write_frame_step(uint32_t) {}
 
 constexpr dw8_rhi_engine_callbacks_t kDefaultRhiCallbacks = {
     def_rhi_init,
@@ -3505,6 +3508,8 @@ constexpr dw8_rhi_engine_callbacks_t kDefaultRhiCallbacks = {
     def_rhi_set_ps_b,
     def_rhi_get_const_state,
     def_rhi_coalesce_dirty,
+    def_rhi_read_frame_step,
+    def_rhi_write_frame_step,
 };
 
 dw8_rhi_engine_callbacks_t g_active_rhi_cbs = kDefaultRhiCallbacks;
@@ -3531,6 +3536,8 @@ void dw8_vk_register_engine_callbacks(const dw8_rhi_engine_callbacks_t *cbs) {
         if (cbs->const_set_ps_b)           next.const_set_ps_b           = cbs->const_set_ps_b;
         if (cbs->get_const_state)          next.get_const_state          = cbs->get_const_state;
         if (cbs->coalesce_dirty_constants) next.coalesce_dirty_constants = cbs->coalesce_dirty_constants;
+        if (cbs->read_frame_step_state)    next.read_frame_step_state    = cbs->read_frame_step_state;
+        if (cbs->write_frame_step_state)   next.write_frame_step_state   = cbs->write_frame_step_state;
     }
     g_active_rhi_cbs = next;
 }
@@ -3711,10 +3718,8 @@ int dw8_vk_d3d9_create_device(uint32_t /*adapter*/, uint32_t /*dev_type*/, uint3
 
 #ifdef __ANDROID__
     if (b.surface == VK_NULL_HANDLE && dw8_android_get_native_window) {
-        DW8_X28_ENTER_HOST();
         void *win = dw8_android_get_native_window();
         const uint32_t bound_gen = dw8_android_get_active_bound_gen ? dw8_android_get_active_bound_gen() : 1u;
-        DW8_X28_EXIT_HOST();
         if (win) {
             (void)sync_surface_and_swapchain_locked(b, win, 0u, 0u, bound_gen, false);
         }
@@ -3848,10 +3853,8 @@ void dw8_vk_adreno_wait_idle_for_surface_loss(void) {
 void dw8_vk_adreno_notify_surface_changed(uint32_t surface_gen) {
     void *win = nullptr;
     uint32_t w = 0, h = 0;
-    DW8_X28_ENTER_HOST();
     if (dw8_android_get_native_window) win = dw8_android_get_native_window();
     if (dw8_android_get_window_size) dw8_android_get_window_size(&w, &h);
-    DW8_X28_EXIT_HOST();
     dw8_vk_hot_recover_swapchain(win, w, h, surface_gen);
 }
 

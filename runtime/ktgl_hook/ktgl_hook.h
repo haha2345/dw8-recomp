@@ -91,7 +91,7 @@ int dw8_ktgl_is_hex_dof_active(void);
  *   [c->esp+0x0C] = zn
  *   [c->esp+0x10] = zf
  *   [c->esp+0x14] = scale
- * When DW8_KTGL_VERT_PLUS=1 (default ON), 0.3f < fovY < 2.5f, and aspect matches 16:9 (> A_out),
+ * When DW8_KTGL_VERT_PLUS=1 (default OFF; Stage 2 opt-in), 0.3f < fovY < 2.5f, and aspect matches 16:9 (> A_out),
  * rewrites fovY' = 2*atan(tan(fovY/2) * aspect / A_out) and aspect' = A_out (3040/1904),
  * preserving horizontal FOV (m00) and expanding vertical FOV (+11.35%, m11 *= A_out / A_base)
  * with zero shader or 64B push-constant modifications. */

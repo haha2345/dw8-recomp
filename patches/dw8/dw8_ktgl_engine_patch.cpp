@@ -158,6 +158,51 @@ const dw8_rhi_shader_const_view_t *ktgl_rhi_get_consts_safe(void) {
     return reinterpret_cast<const dw8_rhi_shader_const_view_t *>(dw8_ktgl_get_const_state());
 }
 
+constexpr uint32_t DW8_FRAME_STEP_GUEST_ADDR    = 0x00AB9A90u;
+constexpr uint32_t DW8_FRAME_STEP_CUTSCENE_ADDR = 0x00ABBAB8u;
+
+int ktgl_rhi_read_frame_step_x28_safe(uint32_t *out_step, uint32_t *out_cutscene) {
+    if (!out_step || !out_cutscene || !g_dw8_mem_base) return 0;
+#if defined(__aarch64__)
+    if (!dw8_x28_trampoline6(
+            static_cast<uintptr_t>(DW8_FRAME_STEP_GUEST_ADDR),
+            4u, 0u, 0u, 0u, 0u,
+            reinterpret_cast<void *>(&dw8_mem_is_committed),
+            static_cast<void *>(g_dw8_mem_base)) ||
+        !dw8_x28_trampoline6(
+            static_cast<uintptr_t>(DW8_FRAME_STEP_CUTSCENE_ADDR),
+            4u, 0u, 0u, 0u, 0u,
+            reinterpret_cast<void *>(&dw8_mem_is_committed),
+            static_cast<void *>(g_dw8_mem_base))) {
+        return 0;
+    }
+#else
+    if (!dw8_mem_is_committed(DW8_FRAME_STEP_GUEST_ADDR, 4u) ||
+        !dw8_mem_is_committed(DW8_FRAME_STEP_CUTSCENE_ADDR, 4u)) {
+        return 0;
+    }
+#endif
+    std::memcpy(out_step, g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, 4u);
+    std::memcpy(out_cutscene, g_dw8_mem_base + DW8_FRAME_STEP_CUTSCENE_ADDR, 4u);
+    return 1;
+}
+
+void ktgl_rhi_write_frame_step_x28_safe(uint32_t next_step) {
+    if (!g_dw8_mem_base) return;
+#if defined(__aarch64__)
+    if (!dw8_x28_trampoline6(
+            static_cast<uintptr_t>(DW8_FRAME_STEP_GUEST_ADDR),
+            4u, 0u, 0u, 0u, 0u,
+            reinterpret_cast<void *>(&dw8_mem_is_committed),
+            static_cast<void *>(g_dw8_mem_base))) {
+        return;
+    }
+#else
+    if (!dw8_mem_is_committed(DW8_FRAME_STEP_GUEST_ADDR, 4u)) return;
+#endif
+    std::memcpy(g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, &next_step, 4u);
+}
+
 struct KtglX28SafeRhiInstaller {
     KtglX28SafeRhiInstaller() {
         static const dw8_rhi_engine_callbacks_t kSafeCbs = {
@@ -178,6 +223,8 @@ struct KtglX28SafeRhiInstaller {
             dw8_ktgl_const_set_ps_b,
             ktgl_rhi_get_consts_safe,
             dw8_ktgl_coalesce_dirty_constants,
+            ktgl_rhi_read_frame_step_x28_safe,
+            ktgl_rhi_write_frame_step_x28_safe,
         };
         dw8_vk_register_engine_callbacks(&kSafeCbs);
     }

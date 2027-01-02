@@ -476,9 +476,16 @@ int dw8_win32_resolve_path(const char *win_path, char *out_host, size_t cap, int
             snprintf(out_host, cap, "%s", base_dir);
             return 0;
         } else if (strncasecmp(after, "save", 4) == 0 || strncasecmp(after, "Users", 5) == 0) {
-            /* Redirect Documents/save paths into <writable_base>/dw8_save (preserving TecmoKoei/...) */
+            /* Redirect Documents/save paths into DW8_DOCS_DIR (e.g. /sdcard/DW8/qa_sandbox) when set,
+             * falling back to <writable_base>/dw8_save (preserving TecmoKoei/...) */
             char save_base[1024];
-            snprintf(save_base, sizeof(save_base), "%s/dw8_save", g_game_writable_dir);
+            const char *docs_override = getenv("DW8_DOCS_DIR");
+            if (docs_override && docs_override[0]) {
+                snprintf(save_base, sizeof(save_base), "%.*s", (int)(sizeof(save_base) - 1u), docs_override);
+            } else {
+                snprintf(save_base, sizeof(save_base), "%.*s/dw8_save",
+                         (int)(sizeof(save_base) - 10u), g_game_writable_dir);
+            }
             mkdir(save_base, 0755);
             const char *tk = strcasestr(after, "TecmoKoei");
             const char *docs = strcasestr(after, "Documents");

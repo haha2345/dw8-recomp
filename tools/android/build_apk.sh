@@ -8,9 +8,10 @@
 # Usage:
 #   bash tools/android/build_apk.sh [--variant release|debug-repro]
 #
-# Full pipeline:
+# Stage 1 Clean Baseline defaults: PGO=0, ThinLTO=0, BOLT=off, Prewarm=0, pure FP32.
+# Optional Stage-2 opt-in pipeline (only after baseline-hw-correct tag freeze):
 #   1) Build & run ARM64 PGO harness (dw8_pgo_harness_arm64) under qemu-aarch64
-#      (DW8_Y700_SIM=1) -> .profraw -> NDK llvm-profdata merge -> build/pgo/dw8_y700_sim.profdata
+#      -> .profraw -> NDK llvm-profdata merge -> build/pgo/dw8_pgo.profdata
 #   2) Recompile libdw8_lifted_arm64.a + libdw8recomp.so with ThinLTO + -fprofile-use
 #      + -Wl,--emit-relocs (NDK 28.2.13676358, android-29, c++_shared, -lvulkan)
 #   3) Generate BOLT .fdata via gen_bolt_fdata_from_pgo.py and optimize via llvm-bolt
@@ -389,6 +390,7 @@ else
         -DDW8_HAVE_Y700_TELEMETRY=1
     )
     PGO_INCS=(
+        "-I$REPO_ROOT/runtime/x86_librecomp"
         "-I$REPO_ROOT/runtime/core"
         "-I$REPO_ROOT/runtime/hooks"
         "-I$REPO_ROOT/runtime/win32"
@@ -399,6 +401,10 @@ else
         "-I$REPO_ROOT/runtime/input"
         "-I$REPO_ROOT/runtime/ktgl_hook"
         "-I$REPO_ROOT/runtime/vk_adreno"
+        "-I$REPO_ROOT/runtime/w32_modern/audio"
+        "-I$REPO_ROOT/runtime/w32_modern/rhi"
+        "-I$REPO_ROOT/runtime/w32_modern/rhi/re_spirv"
+        "-I$REPO_ROOT/third_party/dxvk/include/spirv/include"
         "-I$REPO_ROOT/tools/shader_lift"
         "-I$REPO_ROOT/runtime/sched"
         "-I$REPO_ROOT/runtime/debug"
@@ -429,6 +435,7 @@ else
         "runtime/d3d9_bridge/d3d9_shim.c"
         "runtime/d3d9_bridge/y700_glyphs.c"
         "runtime/audio/xaudio2_shim.c"
+        "runtime/x86_librecomp/shims/faudio_guest_bridge.c"
         "runtime/video/dshow_shim.c"
         "runtime/input/dinput8_shim.c"
         "runtime/sched/dw8_sched.c"
@@ -436,16 +443,20 @@ else
         "runtime/sched/dw8_surface_lease.c"
         "runtime/sched/dw8_present_pacer.c"
         "runtime/sched/dw8_frame_step_gov.c"
+        "runtime/core/dw8_stub_tracker.c"
         "host_pc/dw8_pgo_harness.c"
     )
     PGO_NO_X28_C_SRCS=(
         "runtime/debug/dw8_crash_handler.c"
         "runtime/debug/dw8_ring_log.c"
+        "runtime/debug/dw8_bug_bundle.c"
     )
     PGO_CXX_SRCS=(
         "runtime/d3d9_bridge/d3dx9_math.cpp"
         "runtime/d3d9_bridge/d3dx9_c_bridge.cpp"
         "runtime/ktgl_hook/ktgl_hook.cpp"
+        "runtime/w32_modern/rhi/vk_adreno_rhi_device.cpp"
+        "runtime/w32_modern/rhi/re_spirv/re-spirv.cpp"
         "runtime/vk_adreno/vk_adreno_core.cpp"
         "runtime/vk_adreno/vk_adreno_ops.cpp"
         "runtime/vk_adreno/vk_pso_prewarm.cpp"
@@ -454,6 +465,11 @@ else
         "runtime/vk_adreno/vk_vvl_loader.cpp"
         "tools/shader_lift/sm3_ir.cpp"
         "tools/shader_lift/sm3_spv_emit.cpp"
+    )
+    PGO_PATCH_CXX_SRCS=(
+        "patches/dw8/dw8_ui_keyconfig_patch.cpp"
+        "patches/dw8/dw8_crt_wpn_audio_patch.cpp"
+        "patches/dw8/dw8_ktgl_engine_patch.cpp"
     )
 
     PGO_OBJS=()
@@ -482,6 +498,16 @@ else
         PGO_OBJS+=("$obj")
     done
 
+    PGO_PATCH_OBJS=()
+    for src in "${PGO_PATCH_CXX_SRCS[@]}"; do
+        pobj="$PGO_RT_OBJ_DIR/$(basename "$src").o"
+        "$CLANG_CXX" -O3 -std=c++20 $ISA_X28_FLAGS -ffunction-sections -fdata-sections \
+            $PGO_LTO "$PGO_GEN_FLAG" "${PGO_COMMON_DEFS[@]}" "${PGO_INCS[@]}" \
+            -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function \
+            -c "$REPO_ROOT/$src" -o "$pobj"
+        PGO_PATCH_OBJS+=("$pobj")
+    done
+
     PGO_RT_LIB="$BUILD_ROOT/libdw8_runtime_pgo_arm64.a"
     rm -f "$PGO_RT_LIB"
     "$AR_BIN" rcs "$PGO_RT_LIB" "${PGO_OBJS[@]}"
@@ -490,16 +516,7 @@ else
     "$CLANG_CXX" -static $ISA_BASE_FLAGS $PGO_LTO "$PGO_GEN_FLAG" \
         -Wl,--build-id=sha1 \
         -Wl,--gc-sections \
-        -Wl,--wrap=L_008AEFA0 \
-        -Wl,--wrap=L_008B0500 \
-        -Wl,--wrap=L_0086BBF0 \
-        -Wl,--wrap=L_0086BAF0 \
-        -Wl,--wrap=L_0086BA50 \
-        -Wl,--wrap=L_0083B450 \
-        -Wl,--wrap=L_008B8410 \
-        -Wl,--wrap=L_008B8C00 \
-        -Wl,--wrap=L_0086BC90 \
-        -Wl,--wrap=L_008A89A0 \
+        "${PGO_PATCH_OBJS[@]}" \
         -Wl,--start-group "$BUILD_ROOT/libdw8_lifted_arm64_pgo.a" "$PGO_RT_LIB" -Wl,--end-group \
         -static-libstdc++ -lz -lm -ldl \
         -o "$PGO_HARNESS_BIN"
@@ -693,21 +710,25 @@ else
     fi
 fi
 
-# Gate 3: -ffixed-x28 ABI isolation (Gates B + C directly, Gate A on x28 objects/functions)
+# Gate 3: -ffixed-x28 ABI isolation (Gates B + C directly across Layer 0/1, Gate A on x28 objects/functions)
 JNI_OBJ="$(find "$CMAKE_DIR" -name 'jni_bridge.cpp.o' | head -n 1 || true)"
 CRASH_OBJ="$(find "$CMAKE_DIR" -name 'dw8_crash_handler.c.o' | head -n 1 || true)"
 RING_OBJ="$(find "$CMAKE_DIR" -name 'dw8_ring_log.c.o' | head -n 1 || true)"
-if [[ -z "$JNI_OBJ" || -z "$CRASH_OBJ" || -z "$RING_OBJ" ]]; then
-    echo "[ERR] Missing non-x28 object(s) in $CMAKE_DIR for check_x28_abi.py Gate B!" >&2
+BUG_OBJ="$(find "$CMAKE_DIR" -name 'dw8_bug_bundle.c.o' | head -n 1 || true)"
+W32_LIB="$(find "$CMAKE_DIR" -name 'libw32_modern.a' | head -n 1 || true)"
+if [[ -z "$JNI_OBJ" || -z "$CRASH_OBJ" || -z "$RING_OBJ" || -z "$BUG_OBJ" || -z "$W32_LIB" ]]; then
+    echo "[ERR] Missing non-x28 object(s) or libw32_modern.a in $CMAKE_DIR for check_x28_abi.py Gate B!" >&2
     exit 1
 fi
 python3 "$SCRIPT_DIR/check_x28_abi.py" \
     --nm "$NM_BIN" --objdump "$OBJDUMP_BIN" --clang "$CLANG_C" \
-    --gate-b "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" \
+    --gate-b "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" "$BUG_OBJ" "$W32_LIB" \
     --gate-c-tu "$REPO_ROOT/android/app/src/main/cpp/jni_bridge.cpp" \
                 "$REPO_ROOT/runtime/debug/dw8_crash_handler.c" \
                 "$REPO_ROOT/runtime/debug/dw8_ring_log.c" \
+                "$REPO_ROOT/runtime/debug/dw8_bug_bundle.c" \
     --gate-c-flag="-I$REPO_ROOT/runtime/debug" \
+    --gate-c-flag="-I$REPO_ROOT/runtime/x86_librecomp" \
     --gate-c-flag="-I$REPO_ROOT/runtime/core" \
     --gate-c-flag="-I$REPO_ROOT/runtime/hooks" \
     --gate-c-flag="-I$REPO_ROOT/runtime/win32" \
@@ -717,7 +738,7 @@ python3 "$SCRIPT_DIR/check_x28_abi.py" \
     --gate-c-flag="-I$REPO_ROOT/runtime/sched"
 
 # Gate A on lifted + runtime functions inside libdw8recomp.so.prebolt (works for both ThinLTO & non-LTO)
-python3 - "$REPO_ROOT" "$OBJDUMP_BIN" "$NM_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" <<'PY'
+python3 - "$REPO_ROOT" "$OBJDUMP_BIN" "$NM_BIN" "$CMAKE_DIR/libdw8recomp.so.prebolt" "$JNI_OBJ" "$CRASH_OBJ" "$RING_OBJ" "$BUG_OBJ" "$W32_LIB" <<'PY'
 import subprocess, sys
 from pathlib import Path
 repo_root, objdump_bin, nm_bin, so_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -949,12 +970,17 @@ if [[ ! -x "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/tools/shader_lift/sm3_ir.h" -nt "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.cpp" -nt "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.h" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/runtime/w32_modern/rhi/re_spirv/re-spirv.cpp" -nt "$CLI_BIN" ]] || \
+   [[ "$REPO_ROOT/runtime/w32_modern/rhi/re_spirv/re-spirv.h" -nt "$CLI_BIN" ]] || \
    [[ "$REPO_ROOT/tools/shader_lift/dw8_shader_lift_cli.cpp" -nt "$CLI_BIN" ]]; then
     mkdir -p "$REPO_ROOT/build/host_pc"
     /usr/bin/clang++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter \
         -I"$REPO_ROOT/tools/shader_lift" \
+        -I"$REPO_ROOT/runtime/w32_modern/rhi/re_spirv" \
+        -I"$REPO_ROOT/third_party/dxvk/include/spirv/include" \
         "$REPO_ROOT/tools/shader_lift/sm3_ir.cpp" \
         "$REPO_ROOT/tools/shader_lift/sm3_spv_emit.cpp" \
+        "$REPO_ROOT/runtime/w32_modern/rhi/re_spirv/re-spirv.cpp" \
         "$REPO_ROOT/tools/shader_lift/dw8_shader_lift_cli.cpp" \
         -lpthread -o "$CLI_BIN"
 fi
@@ -995,8 +1021,16 @@ assert zero_opts == 0, f"Found {zero_opts} entries with options_hash32 == 0 in {
 print(f"    [OK] {p.name}: magic=8SPV ver={hdr[1]} driver=0x{hdr[2]:08X} entries={hdr[3]} zero_opt_hash=0 ({p.stat().st_size} B)")
 PY
 else
-    echo "[5/8] Prewarm bundling OFF (DW8_BUNDLE_PREWARM=0); running dw8_shader_lift_cli --self-test..."
+    echo "[5/8] Prewarm bundling OFF (DW8_BUNDLE_PREWARM=0); running dw8_shader_lift_cli --self-test & binary SPIR-V LRZ gate..."
     "$CLI_BIN" --self-test
+    AOT_HARNESS_PY="${AOT_HARNESS_PY:-$REPO_ROOT/../aot-skills/harness/aot_harness.py}"
+    if [[ -f "$AOT_HARNESS_PY" ]]; then
+        LRZ_TMP="$(mktemp -d)"
+        "$CLI_BIN" --dump-lrz-fixtures "$LRZ_TMP"
+        ALLOW_TK="$(paste -sd, "$LRZ_TMP/texkill_allowlist.txt")"
+        python3 "$AOT_HARNESS_PY" --scan-spv "$LRZ_TMP" --allow-texkill "$ALLOW_TK"
+        rm -rf "$LRZ_TMP"
+    fi
 fi
 
 # ---------------------------------------------------------------------------

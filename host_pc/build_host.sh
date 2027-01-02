@@ -40,7 +40,7 @@ fi
 echo "[build_host] DW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION}"
 
 HOST_OPT="${DW8_HOST_OPT:--O3}"
-COMMON_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
+COMMON_INC="-I${REPO_ROOT}/runtime/x86_librecomp -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/w32_modern/audio -I${REPO_ROOT}/runtime/w32_modern/rhi -I${REPO_ROOT}/runtime/debug"
 CFLAGS="-std=c11 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC}"
 CFLAGS_NO_X28="-std=c11 ${HOST_OPT} ${ARCH_BASE_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC}"
 CXXFLAGS="-std=c++20 ${HOST_OPT} ${ARCH_FLAGS} -DDW8_TEST_AUTOMATION=${DW8_TEST_AUTOMATION} -g -fno-omit-frame-pointer -ffunction-sections -fdata-sections -Wall -Wextra ${COMMON_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
@@ -61,6 +61,7 @@ C_SOURCES=(
     "runtime/d3d9_bridge/d3d9_shim.c"
     "runtime/d3d9_bridge/y700_glyphs.c"
     "runtime/audio/xaudio2_shim.c"
+    "runtime/x86_librecomp/shims/faudio_guest_bridge.c"
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"
 )
@@ -68,7 +69,13 @@ C_SOURCES=(
 CXX_SOURCES=(
     "runtime/d3d9_bridge/d3dx9_math.cpp"
     "runtime/d3d9_bridge/d3dx9_c_bridge.cpp"
+    "runtime/w32_modern/rhi/vk_adreno_rhi_device.cpp"
+)
+
+PATCH_CXX_SOURCES=(
     "patches/dw8/dw8_ui_keyconfig_patch.cpp"
+    "patches/dw8/dw8_crt_wpn_audio_patch.cpp"
+    "patches/dw8/dw8_ktgl_engine_patch.cpp"
 )
 
 MOD_C_SOURCES=()
@@ -149,6 +156,7 @@ echo "[build_host] Compiling non-x28 debug observability objects..."
 DEBUG_C_SOURCES=(
     "runtime/debug/dw8_crash_handler.c"
     "runtime/debug/dw8_ring_log.c"
+    "runtime/debug/dw8_bug_bundle.c"
 )
 DEBUG_OBJS=()
 for src in "${DEBUG_C_SOURCES[@]}"; do
@@ -177,15 +185,21 @@ if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
     HOST_DET_OBJ="${BUILD_DIR}/obj/dw8_det_runtime.c.o ${BUILD_DIR}/obj/dw8_mem_scan.c.o ${BUILD_DIR}/obj/dw8_nav_bot.c.o ${BUILD_DIR}/obj/dw8_test_bot.c.o ${BUILD_DIR}/obj/dw8_combat_bot.c.o"
 fi
 
+PATCH_OBJS=()
+for src in "${PATCH_CXX_SOURCES[@]}"; do
+    pobj="${BUILD_DIR}/obj/$(basename "${src}").o"
+    ${CXX} ${CXXFLAGS} -c "${REPO_ROOT}/${src}" -o "${pobj}"
+    PATCH_OBJS+=("${pobj}")
+done
+${CXX} ${CXXFLAGS} -c "${REPO_ROOT}/patches/dw8/dw8_standalone_imp_stubs.cpp" -o "${BUILD_DIR}/obj/dw8_standalone_imp_stubs.cpp.o"
+
 echo "[build_host] Building smoke_test..."
 ${CC} ${CFLAGS} ${LDFLAGS_GC} "${REPO_ROOT}/host_pc/smoke_test.c" ${HOST_DET_OBJ} \
+    "${PATCH_OBJS[@]}" "${BUILD_DIR}/obj/dw8_standalone_imp_stubs.cpp.o" \
     "${BUILD_DIR}/libdw8_runtime.a" "${BUILD_DIR}/libdw8_debug_obs.a" \
     -o "${BUILD_DIR}/smoke_test" ${MOD_LIBS} -lstdc++ -lpthread -lm -ldl -lz
 
-LIFTED_WRAP_FLAGS="-Wl,--wrap=L_008AEFA0 -Wl,--wrap=L_008B0500 -Wl,--wrap=L_0086BBF0 -Wl,--wrap=L_0086BAF0 -Wl,--wrap=L_0086BA50 -Wl,--wrap=L_0083B450 -Wl,--wrap=L_008B8410 -Wl,--wrap=L_008B8C00 -Wl,--wrap=L_0086BC90 -Wl,--wrap=L_008A89A0"
-if [[ "${DW8_TEST_AUTOMATION}" == "1" ]]; then
-    LIFTED_WRAP_FLAGS="${LIFTED_WRAP_FLAGS} -Wl,--wrap=L_00901580"
-fi
+LIFTED_WRAP_FLAGS="${PATCH_OBJS[*]}"
 LIFTED_LIB="${REPO_ROOT}/build/lifted/libdw8_lifted.a"
 if [[ -f "${LIFTED_LIB}" ]]; then
     echo "[build_host] Found ${LIFTED_LIB}; building dw8_host..."

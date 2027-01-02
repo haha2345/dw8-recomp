@@ -33,7 +33,7 @@ JOBS="${DW8_JOBS:-16}"
 OPT_LEVEL="${DW8_OPT_LEVEL:--O3}"
 ARCH_FLAGS="${DW8_ARCH_FLAGS:--march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer -ffixed-x28 -DDW8_USE_FIXED_X28=1}"
 PGO_CFLAGS="${DW8_PGO_CFLAGS:-}"
-ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-1}"
+ENABLE_THINLTO="${DW8_ENABLE_THINLTO:-0}"
 LTO_FLAGS=""
 if [[ "$ENABLE_THINLTO" == "1" || "$ENABLE_THINLTO" == "ON" ]]; then
     LTO_FLAGS="-flto=thin"

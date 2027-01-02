@@ -458,11 +458,13 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
                         m->iface, m->method, caller_eip, c->esp);
                 fflush(stderr);
                 dw8_stub_hit(DW8_STUB_DISPATCH_NULL_COM_HANDLER, caller_eip);
+#if defined(DW8_TEST_AUTOMATION) && DW8_TEST_AUTOMATION
                 if (strcmp(m->iface, "FakeIface") == 0) {
                     /* Synthetic fault-injection probe from tests/host_stub_tracker_test.c */
                     DW8_RET_STDCALL(c, 1, 0x80004001u);
                     return;
                 }
+#endif
                 (void)dw8_stub_verify_and_report_exit();
                 dw8_dump_cpu(c, "Null COM vtable handler", target_va);
                 abort();
@@ -514,7 +516,7 @@ DW8_NOINLINE void dispatch(CPU *c, uint32_t target_va) {
             }
         }
     }
-    dispatch_slow(c, target_va);
+    AOT_MUSTTAIL return dispatch_slow(c, target_va);
 }
 
 void dispatch_jmp(CPU *c, uint32_t target_va) {

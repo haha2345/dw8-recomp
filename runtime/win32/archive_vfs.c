@@ -9,7 +9,6 @@
 #define _LARGEFILE64_SOURCE
 
 #include "archive_vfs.h"
-#include "../core/mem.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -277,22 +276,6 @@ int dw8_vfs_decompress_zlib(const void *src, size_t src_len,
     if (out_len) *out_len = zs.total_out;
     inflateEnd(&zs);
     return 0;
-}
-
-uint32_t dw8_vfs_inflate_to_stream_pool(const void *src, size_t src_len,
-                                        size_t expected_out_len, size_t *out_len) {
-    if (!src || src_len == 0u || expected_out_len == 0u || expected_out_len > 0x20000000u) {
-        return 0u;
-    }
-    uint32_t va = dw8_stream_pool_alloc((uint32_t)expected_out_len, 0);
-    if (!va) return 0u;
-    size_t got = 0u;
-    if (dw8_vfs_decompress_zlib(src, src_len, DW8_PTR(va), expected_out_len, &got) != 0) {
-        dw8_stream_pool_free(va);
-        return 0u;
-    }
-    if (out_len) *out_len = got;
-    return va;
 }
 
 static int write_full(int fd, const void *buf, size_t nbytes) {

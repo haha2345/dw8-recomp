@@ -4,7 +4,7 @@ tools/lift/extract_pgo_difftest_corpus.py
 
 Phase C M3.1 (WP-C1a / RT-C04): Two-tier PGO differential testing corpus & exclusion ledger builder.
 
-Reads `build/pgo/dw8_y700_sim.profdata` via `llvm-profdata`, disassembles all 25,901 lifted
+Reads `build/pgo/dw8_pgo.profdata` via `llvm-profdata`, disassembles all 25,901 lifted
 `.text` functions of `Launch.exe` using `DW8Lifter.disasm_function_ir` (including resolved
 `.text` switch `jumptables` and closure spans), and emits `pgo_difftest_manifest.json`:
 
@@ -548,8 +548,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Extract PGO hot pure-.text difftest corpus & full exclusion ledger (RT-C04).")
     ap.add_argument(
         "--profdata",
-        default=str(REPO_ROOT / "build" / "pgo" / "dw8_y700_sim.profdata"),
-        help="Path to dw8_y700_sim.profdata",
+        default=str(REPO_ROOT / "build" / "pgo" / "dw8_pgo.profdata"),
+        help="Path to dw8_pgo.profdata",
     )
     ap.add_argument(
         "--llvm-profdata",

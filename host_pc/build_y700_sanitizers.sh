@@ -3,7 +3,7 @@
 #
 # Yellow-zone ARM64 weak-memory-model & UB sanitizer verification suite:
 #   1. ASan + UBSan (-fsanitize=address,undefined -fno-sanitize-recover=undefined -funsigned-char)
-#      -> y700_twin_selftest_asan_ubsan & smoke_test_asan_ubsan
+#      -> smoke_test_asan_ubsan
 #   2. TSan (-fsanitize=thread -funsigned-char)
 #      -> smoke_test_tsan (4-thread VCOMP OpenMP + SpscEncRing weak-ordering race check)
 #
@@ -23,7 +23,6 @@ C_SOURCES=(
     "runtime/core/dispatch.c"
     "runtime/core/pe_loader.c"
     "runtime/hooks/dw8_hooks.c"
-    "runtime/sim/y700_sim.c"
     "runtime/win32/kernel32_shim.c"
     "runtime/win32/archive_vfs.c"
     "runtime/win32/user32_gdi32_shim.c"
@@ -34,12 +33,18 @@ C_SOURCES=(
     "runtime/d3d9_bridge/d3d9_shim.c"
     "runtime/d3d9_bridge/y700_glyphs.c"
     "runtime/audio/xaudio2_shim.c"
+    "runtime/x86_librecomp/shims/faudio_guest_bridge.c"
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"
 )
 CXX_SOURCES=(
     "runtime/d3d9_bridge/d3dx9_math.cpp"
     "runtime/d3d9_bridge/d3dx9_c_bridge.cpp"
+    "runtime/w32_modern/rhi/vk_adreno_rhi_device.cpp"
+    "patches/dw8/dw8_ui_keyconfig_patch.cpp"
+    "patches/dw8/dw8_crt_wpn_audio_patch.cpp"
+    "patches/dw8/dw8_ktgl_engine_patch.cpp"
+    "patches/dw8/dw8_standalone_imp_stubs.cpp"
 )
 
 MOD_C_SOURCES=()
@@ -57,12 +62,13 @@ done
 C_SOURCES+=("${MOD_C_SOURCES[@]}")
 CXX_SOURCES+=("${MOD_CXX_SOURCES[@]}")
 
-BASE_INC="-I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
+BASE_INC="-I${REPO_ROOT}/runtime/x86_librecomp -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/w32_modern/audio -I${REPO_ROOT}/runtime/w32_modern/rhi -I${REPO_ROOT}/runtime/debug"
 CXX_INC="${BASE_INC} -I${REPO_ROOT}/runtime/d3d9_bridge/sal_compat -I${REPO_ROOT}/third_party/DirectXMath/Inc"
 
 DEBUG_C_SOURCES=(
     "runtime/debug/dw8_crash_handler.c"
     "runtime/debug/dw8_ring_log.c"
+    "runtime/debug/dw8_bug_bundle.c"
 )
 
 build_and_archive() {

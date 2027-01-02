@@ -13,7 +13,6 @@
  *      corrupted/truncated tail recovery, and >8 MiB atomic deduplicating compaction).
  */
 #include "vk_pso_prewarm.h"
-#include "../core/dw8_abi.h"
 #include "../win32/atomic_file.h"
 
 #include <algorithm>
@@ -712,7 +711,6 @@ void *pso_spv_module_worker_entry(void *raw_arg) {
     (void)::pthread_setname_np(::pthread_self(), tname);
 #endif
     widen_worker_cpu_affinity_for_prewarm();
-    dw8_x28_ensure_base();
 
     auto &items = *ctx.spv_items;
     const size_t total = items.size();
@@ -751,7 +749,6 @@ void *pso_compile_worker_entry(void *raw_arg) {
     (void)::pthread_setname_np(::pthread_self(), tname);
 #endif
     widen_worker_cpu_affinity_for_prewarm();
-    dw8_x28_ensure_base();
 
     if (wi == 0u) {
         const bool wd_ok = (dw8_watchdog_get_effective_exempt != nullptr)

@@ -643,6 +643,8 @@ void dw8_ktgl_register_rhi_callbacks(void) {
         dw8_ktgl_const_set_ps_b,
         ktgl_rhi_get_const_state_adapter,
         dw8_ktgl_coalesce_dirty_constants,
+        nullptr,
+        nullptr,
     };
     dw8_vk_register_engine_callbacks(&kCbs);
 }

@@ -5,7 +5,7 @@
  * async audio event ring dead-actor guard, and weapon-attachment node pool
  * concurrency/overflow guards (14 strong L_XXXXXXXX overrides total).
  *
- * Replaces all legacy -Wl,--wrap=L_... linker flags, L_*_orig symbols, and
+ * Replaces all legacy linker-wrap hooks, L_*_orig symbols, and
  * runtime dw8_register_hook() registrations from runtime/win32/kernel32_shim.c.
  */
 #include "../../runtime/core/cpu.h"

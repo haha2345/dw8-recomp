@@ -1,10 +1,10 @@
 /*
  * runtime/sched/dw8_frame_step_gov.h
  *
- * Integer 1|2 frame-step governor for guest 0x00AB9A90 (D-17 / M2.7).
+ * Integer 1|2 frame-step governor state machine (D-17 / M2.7).
  *
  * Default: OFF (DW8_FRAME_STEP_GOV=0 per D-17).
- * Cutscene protection: strictly never overrides when ab9a90 == 2 && abbab8 != 2.
+ * Cutscene protection: strictly never overrides when step_val == 2 && cutscene_val != 2.
  */
 #ifndef DW8_FRAME_STEP_GOV_H
 #define DW8_FRAME_STEP_GOV_H
@@ -14,9 +14,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define DW8_FRAME_STEP_GUEST_ADDR     0x00AB9A90u
-#define DW8_FRAME_STEP_CUTSCENE_ADDR  0x00ABBAB8u
 
 #define DW8_FRAME_STEP_DEFAULT_UP_NS       19500000ULL  /* > 19.5 ms -> step 2 */
 #define DW8_FRAME_STEP_DEFAULT_DOWN_NS     15500000ULL  /* < 15.5 ms -> step 1 */

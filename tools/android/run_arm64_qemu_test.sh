@@ -8,8 +8,7 @@
 #   build/android_arm64/libdw8_lifted_arm64.a
 # with headless runtime/ + host_pc/, and executes under qemu-aarch64:
 #   1) smoke_test_arm64
-#   2) y700_twin_selftest_arm64
-#   3) dw8_host_arm64 --max-frames 30
+#   2) dw8_host_arm64 --max-frames 30
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -137,7 +136,7 @@ echo ""
 echo "[2/7] Cross-compiling headless runtime/ for aarch64-linux-gnu (ARMv9.2+nosve -ffixed-x28 + non-x28 obs)..."
 ISA_BASE_FLAGS="-march=armv9.2-a+crypto+fp16+dotprod+rcpc3+i8mm+bf16+nosve -mtune=cortex-x4 -gdwarf-4 -gline-tables-only -fno-omit-frame-pointer"
 ISA_X28_FLAGS="${ISA_BASE_FLAGS} -ffixed-x28 -DDW8_USE_FIXED_X28=1"
-INC_FLAGS="-isystem ${SYSROOT}/include -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/sim -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/debug"
+INC_FLAGS="-isystem ${SYSROOT}/include -I${REPO_ROOT}/runtime/x86_librecomp -I${REPO_ROOT}/runtime/core -I${REPO_ROOT}/runtime/hooks -I${REPO_ROOT}/runtime/win32 -I${REPO_ROOT}/runtime/d3d9_bridge -I${REPO_ROOT}/runtime/ktgl_hook -I${REPO_ROOT}/runtime/vk_adreno -I${REPO_ROOT}/runtime/w32_modern/audio -I${REPO_ROOT}/runtime/w32_modern/rhi -I${REPO_ROOT}/runtime/debug"
 MOD_DEFS=""
 if [[ -d "${REPO_ROOT}/runtime/sched" ]]; then
     INC_FLAGS="${INC_FLAGS} -I${REPO_ROOT}/runtime/sched"
@@ -162,6 +161,7 @@ C_SOURCES=(
     "runtime/d3d9_bridge/d3d9_shim.c"
     "runtime/d3d9_bridge/y700_glyphs.c"
     "runtime/audio/xaudio2_shim.c"
+    "runtime/x86_librecomp/shims/faudio_guest_bridge.c"
     "runtime/video/dshow_shim.c"
     "runtime/input/dinput8_shim.c"
 )
@@ -188,6 +188,12 @@ CXX_SOURCES=(
     "runtime/ktgl_hook/ktgl_hook.cpp"
 )
 
+PATCH_CXX_SOURCES=(
+    "patches/dw8/dw8_ui_keyconfig_patch.cpp"
+    "patches/dw8/dw8_crt_wpn_audio_patch.cpp"
+    "patches/dw8/dw8_ktgl_engine_patch.cpp"
+)
+
 OBJS=()
 for src in "${C_SOURCES[@]}"; do
     obj="${OBJ_DIR}/$(basename "${src}").o"
@@ -207,7 +213,7 @@ rm -f "${RUNTIME_LIB}"
 echo "  [OK] Built ${RUNTIME_LIB} (${#OBJS[@]} objects)"
 
 DEBUG_OBJS=()
-for src in "runtime/debug/dw8_crash_handler.c" "runtime/debug/dw8_ring_log.c"; do
+for src in "runtime/debug/dw8_crash_handler.c" "runtime/debug/dw8_ring_log.c" "runtime/debug/dw8_bug_bundle.c"; do
     obj="${OBJ_DIR}/$(basename "${src}").o"
     extra_w=""
     if [[ "${src}" == "runtime/debug/dw8_crash_handler.c" ]]; then
@@ -222,9 +228,8 @@ rm -f "${DEBUG_LIB}"
 echo "  [OK] Built ${DEBUG_LIB} (non-x28 debug observability, ${#DEBUG_OBJS[@]} objects)"
 echo ""
 
-echo "[3/7] Linking smoke_test_arm64, y700_twin_selftest_arm64, and dw8_host_arm64..."
+echo "[3/5] Linking smoke_test_arm64 and dw8_host_arm64..."
 SMOKE_BIN="${OUT_DIR}/smoke_test_arm64"
-TWIN_BIN="${OUT_DIR}/y700_twin_selftest_arm64"
 HOST_BIN="${OUT_DIR}/dw8_host_arm64"
 
 LINK_FLAGS=(
@@ -235,17 +240,21 @@ LINK_FLAGS=(
     "-L${SYSROOT}/lib"
 )
 
+PATCH_OBJS=()
+for src in "${PATCH_CXX_SOURCES[@]}"; do
+    pobj="${OBJ_DIR}/$(basename "${src}").o"
+    ${CXX} ${CXXFLAGS} -c "${REPO_ROOT}/${src}" -o "${pobj}"
+    PATCH_OBJS+=("${pobj}")
+done
+${CXX} ${CXXFLAGS} -c "${REPO_ROOT}/patches/dw8/dw8_standalone_imp_stubs.cpp" -o "${OBJ_DIR}/dw8_standalone_imp_stubs.cpp.o"
+
 ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/smoke_test.c" -o "${OBJ_DIR}/smoke_test.c.o"
-${CC} "${LINK_FLAGS[@]}" "${OBJ_DIR}/smoke_test.c.o" "${RUNTIME_LIB}" "${DEBUG_LIB}" -o "${SMOKE_BIN}" -lstdc++ -lpthread -lm -ldl -lz
+${CC} "${LINK_FLAGS[@]}" "${OBJ_DIR}/smoke_test.c.o" "${PATCH_OBJS[@]}" "${OBJ_DIR}/dw8_standalone_imp_stubs.cpp.o" "${RUNTIME_LIB}" "${DEBUG_LIB}" -o "${SMOKE_BIN}" -lstdc++ -lpthread -lm -ldl -lz
 
 ${CC} ${CFLAGS} -c "${REPO_ROOT}/host_pc/main.c" -o "${OBJ_DIR}/main.c.o"
 ${CC} "${LINK_FLAGS[@]}" -rdynamic \
-    -Wl,--wrap=L_008AEFA0 -Wl,--wrap=L_008B0500 \
-    -Wl,--wrap=L_0086BBF0 -Wl,--wrap=L_0086BAF0 \
-    -Wl,--wrap=L_0086BA50 -Wl,--wrap=L_0083B450 \
-    -Wl,--wrap=L_008B8410 -Wl,--wrap=L_008B8C00 \
-    -Wl,--wrap=L_0086BC90 -Wl,--wrap=L_008A89A0 \
     "${OBJ_DIR}/main.c.o" \
+    "${PATCH_OBJS[@]}" \
     -Wl,--start-group "${LIFTED_LIB}" "${RUNTIME_LIB}" "${DEBUG_LIB}" -Wl,--end-group \
     -o "${HOST_BIN}" -lstdc++ -lpthread -lm -ldl -lz
 
@@ -256,8 +265,8 @@ echo "  -ffixed-x28 ABI isolation gate:"
 python3 "${SCRIPT_DIR}/check_x28_abi.py" \
     --objdump "${OBJDUMP}" --nm "${NM}" --clang "${CC}" \
     --gate-a "${RUNTIME_LIB}" \
-    --gate-b "${OBJ_DIR}/dw8_crash_handler.c.o" "${OBJ_DIR}/dw8_ring_log.c.o" \
-    --gate-c-tu "${REPO_ROOT}/runtime/debug/dw8_crash_handler.c" "${REPO_ROOT}/runtime/debug/dw8_ring_log.c" \
+    --gate-b "${OBJ_DIR}/dw8_crash_handler.c.o" "${OBJ_DIR}/dw8_ring_log.c.o" "${OBJ_DIR}/dw8_bug_bundle.c.o" \
+    --gate-c-tu "${REPO_ROOT}/runtime/debug/dw8_crash_handler.c" "${REPO_ROOT}/runtime/debug/dw8_ring_log.c" "${REPO_ROOT}/runtime/debug/dw8_bug_bundle.c" \
     --gate-c-flag="--target=aarch64-linux-gnu" \
     --gate-c-flag="-isystem" --gate-c-flag="${SYSROOT}/include" \
     --gate-c-flag="-I${REPO_ROOT}/runtime/debug"
@@ -281,10 +290,7 @@ PASS_COUNT="$(grep -c '^\[PASS\]' "${SMOKE_LOG}" || true)"
 echo "  [OK] smoke_test_arm64 passed (${PASS_COUNT} checks, ${SMOKE_ELAPSED_MS} ms)"
 echo ""
 
-echo "[5/6] Skipping retired y700_twin_selftest (y700_sim removed)"
-echo ""
-
-echo "[6/6] Booting real AArch64 lifted Launch.exe (${MAX_FRAMES} frames) under QEMU AArch64..."
+echo "[5/5] Booting real AArch64 lifted Launch.exe (${MAX_FRAMES} frames) under QEMU AArch64..."
 HOST_LOG="${LOG_DIR}/dw8_host_arm64.log"
 HOST_START_MS="$(date +%s%3N)"
 set +e

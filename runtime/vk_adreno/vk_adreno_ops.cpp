@@ -1,7 +1,6 @@
 #include "vk_adreno_internal.h"
 #include "vk_pso_prewarm.h"
 #include "vk_pass_bisector.h"
-#include "../core/dw8_abi.h"
 #include "sm3_ir.h"
 
 #include <algorithm>
@@ -18,11 +17,6 @@
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
-
-extern "C" {
-__attribute__((weak)) extern uint8_t *g_dw8_mem_base;
-__attribute__((weak)) int dw8_mem_is_committed(uint32_t va, uint32_t size);
-}
 
 typedef struct dw8_window_lease {
     void    *win;
@@ -3845,9 +3839,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
 #ifdef __ANDROID__
     int android_present_ok = 1;
     if (dw8_android_begin_present) {
-        DW8_X28_ENTER_HOST();
         android_present_ok = dw8_android_begin_present();
-        DW8_X28_EXIT_HOST();
     }
 #endif
 
@@ -3981,9 +3973,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
         if (dump_mem != VK_NULL_HANDLE) b.vk.pfn_vkFreeMemory(b.device, dump_mem, nullptr);
 #ifdef __ANDROID__
         if (dw8_android_end_present) {
-            DW8_X28_ENTER_HOST();
             dw8_android_end_present();
-            DW8_X28_EXIT_HOST();
         }
 #endif
         dw8_vk_handle_device_lost();
@@ -4052,9 +4042,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
             if (dump_wr == VK_ERROR_DEVICE_LOST) {
 #ifdef __ANDROID__
                 if (dw8_android_end_present) {
-                    DW8_X28_ENTER_HOST();
                     dw8_android_end_present();
-                    DW8_X28_EXIT_HOST();
                 }
 #endif
                 dw8_vk_handle_device_lost();
@@ -4118,9 +4106,7 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
 
 #ifdef __ANDROID__
     if (dw8_android_end_present) {
-        DW8_X28_ENTER_HOST();
         dw8_android_end_present();
-        DW8_X28_EXIT_HOST();
     }
 #endif
 
@@ -4132,23 +4118,21 @@ int dw8_vk_present_frame(uint32_t /*dirty_src_rect*/, uint32_t /*dirty_dst_rect*
     b.telemetry.last_frame_ms = static_cast<double>(frame_dur_ns) / 1e6;
     const float last_frame_ms = static_cast<float>(b.telemetry.last_frame_ms);
 
-    /* D-17: Integer 1|2 frame-step governor (strictly default OFF; cutscene guard AB9A90==2 && ABBAB8!=2) */
+    /* D-17: Integer 1|2 frame-step governor (strictly default OFF; delegated via RHI engine callback) */
     if (!b.frame_step_gov_inited) {
         dw8_frame_step_gov_init(&b.frame_step_gov);
         b.frame_step_gov_inited = true;
     }
-    if (b.frame_step_gov.enabled && g_dw8_mem_base && dw8_mem_is_committed &&
-        dw8_mem_is_committed(DW8_FRAME_STEP_GUEST_ADDR, 4u) &&
-        dw8_mem_is_committed(DW8_FRAME_STEP_CUTSCENE_ADDR, 4u)) {
-        uint32_t cur_ab9a90 = 0u;
-        uint32_t cur_abbab8 = 0u;
-        std::memcpy(&cur_ab9a90, g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, 4u);
-        std::memcpy(&cur_abbab8, g_dw8_mem_base + DW8_FRAME_STEP_CUTSCENE_ADDR, 4u);
-        int override_valid = 0;
-        const uint32_t next_step = dw8_frame_step_gov_update(
-            &b.frame_step_gov, frame_dur_ns, cur_ab9a90, cur_abbab8, &override_valid);
-        if (override_valid && next_step != cur_ab9a90) {
-            std::memcpy(g_dw8_mem_base + DW8_FRAME_STEP_GUEST_ADDR, &next_step, 4u);
+    if (b.frame_step_gov.enabled) {
+        uint32_t cur_step = 0u;
+        uint32_t cur_cutscene = 0u;
+        if (dw8::vk::rhi_cbs().read_frame_step_state(&cur_step, &cur_cutscene)) {
+            int override_valid = 0;
+            const uint32_t next_step = dw8_frame_step_gov_update(
+                &b.frame_step_gov, frame_dur_ns, cur_step, cur_cutscene, &override_valid);
+            if (override_valid && next_step != cur_step) {
+                dw8::vk::rhi_cbs().write_frame_step_state(next_step);
+            }
         }
     }
 
