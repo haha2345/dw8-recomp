@@ -86,6 +86,7 @@ typedef struct {
 int      dw8_ring_log_init(const char *diag_dir);
 void     dw8_ring_log_shutdown(void);
 int      dw8_ring_log_write(const char *tag, const void *payload, size_t len);
+int      dw8_ring_log_export_tail(const char *dst_path, size_t max_payload_bytes);
 void     dw8_hitch_record(const dw8_hitch_event_t *ev);
 int      dw8_hitch_flush_now(void);
 uint64_t dw8_hitch_get_dropped_count(void);

@@ -250,6 +250,57 @@ int dw8_input_get_active_mode(void) {
     return mode;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern void dw8_bug_bundle_record_pad_frame(
+    uint32_t xbtns, int16_t lx, int16_t ly, int16_t rx, int16_t ry,
+    int16_t lt, int16_t rt, uint32_t pov);
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+__attribute__((weak)) extern uint64_t dw8_x28_enter_host(void);
+__attribute__((weak)) extern void     dw8_x28_exit_host(uint64_t saved_x28);
+#endif
+#endif
+
+static uint32_t di_btns_to_xbtns(const uint8_t btns[32], uint32_t pov) {
+    uint32_t xbtns = 0u;
+    if (btns[0]) xbtns |= DW8_XBTN_A;
+    if (btns[1]) xbtns |= DW8_XBTN_B;
+    if (btns[2]) xbtns |= DW8_XBTN_X;
+    if (btns[3]) xbtns |= DW8_XBTN_Y;
+    if (btns[4]) xbtns |= DW8_XBTN_LEFT_SHOULDER;
+    if (btns[5]) xbtns |= DW8_XBTN_RIGHT_SHOULDER;
+    if (btns[6]) xbtns |= DW8_XBTN_BACK;
+    if (btns[7]) xbtns |= DW8_XBTN_START;
+    if (btns[8]) xbtns |= DW8_XBTN_LEFT_THUMB;
+    if (btns[9]) xbtns |= DW8_XBTN_RIGHT_THUMB;
+    if (pov != 0xFFFFFFFFu) {
+        if (pov == 0u || pov == 4500u || pov == 31500u)     xbtns |= DW8_XBTN_DPAD_UP;
+        if (pov == 9000u || pov == 4500u || pov == 13500u)  xbtns |= DW8_XBTN_DPAD_RIGHT;
+        if (pov == 18000u || pov == 13500u || pov == 22500u) xbtns |= DW8_XBTN_DPAD_DOWN;
+        if (pov == 27000u || pov == 22500u || pov == 31500u) xbtns |= DW8_XBTN_DPAD_LEFT;
+    }
+    return xbtns;
+}
+
+static void notify_bug_bundle_pad0(uint32_t xbtns,
+                                   int16_t lx, int16_t ly,
+                                   int16_t rx, int16_t ry,
+                                   int16_t lt, int16_t rt,
+                                   uint32_t pov) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (dw8_bug_bundle_record_pad_frame) {
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+        uint64_t saved_x28 = dw8_x28_enter_host ? dw8_x28_enter_host() : 0u;
+        dw8_bug_bundle_record_pad_frame(xbtns, lx, ly, rx, ry, lt, rt, pov);
+        if (dw8_x28_exit_host) dw8_x28_exit_host(saved_x28);
+#else
+        dw8_bug_bundle_record_pad_frame(xbtns, lx, ly, rx, ry, lt, rt, pov);
+#endif
+    }
+#else
+    (void)xbtns; (void)lx; (void)ly; (void)rx; (void)ry; (void)lt; (void)rt; (void)pov;
+#endif
+}
+
 void dw8_input_set_touch_state_ex(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt, int pre_shaped) {
     static const struct { uint32_t mask; uint8_t di_btn; } kBtnMap[10] = {
         { DW8_XBTN_A,              0u },
@@ -306,7 +357,11 @@ void dw8_input_set_touch_state_ex(uint32_t xbtns, float lx, float ly, float rx, 
     g_touch_pad.axes[4] = clamp_f_to_i16(lt, 1);
     g_touch_pad.axes[5] = clamp_f_to_i16(rt, 1);
     g_touch_pad.pre_shaped = pre_shaped ? 1 : 0;
+    int16_t snap_lx = g_touch_pad.axes[0], snap_ly = g_touch_pad.axes[1];
+    int16_t snap_rx = g_touch_pad.axes[2], snap_ry = g_touch_pad.axes[3];
+    int16_t snap_lt = g_touch_pad.axes[4], snap_rt = g_touch_pad.axes[5];
     pthread_mutex_unlock(&g_inj_lock);
+    notify_bug_bundle_pad0(xbtns, snap_lx, snap_ly, snap_rx, snap_ry, snap_lt, snap_rt, pov);
 }
 
 void dw8_input_set_touch_state(uint32_t xbtns, float lx, float ly, float rx, float ry, float lt, float rt) {
@@ -338,7 +393,14 @@ void dw8_input_inject_pad_button(int pad_idx, int btn, int pressed) {
     if (changed) {
         edge_fifo_push(&g_pad_fifo[pad_idx], 0x30u + (uint32_t)btn, (uint32_t)nv, edge_now_ms());
     }
+    uint32_t inj_xbtns = (pad_idx == 0) ? di_btns_to_xbtns(p->buttons, p->pov) : 0u;
+    int16_t inj_lx = p->axes[0], inj_ly = p->axes[1], inj_rx = p->axes[2], inj_ry = p->axes[3];
+    int16_t inj_lt = p->axes[4], inj_rt = p->axes[5];
+    uint32_t inj_pov = p->pov;
     pthread_mutex_unlock(&g_inj_lock);
+    if (pad_idx == 0) {
+        notify_bug_bundle_pad0(inj_xbtns, inj_lx, inj_ly, inj_rx, inj_ry, inj_lt, inj_rt, inj_pov);
+    }
 }
 
 void dw8_input_inject_pad_axis(int pad_idx, int axis, float value) {
@@ -648,6 +710,10 @@ static void finalize_and_pack_pad(int pad_idx, const int32_t axis_min[6], const 
     }
 
     int32_t trig_z = dw8_input_compute_trig_z(pad_idx, lt, rt, dw8_input_get_trigger_mode());
+
+    if (pad_idx == 0) {
+        notify_bug_bundle_pad0(di_btns_to_xbtns(btns, pov), lx_s, ly_s, rx_s, ry_s, lt, rt, pov);
+    }
 
     /* Launch.exe Profile 10 maps Move=(lX,lY), L2/R2=(lZ+,lZ-), Cam U/D=lRy, Cam L/R=lRz */
     pack_di_joystate(axis_min, axis_max, lx_s, ly_s, (int16_t)trig_z, rx_s, ry_s, rx_s, pov, btns, dst, cb_data);

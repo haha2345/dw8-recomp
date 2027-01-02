@@ -222,6 +222,7 @@ add_library(dw8recomp SHARED
     jni_bridge.cpp
     "${DW8_RUNTIME_DIR}/debug/dw8_crash_handler.c"
     "${DW8_RUNTIME_DIR}/debug/dw8_ring_log.c"
+    "${DW8_RUNTIME_DIR}/debug/dw8_bug_bundle.c"
 )
 
 target_include_directories(dw8recomp PRIVATE

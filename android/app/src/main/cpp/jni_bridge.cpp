@@ -49,6 +49,7 @@
 #error "Must compile jni_bridge.cpp without -ffixed-x28"
 #endif
 
+#include "dw8_bug_bundle.h"
 #include "dw8_crash_handler.h"
 #include "dw8_ring_log.h"
 
@@ -112,169 +113,9 @@ int      dw8_vk_run_device_facts_probe(void *native_window,
 #define DW8_JNI_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "DW8JNI", __VA_ARGS__)
 
 /* ============================================================================
- * AArch64 -ffixed-x28 boundary trampolines (non-x28 JNI <-> -ffixed-x28 runtime)
+ * AArch64 -ffixed-x28 boundary trampolines consolidated in x28_boundary.h (P-01)
  * ============================================================================ */
-#if defined(__aarch64__) && defined(DW8_LINK_RUNTIME)
-extern "C" {
-uintptr_t dw8_x28_trampoline6(uintptr_t a0, uintptr_t a1, uintptr_t a2,
-                              uintptr_t a3, uintptr_t a4, uintptr_t a5,
-                              void *fn, void *mem_base);
-uintptr_t dw8_x28_trampoline9(uintptr_t a0, uintptr_t a1, uintptr_t a2,
-                              uintptr_t a3, uintptr_t a4, uintptr_t a5,
-                              uintptr_t a6, uintptr_t a7, uintptr_t a8,
-                              void *fn, void *mem_base);
-void dw8_x28_trampoline_iif(int a0, int a1, float f0, void *fn, void *mem_base);
-void dw8_x28_trampoline_touch(uint32_t xbtns, void *fn, void *mem_base,
-                              float lx, float ly, float rx, float ry, float lt, float rt);
-}
-
-__asm__(
-    ".text\n"
-    ".p2align 4\n"
-    ".hidden dw8_x28_trampoline6\n"
-    ".global dw8_x28_trampoline6\n"
-    ".type dw8_x28_trampoline6, %function\n"
-    "dw8_x28_trampoline6:\n"
-    "  hint #34\n"
-    "  stp x29, x30, [sp, #-32]!\n"
-    "  mov x29, sp\n"
-    "  str x28, [sp, #16]\n"
-    "  mov x28, x7\n"
-    "  blr x6\n"
-    "  ldr x28, [sp, #16]\n"
-    "  ldp x29, x30, [sp], #32\n"
-    "  ret\n"
-    ".size dw8_x28_trampoline6, .-dw8_x28_trampoline6\n"
-
-    ".p2align 4\n"
-    ".hidden dw8_x28_trampoline9\n"
-    ".global dw8_x28_trampoline9\n"
-    ".type dw8_x28_trampoline9, %function\n"
-    "dw8_x28_trampoline9:\n"
-    "  hint #34\n"
-    "  ldr x11, [sp, #0]\n"
-    "  ldp x9, x10, [sp, #8]\n"
-    "  sub sp, sp, #48\n"
-    "  stp x29, x30, [sp, #16]\n"
-    "  add x29, sp, #16\n"
-    "  str x28, [sp, #32]\n"
-    "  str x11, [sp, #0]\n"
-    "  mov x28, x10\n"
-    "  blr x9\n"
-    "  ldr x28, [sp, #32]\n"
-    "  ldp x29, x30, [sp, #16]\n"
-    "  add sp, sp, #48\n"
-    "  ret\n"
-    ".size dw8_x28_trampoline9, .-dw8_x28_trampoline9\n"
-
-    ".p2align 4\n"
-    ".hidden dw8_x28_trampoline_iif\n"
-    ".global dw8_x28_trampoline_iif\n"
-    ".type dw8_x28_trampoline_iif, %function\n"
-    "dw8_x28_trampoline_iif:\n"
-    "  hint #34\n"
-    "  stp x29, x30, [sp, #-32]!\n"
-    "  mov x29, sp\n"
-    "  str x28, [sp, #16]\n"
-    "  mov x28, x3\n"
-    "  blr x2\n"
-    "  ldr x28, [sp, #16]\n"
-    "  ldp x29, x30, [sp], #32\n"
-    "  ret\n"
-    ".size dw8_x28_trampoline_iif, .-dw8_x28_trampoline_iif\n"
-
-    ".p2align 4\n"
-    ".hidden dw8_x28_trampoline_touch\n"
-    ".global dw8_x28_trampoline_touch\n"
-    ".type dw8_x28_trampoline_touch, %function\n"
-    "dw8_x28_trampoline_touch:\n"
-    "  hint #34\n"
-    "  stp x29, x30, [sp, #-32]!\n"
-    "  mov x29, sp\n"
-    "  str x28, [sp, #16]\n"
-    "  mov x9, x1\n"
-    "  mov x28, x2\n"
-    "  blr x9\n"
-    "  ldr x28, [sp, #16]\n"
-    "  ldp x29, x30, [sp], #32\n"
-    "  ret\n"
-    ".size dw8_x28_trampoline_touch, .-dw8_x28_trampoline_touch\n"
-);
-
-template <typename Fn>
-inline auto X28Call(Fn fn) {
-    using Ret = decltype(fn());
-    uintptr_t r = dw8_x28_trampoline6(0, 0, 0, 0, 0, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-
-template <typename Fn, typename A0>
-inline auto X28Call(Fn fn, A0 a0) {
-    using Ret = decltype(fn(a0));
-    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, 0, 0, 0, 0, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-
-template <typename Fn, typename A0, typename A1>
-inline auto X28Call(Fn fn, A0 a0, A1 a1) {
-    using Ret = decltype(fn(a0, a1));
-    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, 0, 0, 0, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-
-template <typename Fn, typename A0, typename A1, typename A2>
-inline auto X28Call(Fn fn, A0 a0, A1 a1, A2 a2) {
-    using Ret = decltype(fn(a0, a1, a2));
-    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,
-                                      0, 0, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-
-template <typename Fn, typename A0, typename A1, typename A2, typename A3>
-inline auto X28Call(Fn fn, A0 a0, A1 a1, A2 a2, A3 a3) {
-    using Ret = decltype(fn(a0, a1, a2, a3));
-    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,
-                                      (uintptr_t)a3, 0, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-
-template <typename Fn, typename A0, typename A1, typename A2, typename A3, typename A4>
-inline auto X28Call(Fn fn, A0 a0, A1 a1, A2 a2, A3 a3, A4 a4) {
-    using Ret = decltype(fn(a0, a1, a2, a3, a4));
-    uintptr_t r = dw8_x28_trampoline6((uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,
-                                      (uintptr_t)a3, (uintptr_t)a4, 0,
-                                      reinterpret_cast<void *>(fn),
-                                      static_cast<void *>(g_dw8_mem_base));
-    if constexpr (!std::is_void_v<Ret>) {
-        return (Ret)r;
-    }
-}
-#else
-template <typename Fn, typename... Args>
-inline auto X28Call(Fn fn, Args... args) {
-    return fn(args...);
-}
-#endif
+#include "x28_boundary.h"
 
 namespace {
 
@@ -456,6 +297,7 @@ void EnsureObservabilityInitialized(const std::string &internal_dir) {
         const std::string bid = ReadOwnBuildIdHex();
         (void)dw8_ring_log_init(diag_dir.c_str());
         (void)dw8_crash_handler_init(diag_dir.c_str(), bid.c_str());
+        (void)dw8_bug_bundle_init(diag_dir.c_str());
         DW8_JNI_LOGI("Observability ready: diag_dir=%s build_id=%s", diag_dir.c_str(), bid.c_str());
     });
 }

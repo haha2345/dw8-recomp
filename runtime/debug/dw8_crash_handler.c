@@ -57,6 +57,7 @@
 #define DW8_WD_CAP_SAVE_IO_NS     (10ull * 1000000000ull)
 #define DW8_WD_CAP_DRS_RESIZE_NS  (5ull  * 1000000000ull)
 #define DW8_WD_CAP_MEM_RECLAIM_NS (5ull  * 1000000000ull)
+#define DW8_WD_CAP_BUG_BUNDLE_NS  (3ull  * 1000000000ull)
 
 /* Plain CPU view matching runtime/core/cpu.h prefix (verified by _Static_assert in test) */
 typedef struct {
@@ -86,6 +87,7 @@ typedef struct {
     long         tid;
     uintptr_t    stack_lo;
     uintptr_t    stack_hi;
+    void        *active_cpu;
     char         name[32];
 } dw8_tracked_thread_t;
 
@@ -101,6 +103,7 @@ static uint8_t              *g_mem_base = NULL;
 static const char           *g_tel_src_str = "UNKNOWN";
 
 static _Thread_local void     *g_tls_active_cpu = NULL;
+static _Thread_local int       g_tls_tracked_slot = -1;
 static _Thread_local uintptr_t g_tls_stack_lo = 0;
 static _Thread_local uintptr_t g_tls_stack_hi = 0;
 static _Thread_local char      g_tls_thread_name[32] = "unknown";
@@ -151,8 +154,8 @@ static int                   g_installed_wd_sig = -1;
 static uint64_t              g_wd_hb_ns[DW8_WD_SLOT_COUNT];
 static long                  g_wd_slot_tid[DW8_WD_SLOT_COUNT];
 static uint32_t              g_wd_exempt_mask = 0u;
-static uint64_t              g_wd_exempt_enter_ns[8];
-static uint64_t              g_wd_exempt_cap_ns[8] = {
+static uint64_t              g_wd_exempt_enter_ns[DW8_WD_EXEMPT_BIT_COUNT];
+static uint64_t              g_wd_exempt_cap_ns[DW8_WD_EXEMPT_BIT_COUNT] = {
     0ull,
     0ull,
     0ull,
@@ -160,7 +163,8 @@ static uint64_t              g_wd_exempt_cap_ns[8] = {
     0ull,
     DW8_WD_CAP_SAVE_IO_NS,
     DW8_WD_CAP_DRS_RESIZE_NS,
-    DW8_WD_CAP_MEM_RECLAIM_NS
+    DW8_WD_CAP_MEM_RECLAIM_NS,
+    DW8_WD_CAP_BUG_BUNDLE_NS
 };
 static uint32_t              g_wd_poll_ms = DW8_WD_DEFAULT_POLL_MS;
 static uint32_t              g_wd_stall_ms = DW8_WD_DEFAULT_STALL_MS;
@@ -834,20 +838,21 @@ void dw8_watchdog_heartbeat(int thread_slot) {
 }
 
 static int exempt_bit_to_idx(uint32_t bit) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < DW8_WD_EXEMPT_BIT_COUNT; ++i) {
         if (bit == (1u << i)) return i;
     }
     return -1;
 }
 
 static void init_default_exempt_caps(void) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < DW8_WD_EXEMPT_BIT_COUNT; ++i) {
         __atomic_store_n(&g_wd_exempt_cap_ns[i], 0ull, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&g_wd_exempt_cap_ns[3], DW8_WD_CAP_PSO_PREWARM_NS, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wd_exempt_cap_ns[5], DW8_WD_CAP_SAVE_IO_NS, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wd_exempt_cap_ns[6], DW8_WD_CAP_DRS_RESIZE_NS, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wd_exempt_cap_ns[7], DW8_WD_CAP_MEM_RECLAIM_NS, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_wd_exempt_cap_ns[8], DW8_WD_CAP_BUG_BUNDLE_NS, __ATOMIC_RELAXED);
 }
 
 void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_ms) {
@@ -858,6 +863,7 @@ void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_m
         else if (idx == 5) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_SAVE_IO_NS, __ATOMIC_RELEASE);
         else if (idx == 6) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_DRS_RESIZE_NS, __ATOMIC_RELEASE);
         else if (idx == 7) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_MEM_RECLAIM_NS, __ATOMIC_RELEASE);
+        else if (idx == 8) __atomic_store_n(&g_wd_exempt_cap_ns[idx], DW8_WD_CAP_BUG_BUNDLE_NS, __ATOMIC_RELEASE);
         else __atomic_store_n(&g_wd_exempt_cap_ns[idx], 0ull, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&g_wd_exempt_cap_ns[idx], cap_ms * 1000000ull, __ATOMIC_RELEASE);
@@ -867,7 +873,7 @@ void dw8_watchdog_set_exempt_cap_ms_for_test(uint32_t exempt_bit, uint64_t cap_m
 void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
     uint64_t now = crash_mono_ns();
     if (enable) {
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < DW8_WD_EXEMPT_BIT_COUNT; ++i) {
             uint32_t bit = (1u << i);
             if (mask & bit) {
                 uint32_t cur = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_RELAXED);
@@ -876,10 +882,10 @@ void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
                 }
             }
         }
-        __atomic_fetch_or(&g_wd_exempt_mask, mask & 0xFFu, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&g_wd_exempt_mask, mask & DW8_WD_EXEMPT_ALL_MASK, __ATOMIC_RELEASE);
     } else {
-        __atomic_fetch_and(&g_wd_exempt_mask, ~(mask & 0xFFu), __ATOMIC_RELEASE);
-        for (int i = 0; i < 8; ++i) {
+        __atomic_fetch_and(&g_wd_exempt_mask, ~(mask & DW8_WD_EXEMPT_ALL_MASK), __ATOMIC_RELEASE);
+        for (int i = 0; i < DW8_WD_EXEMPT_BIT_COUNT; ++i) {
             if (mask & (1u << i)) {
                 __atomic_store_n(&g_wd_exempt_enter_ns[i], 0ull, __ATOMIC_RELEASE);
             }
@@ -888,11 +894,11 @@ void dw8_watchdog_set_exempt(uint32_t mask, int enable) {
 }
 
 uint32_t dw8_watchdog_get_effective_exempt(void) {
-    uint32_t raw = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_ACQUIRE) & 0xFFu;
+    uint32_t raw = __atomic_load_n(&g_wd_exempt_mask, __ATOMIC_ACQUIRE) & DW8_WD_EXEMPT_ALL_MASK;
     if (raw == 0u) return 0u;
     uint64_t now = crash_mono_ns();
     uint32_t eff = 0u;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < DW8_WD_EXEMPT_BIT_COUNT; ++i) {
         uint32_t bit = (1u << i);
         if (!(raw & bit)) continue;
         uint64_t cap = __atomic_load_n(&g_wd_exempt_cap_ns[i], __ATOMIC_ACQUIRE);
@@ -1162,12 +1168,21 @@ void dw8_crash_register_own_thread(const char *thread_name) {
     }
 
     long tid = get_tid_safe();
-    uint32_t idx = __atomic_fetch_add(&g_tracked_count, 1u, __ATOMIC_ACQ_REL);
-    if (idx < DW8_MAX_TRACKED_THRDS) {
-        g_tracked[idx].stack_lo = lo;
-        g_tracked[idx].stack_hi = hi;
-        memcpy(g_tracked[idx].name, g_tls_thread_name, sizeof(g_tracked[idx].name));
-        __atomic_store_n(&g_tracked[idx].tid, tid, __ATOMIC_RELEASE);
+    int slot = g_tls_tracked_slot;
+    if (slot < 0 || slot >= DW8_MAX_TRACKED_THRDS) {
+        uint32_t idx = __atomic_fetch_add(&g_tracked_count, 1u, __ATOMIC_ACQ_REL);
+        if (idx < DW8_MAX_TRACKED_THRDS) {
+            slot = (int)idx;
+            g_tls_tracked_slot = slot;
+        }
+    }
+    if (slot >= 0 && slot < DW8_MAX_TRACKED_THRDS) {
+        g_tracked[slot].stack_lo = lo;
+        g_tracked[slot].stack_hi = hi;
+        memcpy(g_tracked[slot].name, g_tls_thread_name, sizeof(g_tracked[slot].name));
+        void *cur_cpu = __atomic_load_n(&g_tls_active_cpu, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_tracked[slot].active_cpu, cur_cpu, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_tracked[slot].tid, tid, __ATOMIC_RELEASE);
     }
 }
 
@@ -1177,16 +1192,76 @@ void dw8_crash_set_guest_mem_base(void *mem_base) {
     __atomic_store_n(&g_mem_base, (uint8_t *)mem_base, __ATOMIC_RELEASE);
 }
 
+void *dw8_crash_get_guest_mem_base(void) {
+    return (void *)__atomic_load_n(&g_mem_base, __ATOMIC_ACQUIRE);
+}
+
 void dw8_crash_set_telemetry_source_str(const char *src_name) {
     __atomic_store_n(&g_tel_src_str, src_name ? src_name : "UNKNOWN", __ATOMIC_RELEASE);
 }
 
 void dw8_crash_set_active_cpu(void *cpu_ptr) {
     __atomic_store_n(&g_tls_active_cpu, cpu_ptr, __ATOMIC_RELAXED);
+    int slot = g_tls_tracked_slot;
+    if (slot >= 0 && slot < DW8_MAX_TRACKED_THRDS) {
+        __atomic_store_n(&g_tracked[slot].active_cpu, cpu_ptr, __ATOMIC_RELEASE);
+    }
 }
 
 void *dw8_crash_get_active_cpu(void) {
     return __atomic_load_n(&g_tls_active_cpu, __ATOMIC_RELAXED);
+}
+
+void dw8_crash_get_game_snapshot(uint32_t *out_frame, uint32_t *out_world_va, uint32_t *out_col_va) {
+    if (out_frame) *out_frame = __atomic_load_n(&g_snap_frame, __ATOMIC_ACQUIRE);
+    if (out_world_va) *out_world_va = __atomic_load_n(&g_snap_world_va, __ATOMIC_ACQUIRE);
+    if (out_col_va) *out_col_va = __atomic_load_n(&g_snap_col_va, __ATOMIC_ACQUIRE);
+}
+
+uint32_t dw8_crash_snapshot_threads(dw8_thread_cpu_snap_t *out_snaps, uint32_t max_snaps) {
+    if (!out_snaps || max_snaps == 0u) return 0u;
+    uint32_t total = __atomic_load_n(&g_tracked_count, __ATOMIC_ACQUIRE);
+    if (total > DW8_MAX_TRACKED_THRDS) total = DW8_MAX_TRACKED_THRDS;
+    uint32_t written = 0u;
+    long caller_tid = get_tid_safe();
+    int caller_seen = 0;
+
+    for (uint32_t i = 0u; i < total && written < max_snaps; ++i) {
+        long tid = __atomic_load_n(&g_tracked[i].tid, __ATOMIC_ACQUIRE);
+        if (tid <= 0) continue;
+        if (tid == caller_tid) caller_seen = 1;
+
+        dw8_thread_cpu_snap_t *dst = &out_snaps[written++];
+        memset(dst, 0, sizeof(*dst));
+        dst->tid = tid;
+        memcpy(dst->name, g_tracked[i].name, sizeof(dst->name) - 1u);
+        dst->name[sizeof(dst->name) - 1u] = '\0';
+
+        const dw8_cpu_view_t *cpu =
+            (const dw8_cpu_view_t *)__atomic_load_n(&g_tracked[i].active_cpu, __ATOMIC_ACQUIRE);
+        if (cpu != NULL) {
+            dst->has_active_cpu = 1u;
+            dst->guest_eip = __atomic_load_n(&cpu->eip, __ATOMIC_RELAXED);
+            dst->guest_esp = __atomic_load_n(&cpu->esp, __ATOMIC_RELAXED);
+        }
+    }
+
+    if (!caller_seen && written < max_snaps) {
+        const dw8_cpu_view_t *cpu =
+            (const dw8_cpu_view_t *)__atomic_load_n(&g_tls_active_cpu, __ATOMIC_RELAXED);
+        if (cpu != NULL) {
+            dw8_thread_cpu_snap_t *dst = &out_snaps[written++];
+            memset(dst, 0, sizeof(*dst));
+            dst->tid = caller_tid;
+            memcpy(dst->name, g_tls_thread_name, sizeof(dst->name) - 1u);
+            dst->name[sizeof(dst->name) - 1u] = '\0';
+            dst->has_active_cpu = 1u;
+            dst->guest_eip = __atomic_load_n(&cpu->eip, __ATOMIC_RELAXED);
+            dst->guest_esp = __atomic_load_n(&cpu->esp, __ATOMIC_RELAXED);
+        }
+    }
+
+    return written;
 }
 
 void dw8_crash_reload_seh_trampoline_env(void) {

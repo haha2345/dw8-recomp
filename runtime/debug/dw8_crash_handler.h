@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-/* Watchdog exemption bitmask (all 8 classes per SPEC §9.2.2 + M2.8 RT-10) */
+/* Watchdog exemption bitmask (9 classes: SPEC §9.2.2 + M2.8 RT-10 + Batch 0 BugBundle) */
 typedef enum {
     DW8_WD_EXEMPT_NONE         = 0u,
     DW8_WD_EXEMPT_PAUSED       = 1u << 0, /* App backgrounded / user pause (no cap) */
@@ -27,8 +27,12 @@ typedef enum {
     DW8_WD_EXEMPT_FMV_PLAYING  = 1u << 4, /* HD FMV playback active (no cap) */
     DW8_WD_EXEMPT_SAVE_IO      = 1u << 5, /* Atomic save / backup mirror (hard cap <= 10 s) */
     DW8_WD_EXEMPT_DRS_RESIZE   = 1u << 6, /* DRS RT resize / drain (hard cap <= 5 s) */
-    DW8_WD_EXEMPT_MEM_RECLAIM  = 1u << 7  /* Level-transition memory reclaim (hard cap <= 5 s) */
+    DW8_WD_EXEMPT_MEM_RECLAIM  = 1u << 7, /* Level-transition memory reclaim (hard cap <= 5 s) */
+    DW8_WD_EXEMPT_BUG_BUNDLE   = 1u << 8  /* L3+R3 BugBundle atomic snapshot (hard cap <= 3 s) */
 } dw8_wd_exempt_t;
+
+#define DW8_WD_EXEMPT_BIT_COUNT 9
+#define DW8_WD_EXEMPT_ALL_MASK  0x1FFu
 
 #define DW8_WD_SLOT_MAIN    0
 #define DW8_WD_SLOT_RENDER  1
@@ -50,11 +54,22 @@ void     dw8_crash_handler_shutdown(void);
 void     dw8_crash_register_own_thread(const char *thread_name);
 
 /* Lock-free context & ring breadcrumbs */
+typedef struct {
+    long     tid;
+    char     name[32];
+    uint32_t guest_eip;
+    uint32_t guest_esp;
+    uint32_t has_active_cpu;
+} dw8_thread_cpu_snap_t;
+
 void     dw8_crash_set_guest_mem_base(void *mem_base);
+void    *dw8_crash_get_guest_mem_base(void);
 void     dw8_crash_set_telemetry_source_str(const char *src_name);
 void     dw8_crash_set_active_cpu(void *cpu_ptr);
 void    *dw8_crash_get_active_cpu(void);
 void     dw8_crash_update_game_snapshot(uint32_t frame, uint32_t world_va, uint32_t col_va);
+void     dw8_crash_get_game_snapshot(uint32_t *out_frame, uint32_t *out_world_va, uint32_t *out_col_va);
+uint32_t dw8_crash_snapshot_threads(dw8_thread_cpu_snap_t *out_snaps, uint32_t max_snaps);
 void     dw8_crash_record_vfs_open(uint32_t linkdata_id);
 void     dw8_crash_record_gfx_op(uint32_t op_tag, uint32_t arg0, uint32_t arg1);
 void     dw8_crash_register_vk_breadcrumbs(const void *gpu_slots, uint32_t slot_count,

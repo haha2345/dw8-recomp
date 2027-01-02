@@ -432,3 +432,169 @@ void dw8_hitch_record(const dw8_hitch_event_t *ev) {
 uint64_t dw8_hitch_get_dropped_count(void) {
     return __atomic_load_n(&g_hitch_dropped, __ATOMIC_RELAXED);
 }
+
+static int write_all_fd(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t rem = len;
+    while (rem > 0u) {
+        ssize_t nw = write(fd, p, rem);
+        if (nw < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        p += (size_t)nw;
+        rem -= (size_t)nw;
+    }
+    return 0;
+}
+
+static int is_valid_committed_rec_at(const uint8_t *buf, size_t off, size_t total) {
+    if (off + DW8_RING_REC_HDR_BYTES > total) return 0;
+    dw8_ring_rec_hdr_t hdr;
+    memcpy(&hdr, buf + off, sizeof(hdr));
+    if (hdr.state_flag != DW8_RING_REC_COMMITTED) return 0;
+    if (hdr.rec_len < DW8_RING_REC_HDR_BYTES || hdr.rec_len > DW8_RING_REC_MAX_BYTES) return 0;
+    if ((hdr.rec_len & 3u) != 0u) return 0;
+    if (off + (size_t)hdr.rec_len > total) return 0;
+    size_t plen = (size_t)hdr.rec_len - DW8_RING_REC_HDR_BYTES;
+    uint32_t crc = dw8_ring_crc32c(buf + off + DW8_RING_REC_HDR_BYTES, plen);
+    return (crc == hdr.payload_crc32c) ? 1 : 0;
+}
+
+int dw8_ring_log_export_tail(const char *dst_path, size_t max_payload_bytes) {
+    if (!dst_path || !dst_path[0]) return -1;
+    if (max_payload_bytes == 0u) max_payload_bytes = 256u * 1024u;
+    if (max_payload_bytes < DW8_RING_REC_MAX_BYTES) max_payload_bytes = DW8_RING_REC_MAX_BYTES;
+    max_payload_bytes = (max_payload_bytes + 3u) & ~(size_t)3u;
+
+    (void)dw8_hitch_flush_now();
+
+    uint8_t *packed = NULL;
+    size_t packed_len = 0u;
+    size_t tail_cap = max_payload_bytes;
+
+    if (__atomic_load_n(&g_ring_inited, __ATOMIC_ACQUIRE) && g_ring_hdr && g_ring_payload) {
+        uint32_t cap = g_ring_hdr->capacity;
+        if (tail_cap > (size_t)cap) tail_cap = (size_t)cap;
+        uint64_t cur = atomic_load_explicit(&g_ring_hdr->write_off, memory_order_acquire);
+        uint32_t wrap_gen = atomic_load_explicit(&g_ring_hdr->wrap_gen, memory_order_acquire);
+
+        if (cur > 0ull) {
+            if (wrap_gen == 0u && cur <= (uint64_t)tail_cap) {
+                size_t raw_len = (size_t)cur;
+                uint8_t *raw = (uint8_t *)malloc(raw_len);
+                packed = (uint8_t *)malloc(raw_len);
+                if (!raw || !packed) {
+                    free(raw);
+                    free(packed);
+                    return -1;
+                }
+                memcpy(raw, g_ring_payload, raw_len);
+                size_t off = 0u;
+                while (off + DW8_RING_REC_HDR_BYTES <= raw_len) {
+                    if (!is_valid_committed_rec_at(raw, off, raw_len)) {
+                        off += 4u;
+                        continue;
+                    }
+                    uint16_t rlen = 0u;
+                    memcpy(&rlen, raw + off, sizeof(rlen));
+                    memcpy(packed + packed_len, raw + off, (size_t)rlen);
+                    packed_len += (size_t)rlen;
+                    off += (size_t)rlen;
+                }
+                free(raw);
+            } else {
+                size_t win_len = tail_cap;
+                if (wrap_gen == 0u && cur < (uint64_t)win_len) win_len = (size_t)cur;
+                uint8_t *raw = (uint8_t *)malloc(win_len);
+                packed = (uint8_t *)malloc(win_len);
+                if (!raw || !packed) {
+                    free(raw);
+                    free(packed);
+                    return -1;
+                }
+                size_t end_pos = (size_t)(cur % (uint64_t)cap);
+                if (end_pos >= win_len) {
+                    memcpy(raw, g_ring_payload + (end_pos - win_len), win_len);
+                } else {
+                    size_t first_part = win_len - end_pos;
+                    memcpy(raw, g_ring_payload + ((size_t)cap - first_part), first_part);
+                    if (end_pos > 0u) {
+                        memcpy(raw + first_part, g_ring_payload, end_pos);
+                    }
+                }
+                size_t sync_off = 0u;
+                int synced = 0;
+                for (; sync_off + DW8_RING_REC_HDR_BYTES <= win_len; sync_off += 4u) {
+                    if (is_valid_committed_rec_at(raw, sync_off, win_len)) {
+                        synced = 1;
+                        break;
+                    }
+                }
+                if (synced) {
+                    size_t off = sync_off;
+                    while (off + DW8_RING_REC_HDR_BYTES <= win_len) {
+                        if (!is_valid_committed_rec_at(raw, off, win_len)) {
+                            off += 4u;
+                            continue;
+                        }
+                        uint16_t rlen = 0u;
+                        memcpy(&rlen, raw + off, sizeof(rlen));
+                        memcpy(packed + packed_len, raw + off, (size_t)rlen);
+                        packed_len += (size_t)rlen;
+                        off += (size_t)rlen;
+                    }
+                }
+                free(raw);
+            }
+        }
+    }
+
+    char tmp_path[640];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
+        free(packed);
+        return -1;
+    }
+
+    int fd = open(tmp_path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        free(packed);
+        return -1;
+    }
+
+    uint8_t hdr_bytes[DW8_RING_HEADER_BYTES];
+    memset(hdr_bytes, 0, sizeof(hdr_bytes));
+    uint32_t magic = DW8_RING_MAGIC;
+    uint32_t ver = DW8_RING_VERSION;
+    uint32_t cap32 = (uint32_t)tail_cap;
+    uint32_t rsv = 0u;
+    uint64_t woff = (uint64_t)packed_len;
+    uint32_t wgen = 0u;
+    memcpy(hdr_bytes + 0,  &magic, 4u);
+    memcpy(hdr_bytes + 4,  &ver,   4u);
+    memcpy(hdr_bytes + 8,  &cap32, 4u);
+    memcpy(hdr_bytes + 12, &rsv,   4u);
+    memcpy(hdr_bytes + 16, &woff,  8u);
+    memcpy(hdr_bytes + 24, &wgen,  4u);
+
+    int rc = write_all_fd(fd, hdr_bytes, sizeof(hdr_bytes));
+    if (rc == 0 && packed_len > 0u && packed != NULL) {
+        rc = write_all_fd(fd, packed, packed_len);
+    }
+    if (rc == 0) {
+        (void)fsync(fd);
+    }
+    close(fd);
+    free(packed);
+
+    if (rc != 0) {
+        (void)unlink(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, dst_path) != 0) {
+        (void)unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}

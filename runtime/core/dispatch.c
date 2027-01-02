@@ -40,54 +40,8 @@ __attribute__((weak)) extern int           dw8_hook_is_disabled(const char *name
 extern void dw8_register_seh_shims(void);
 #endif
 
-#ifdef __aarch64__
-DW8_NOINLINE uint64_t dw8_x28_enter_host(void) {
-    uint64_t val = 0u;
-    __asm__ volatile("mov %0, x28" : "=r"(val) :: "memory");
-    return val;
-}
-
-DW8_NOINLINE void dw8_x28_exit_host(uint64_t saved_x28) {
-    __asm__ volatile("mov x28, %0" :: "r"(saved_x28) : "memory");
-}
-
-DW8_NOINLINE void dw8_x28_reload_base(void) {
-    uint8_t *base = g_dw8_mem_base;
-    __asm__ volatile("mov x28, %0" :: "r"(base) : "memory");
-}
-
-DW8_NOINLINE void dw8_x28_ensure_base(void) {
-    uint8_t *base = g_dw8_mem_base;
-    if (DW8_LIKELY(base != NULL)) {
-        uint8_t *cur = NULL;
-        __asm__ volatile("mov %0, x28" : "=r"(cur));
-        if (DW8_UNLIKELY(cur != base)) {
-            __asm__ volatile("mov x28, %0" :: "r"(base) : "memory");
-        }
-    }
-}
-
-DW8_NOINLINE void dw8_x28_trampoline(void (*fn)(void *), void *arg) {
-    uint64_t saved = dw8_x28_enter_host();
-    dw8_x28_reload_base();
-    if (fn) fn(arg);
-    dw8_x28_exit_host(saved);
-}
-
-DW8_NOINLINE void dw8_x28_call_guest(dw8_lifted_fn fn, CPU *c) {
-    uint64_t saved = dw8_x28_enter_host();
-    dw8_x28_reload_base();
-    if (fn) fn(c);
-    dw8_x28_exit_host(saved);
-}
-
-DW8_NOINLINE void dw8_x28_dispatch(CPU *c, uint32_t target_va) {
-    uint64_t saved = dw8_x28_enter_host();
-    dw8_x28_reload_base();
-    dispatch(c, target_va);
-    dw8_x28_exit_host(saved);
-}
-#endif
+#define DW8_DEFINE_RUNTIME_X28_HELPERS 1
+#include "../debug/x28_boundary.h"
 
 /* ---- Lifted function open-addressing hash table ---- */
 typedef struct {

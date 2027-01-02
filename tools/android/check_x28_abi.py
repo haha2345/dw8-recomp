@@ -4,9 +4,9 @@ tools/android/check_x28_abi.py
 
 Static binary ABI hard-gate for -ffixed-x28 isolation (SPEC §9.1.2):
   Gate A: Scan dw8_runtime (.a/.o) + libdw8_lifted_arm64.a with llvm-objdump -d.
-          Assert ZERO writes/clobbers to x28/w28 outside the dispatch.c trampoline whitelist.
-  Gate B: Scan non-x28 objects (jni_bridge.cpp.o, dw8_crash_handler.c.o, dw8_ring_log.c.o)
-          with llvm-nm / llvm-objdump -d. Assert ZERO reference to dw8_x28_base.
+          Assert ZERO writes/clobbers to x28/w28 outside the runtime/debug/x28_boundary.h whitelist.
+  Gate B: Scan non-x28 objects (jni_bridge.cpp.o, dw8_crash_handler.c.o, dw8_ring_log.c.o,
+          dw8_bug_bundle.c.o) with llvm-nm / llvm-objdump -d. Assert ZERO reference to dw8_x28_base.
   Gate C: Preprocess check (`clang -dM -E`) verifying DW8_USE_FIXED_X28 is NOT defined
           on dw8recomp non-x28 translation units.
 """
@@ -26,6 +26,13 @@ WHITELIST_FUNCS: Set[str] = {
     "dw8_x28_exit_host",
     "dw8_x28_reload_base",
     "dw8_x28_ensure_base",
+    "dw8_x28_trampoline",
+    "dw8_x28_call_guest",
+    "dw8_x28_dispatch",
+    "dw8_x28_trampoline6",
+    "dw8_x28_trampoline9",
+    "dw8_x28_trampoline_iif",
+    "dw8_x28_trampoline_touch",
     "dispatch",
 }
 

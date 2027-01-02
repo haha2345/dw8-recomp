@@ -108,6 +108,7 @@ target_compile_definitions(dw8_runtime PUBLIC
 set(DW8_DEBUG_C_SOURCES
     runtime/debug/dw8_crash_handler.c
     runtime/debug/dw8_ring_log.c
+    runtime/debug/dw8_bug_bundle.c
 )
 
 set(DW8_TARGET_ARCH_BASE_FLAGS "")
@@ -129,6 +130,7 @@ endif()
 
 add_library(dw8_debug_obs STATIC ${DW8_DEBUG_C_SOURCES})
 target_include_directories(dw8_debug_obs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug")
+target_compile_definitions(dw8_debug_obs PRIVATE DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT})
 target_compile_options(dw8_debug_obs PRIVATE
     -O2
     -g

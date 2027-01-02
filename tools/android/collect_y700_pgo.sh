@@ -158,14 +158,59 @@ cp -f "$HW_CMAKE_DIR/libdw8recomp.so" "$PGO_WORK/lib/arm64-v8a/libdw8recomp.so"
     zip -q -u base.apk lib/arm64-v8a/libdw8recomp.so
 )
 "$SDK_HOME/build-tools/36.0.0/zipalign" -f -p 4 "$PGO_WORK/base.apk" "$PGO_WORK/aligned.apk"
-KEYSTORE="${DW8_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
+
+# Mandatory permanent personal keystore (D-05 / P-04: zero fallback to temporary SDK keystore!)
+EXPECTED_CERT_FILE="$SCRIPT_DIR/expected_signing_cert_sha256.txt"
+KS_PROPS_FILE="$REPO_ROOT/android/keystore.properties"
+read_ks_prop() {
+    local key="$1"
+    if [[ -f "$KS_PROPS_FILE" ]]; then
+        grep -E "^${key}=" "$KS_PROPS_FILE" | tail -n 1 | cut -d'=' -f2- | tr -d '\r' || true
+    fi
+}
+KEYSTORE="${DW8_KEYSTORE_PATH:-$(read_ks_prop storeFile)}"
+if [[ -z "$KEYSTORE" ]]; then
+    KEYSTORE="$HOME/.dw8_y700_personal.jks"
+fi
+KEY_ALIAS="${DW8_KEY_ALIAS:-$(read_ks_prop keyAlias)}"
+if [[ -z "$KEY_ALIAS" ]]; then
+    KEY_ALIAS="dw8_y700_personal"
+fi
+KEYSTORE_PASS="${DW8_KEYSTORE_PASS:-$(read_ks_prop storePassword)}"
+PASS_FILE="${DW8_KEYSTORE_PASS_FILE:-$HOME/.dw8_y700_personal.pass}"
+if [[ -z "$KEYSTORE_PASS" && -s "$PASS_FILE" ]]; then
+    KEYSTORE_PASS="$(tr -d '\r\n' < "$PASS_FILE")"
+fi
+KEY_PASS="${DW8_KEY_PASS:-$(read_ks_prop keyPassword)}"
+if [[ -z "$KEY_PASS" ]]; then
+    KEY_PASS="$KEYSTORE_PASS"
+fi
+if [[ ! -f "$KEYSTORE" || ! -r "$KEYSTORE" ]]; then
+    echo "[ERR] Permanent personal keystore missing or unreadable: $KEYSTORE (zero personal-key fallback)" >&2
+    exit 1
+fi
+if [[ -z "$KEYSTORE_PASS" || -z "$KEY_PASS" ]]; then
+    echo "[ERR] Keystore password missing (set DW8_KEYSTORE_PASS, DW8_KEYSTORE_PASS_FILE, or android/keystore.properties)" >&2
+    exit 1
+fi
+if [[ ! -s "$EXPECTED_CERT_FILE" ]]; then
+    echo "[ERR] Missing signing cert anchor file: $EXPECTED_CERT_FILE" >&2
+    exit 1
+fi
+EXPECTED_CERT_SHA256="$(tr -d ':\r\n \t' < "$EXPECTED_CERT_FILE" | tr '[:upper:]' '[:lower:]')"
 "$SDK_HOME/build-tools/36.0.0/apksigner" sign \
     --ks "$KEYSTORE" \
-    --ks-key-alias "${DW8_KEY_ALIAS:-androiddebugkey}" \
-    --ks-pass "pass:${DW8_KEYSTORE_PASS:-android}" \
-    --key-pass "pass:${DW8_KEY_PASS:-${DW8_KEYSTORE_PASS:-android}}" \
+    --ks-key-alias "$KEY_ALIAS" \
+    --ks-pass "pass:$KEYSTORE_PASS" \
+    --key-pass "pass:$KEY_PASS" \
     --out "$PGO_APK" \
     "$PGO_WORK/aligned.apk"
+ACTUAL_CERT_SHA256="$("$SDK_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$PGO_APK" \
+    | grep -E 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':\r\n \t' | tr '[:upper:]' '[:lower:]')"
+if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+    echo "[ERR] Signed PGO APK cert SHA-256 ($ACTUAL_CERT_SHA256) != expected ($EXPECTED_CERT_SHA256)" >&2
+    exit 1
+fi
 
 # 2. Deploy and collect trace on physical Y700
 echo "[2/5] Installing instrumented APK and preparing $DEVICE_PGO_DIR..."
