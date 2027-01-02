@@ -1,12 +1,13 @@
 """
 tools/lift/dw8_opt_pass/tbaa_domains.py
 
-5-domain TBAA / noalias memory access disambiguation pass:
+Tiered TBAA / noalias + ARMv9.2 (+rcpc3) TSO memory ordering disambiguation pass (FEX M-05):
   1. cpu_state        (CPU * __restrict c)
-  2. guest_stack      (rd*_stk / wr*_stk)
-  3. guest_rdata_bind (rd*_ro)
-  4. guest_tls        (rd*_tls / wr*_tls)
-  5. guest_heap_data  (rd*_heap / wr*_heap)
+  2. guest_stack      (rd*_stk / wr*_stk — strictly ESP-only barrier-exempt, zero EBP exemption)
+  3. guest_rdata_bind (rd*_ro  — immutable .rdata / .bind)
+  4. guest_tls        (rd*_tls / wr*_tls — thread-private FS:[...])
+  5. guest_tso_data   (rd*_tso / wr*_tso — PE .data/.bss shared globals via ARMv9 +rcpc3 ldapr/stlr)
+  6. guest_heap       (rd*_heap / wr*_heap)
 """
 from __future__ import annotations
 
@@ -20,75 +21,148 @@ HEAP_LO, HEAP_HI = 0x10000000, 0x80000000
 _FS_RD_RE = re.compile(r"\bFS_RD(8|16|32)\(\s*c\s*,\s*([^)]+)\)")
 _FS_WR_RE = re.compile(r"\bFS_WR(8|16|32)\(\s*c\s*,\s*([^,]+),\s*([^)]+)\)")
 
-# Match balanced single-level rd{8,16,32}(expr) and wr{8,16,32}(expr, val)
-_RD_MEM_RE = re.compile(r"\brd(8|16|32)\(([^()]+|\([^()]+\))\)")
-_WR_MEM_RE = re.compile(r"\bwr(8|16|32)\(([^(),]+|\([^()]+\)),\s*")
+_MEM_CALL_RE = re.compile(r"\b(rd|wr)(8|16|32|64)\(")
+_NESTED_RD_RE = re.compile(r"\brd(?:8|16|32|64|f32|f64|f80|i16|i32|i64|ss|sd|xm)(?:_[a-z]+)?\(")
 
 _GVA_RE = re.compile(r"GVA\(0x([0-9A-Fa-f]+)\)")
-_ESP_SIMPLE_RE = re.compile(r"^\(?\s*c->esp(?:\s*\+\s*0x([0-9A-Fa-f]+)u)?\s*\)?$")
-_EBP_SIMPLE_RE = re.compile(r"^\(?\s*c->ebp(?:\s*\+\s*0x([0-9A-Fa-f]+)u)?\s*\)?$")
+# Strictly ESP-only stack exemption (FEX IsNonTSOReg: EBP is NEVER exempt under -Oy / FPO)
+_ESP_SIMPLE_RE = re.compile(
+    r"^c->esp(?:\s*([+-])\s*0x([0-9A-Fa-f]+)u)?$"
+)
 
 
 def _is_small_signed_disp(u32_val: int) -> bool:
     return u32_val <= 0xFFFF or u32_val >= 0xFFFF0000
 
 
-def _classify_expr(expr: str, ebp_is_frame_ptr: bool) -> str | None:
+def _unwrap_outer_parens(expr: str) -> str:
     s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        wrapped = True
+        for idx, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        s = s[1:-1].strip()
+    return s
+
+
+def _strip_nested_reads(expr: str) -> str:
+    """Remove nested rd*(...) sub-expressions so indirect pointers loaded from .data/.rdata
+    are never misclassified as direct accesses to .data/.rdata."""
+    out = []
+    pos = 0
+    n = len(expr)
+    while pos < n:
+        m = _NESTED_RD_RE.search(expr, pos)
+        if not m:
+            out.append(expr[pos:])
+            break
+        out.append(expr[pos:m.start()])
+        depth = 1
+        j = m.end()
+        while j < n and depth > 0:
+            if expr[j] == "(":
+                depth += 1
+            elif expr[j] == ")":
+                depth -= 1
+            j += 1
+        out.append("__INDIRECT__")
+        pos = j
+    return "".join(out)
+
+
+def _classify_expr(expr: str) -> str | None:
+    s = _unwrap_outer_parens(expr)
     m_esp = _ESP_SIMPLE_RE.match(s)
     if m_esp:
-        disp = int(m_esp.group(1), 16) if m_esp.group(1) else 0
+        disp = int(m_esp.group(2), 16) if m_esp.group(2) else 0
+        if m_esp.group(1) == "-":
+            disp = (-disp) & 0xFFFFFFFF
         if _is_small_signed_disp(disp):
             return "stk"
 
-    if ebp_is_frame_ptr:
-        m_ebp = _EBP_SIMPLE_RE.match(s)
-        if m_ebp:
-            disp = int(m_ebp.group(1), 16) if m_ebp.group(1) else 0
-            if _is_small_signed_disp(disp):
-                return "stk"
-
-    m_gva = _GVA_RE.search(s)
+    top_s = _strip_nested_reads(s)
+    m_gva = _GVA_RE.search(top_s)
     if m_gva:
         va = int(m_gva.group(1), 16)
         if (RDATA_LO <= va < RDATA_HI) or (BIND_LO <= va < BIND_HI):
             return "ro"
-        if (DATA_LO <= va < DATA_HI) or (HEAP_LO <= va < HEAP_HI):
+        if DATA_LO <= va < DATA_HI:
+            return "tso"
+        if HEAP_LO <= va < HEAP_HI:
             return "heap"
     return None
 
 
-def has_ebp_frame(insns) -> bool:
-    """Return True iff `ebp` is initialized from `esp` in prologue and never otherwise written."""
-    saw_frame_init = False
-    for idx, ins in enumerate(insns):
-        m = ins.mnemonic
-        ops = ins.operands
-        if idx < 8 and m == "mov" and len(ops) == 2:
-            if ins.op_str.replace(" ", "") == "ebp,esp":
-                saw_frame_init = True
-                continue
-        # Any other write to ebp/bp invalidates frame-pointer invariant
-        if ops and ops[0].type == 1:  # X86_OP_REG
-            # Ignore prologue push ebp / epilogue pop ebp if followed immediately by ret
-            if m in ("push",):
-                continue
-            rname = ins.reg_name(ops[0].reg) if hasattr(ins, "reg_name") else ""
-            if rname in ("ebp", "bp"):
-                if m == "pop" and idx + 1 < len(insns) and insns[idx + 1].mnemonic.startswith("ret"):
-                    continue
-                return False
-        if m in ("call", "leave"):
-            if m == "leave" and idx + 1 < len(insns) and insns[idx + 1].mnemonic.startswith("ret"):
-                continue
-            # Calling a callee preserves callee-saved EBP in standard Win32 ABI,
-            # unless it's an arbitrary function; still safe for ebp if prologue set it.
-    return saw_frame_init
+def _rewrite_mem_ops(text: str, stats=None) -> str:
+    out = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _MEM_CALL_RE.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:m.start()])
+        op, sz = m.group(1), m.group(2)
+        arg_start = m.end()
+        depth = 1
+        j = arg_start
+        comma_idx = -1
+        while j < n and depth > 0:
+            ch = text[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 1 and comma_idx < 0:
+                comma_idx = j
+            j += 1
+        if depth != 0:
+            out.append(text[m.start():])
+            break
+        call_end = j - 1
+        if op == "rd" and comma_idx < 0:
+            raw_addr = text[arg_start:call_end]
+            rewritten_addr = _rewrite_mem_ops(raw_addr, stats)
+            dom = _classify_expr(raw_addr)
+            if dom:
+                if stats is not None:
+                    stats[f"tbaa_{dom}"] += 1
+                clean_addr = _unwrap_outer_parens(rewritten_addr)
+                out.append(f"rd{sz}_{dom}({clean_addr})")
+            else:
+                out.append(f"rd{sz}({rewritten_addr})")
+        elif op == "wr" and comma_idx >= 0:
+            raw_addr = text[arg_start:comma_idx]
+            raw_val = text[comma_idx + 1:call_end]
+            rewritten_addr = _rewrite_mem_ops(raw_addr, stats)
+            rewritten_val = _rewrite_mem_ops(raw_val.lstrip(), stats)
+            dom = _classify_expr(raw_addr)
+            if dom in ("stk", "tso", "heap"):
+                if stats is not None:
+                    stats[f"tbaa_{dom}"] += 1
+                clean_addr = _unwrap_outer_parens(rewritten_addr)
+                out.append(f"wr{sz}_{dom}({clean_addr}, {rewritten_val})")
+            else:
+                out.append(f"wr{sz}({rewritten_addr}, {rewritten_val})")
+        else:
+            out.append(text[m.start():j])
+        pos = j
+    return "".join(out)
 
 
 def apply_tbaa_domains(lines, insns=None, stats=None):
-    """Rewrite provably domain-disjoint memory accesses to 5-domain TBAA accessors."""
-    ebp_ok = has_ebp_frame(insns) if insns is not None else False
+    """Rewrite provably domain-disjoint memory accesses to tiered TBAA / TSO accessors."""
+    del insns  # EBP frame heuristic deliberately removed (M-05: strictly ESP-only)
     out = []
     for line in lines:
         if "/* " in line and line.strip().startswith("/*"):
@@ -109,27 +183,11 @@ def apply_tbaa_domains(lines, insns=None, stats=None):
         new_line = _FS_RD_RE.sub(_fs_rd, line)
         new_line = _FS_WR_RE.sub(_fs_wr, new_line)
 
-        # 2. Read domain disambiguation (stk / ro / heap)
-        def _rd_sub(m):
-            sz, expr = m.group(1), m.group(2)
-            dom = _classify_expr(expr, ebp_ok)
-            if dom:
-                if stats is not None:
-                    stats[f"tbaa_{dom}"] += 1
-                return f"rd{sz}_{dom}({expr})"
-            return m.group(0)
-
-        # 3. Write domain disambiguation (stk / heap; never emit wr_ro)
-        def _wr_sub(m):
-            sz, expr = m.group(1), m.group(2)
-            dom = _classify_expr(expr, ebp_ok)
-            if dom in ("stk", "heap"):
-                if stats is not None:
-                    stats[f"tbaa_{dom}"] += 1
-                return f"wr{sz}_{dom}({expr}, "
-            return m.group(0)
-
-        new_line = _RD_MEM_RE.sub(_rd_sub, new_line)
-        new_line = _WR_MEM_RE.sub(_wr_sub, new_line)
+        # 2. Balanced read/write domain disambiguation (stk / ro / tso / heap)
+        if "/* " in new_line:
+            code_part, comment_part = new_line.split("/* ", 1)
+            new_line = _rewrite_mem_ops(code_part, stats) + "/* " + comment_part
+        else:
+            new_line = _rewrite_mem_ops(new_line, stats)
         out.append(new_line)
     return out

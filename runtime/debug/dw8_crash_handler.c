@@ -59,16 +59,31 @@
 #define DW8_WD_CAP_MEM_RECLAIM_NS (5ull  * 1000000000ull)
 #define DW8_WD_CAP_BUG_BUNDLE_NS  (3ull  * 1000000000ull)
 
-/* Plain CPU view matching runtime/core/cpu.h prefix (verified by _Static_assert in test) */
+/* Plain 160-byte CPU view matching runtime/core/cpu.h prefix (verified by _Static_assert in dw8_abi.h & test) */
 typedef struct {
-    uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    union { uint64_t eax_slot; uint32_t eax; };
+    union { uint64_t ecx_slot; uint32_t ecx; };
+    union { uint64_t edx_slot; uint32_t edx; };
+    union { uint64_t ebx_slot; uint32_t ebx; };
+    union { uint64_t esp_slot; uint32_t esp; };
+    union { uint64_t ebp_slot; uint32_t ebp; };
+    union { uint64_t esi_slot; uint32_t esi; };
+    union { uint64_t edi_slot; uint32_t edi; };
     uint32_t eip;
-    uint32_t cf, zf, sf, of, pf, af, df;
-    double   st[8];
-    int      fpu_top;
+    uint32_t df;
+    uint32_t eflags_cache;
+    int32_t  fpu_top;
     uint32_t fpu_sw;
     uint32_t fs_base;
+    uint16_t fpu_cw_xor;
+    uint16_t fpu_tw;
+    uint32_t mxcsr_xor;
+    union {
+        double st[8];
+        double fpu_st[8];
+    };
 } dw8_cpu_view_t;
+_Static_assert(sizeof(dw8_cpu_view_t) == 160u, "dw8_cpu_view_t prefix must be 160 bytes");
 
 typedef struct {
     uint32_t op_tag;
@@ -373,11 +388,14 @@ static void emit_cpu_snapshot(emit_ctx_t *e) {
     emit_str(e, "  eip="); emit_hex32(e, c->eip);
     emit_str(e, " fpu_top="); emit_dec_i64(e, (int64_t)c->fpu_top);
     emit_str(e, " fpu_sw="); emit_hex32(e, c->fpu_sw);
-    emit_str(e, " flags=");
-    emit_dec_u64(e, c->cf ? 1u : 0u);
-    emit_dec_u64(e, c->zf ? 1u : 0u);
-    emit_dec_u64(e, c->sf ? 1u : 0u);
-    emit_dec_u64(e, c->of ? 1u : 0u);
+    {
+        uint32_t efl = c->eflags_cache;
+        emit_str(e, " flags=");
+        emit_dec_u64(e, (efl & 1u) ? 1u : 0u);
+        emit_dec_u64(e, ((efl >> 6) & 1u) ? 1u : 0u);
+        emit_dec_u64(e, ((efl >> 7) & 1u) ? 1u : 0u);
+        emit_dec_u64(e, ((efl >> 11) & 1u) ? 1u : 0u);
+    }
     emit_ch(e, '\n');
 }
 

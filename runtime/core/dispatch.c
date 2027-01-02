@@ -9,6 +9,7 @@
 #include "mem.h"
 #include "../win32/seh_unwinder.h"
 
+#include <assert.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <strings.h>
 
 uint32_t g_dw8_force_orig = 0u;
+uint8_t  g_dw8_unaligned_atomic_locks[64];
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((weak)) extern void  dw8_register_seh_shims(void);
@@ -330,16 +332,18 @@ uint32_t dw8_com_build_vtable(const char *iface_name, const char *const *method_
 }
 
 void dw8_dump_cpu(const CPU *c, const char *reason, uint32_t target_va) {
+    const uint32_t efl = c->eflags_cache;
     fprintf(stderr,
             "\n==================== DW8 CPU DIAGNOSTIC ====================\n"
             "Reason: %s  target_va=0x%08X\n"
             "EAX=0x%08X  ECX=0x%08X  EDX=0x%08X  EBX=0x%08X\n"
             "ESP=0x%08X  EBP=0x%08X  ESI=0x%08X  EDI=0x%08X\n"
-            "EIP=0x%08X  FS_BASE=0x%08X  CF=%u ZF=%u SF=%u OF=%u\n",
+            "EIP=0x%08X  FS_BASE=0x%08X  EFLAGS_CACHE=0x%04X (CF=%u ZF=%u SF=%u OF=%u)\n",
             reason ? reason : "unknown", target_va,
             c->eax, c->ecx, c->edx, c->ebx,
             c->esp, c->ebp, c->esi, c->edi,
-            c->eip, c->fs_base, c->cf, c->zf, c->sf, c->of);
+            c->eip, c->fs_base, efl,
+            (efl & 1u), ((efl >> 6) & 1u), ((efl >> 7) & 1u), ((efl >> 11) & 1u));
 
     if (g_dw8_mem_base && c->esp >= DW8_STACK_BASE && c->esp + 32u <= DW8_STACK_END) {
         fprintf(stderr, "Top 8 stack dwords [ESP..ESP+0x1C]:\n");
@@ -388,7 +392,23 @@ dw8_lifted_fn dw8_lookup_fn(uint32_t va) {
 #endif
 #endif
 
+#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
+#define DW8_ASSERT_X28_INVARIANT() \
+    do { \
+        assert(g_dw8_mem_base == NULL || dw8_x28_base == g_dw8_mem_base); \
+        if (DW8_UNLIKELY(g_dw8_mem_base != NULL && dw8_x28_base != g_dw8_mem_base)) { \
+            fprintf(stderr, "[AOT_FAIL_LOUD][X28_DRIFT] dw8_x28_base=%p != g_dw8_mem_base=%p\n", \
+                    (void *)dw8_x28_base, (void *)g_dw8_mem_base); \
+            fflush(stderr); \
+            abort(); \
+        } \
+    } while (0)
+#else
+#define DW8_ASSERT_X28_INVARIANT() ((void)0)
+#endif
+
 static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
+    DW8_ASSERT_X28_INVARIANT();
     if (DW8_UNLIKELY(dw8_win32_is_shutting_down && dw8_win32_is_shutting_down())) {
         if (dw8_win32_worker_exit_if_shutting_down) {
             dw8_win32_worker_exit_if_shutting_down();
@@ -474,24 +494,14 @@ static DW8_NOINLINE void dispatch_slow(CPU *c, uint32_t target_va) {
 }
 
 DW8_NOINLINE void dispatch(CPU *c, uint32_t target_va) {
-#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
-    uint8_t *base = g_dw8_mem_base;
-    uint8_t *saved_x28 = dw8_x28_base;
-    int need_restore = (base != NULL && saved_x28 != base);
-    if (DW8_UNLIKELY(need_restore)) {
-        dw8_x28_base = base;
-    }
-#endif
-    /* 1. Fast path: lifted .text functions (all below DW8_IAT_THUNK_BASE = 0x0E000000) */
+    /* 1. Fast path: lifted .text functions (all below DW8_IAT_THUNK_BASE = 0x0E000000).
+     * x28 is pinned exclusively at host->guest X28Call boundaries (M-06). */
     if (DW8_LIKELY(target_va < DW8_IAT_THUNK_BASE)) {
         fn_slot_t *tbl = g_fn_table;
         if (DW8_LIKELY(tbl != NULL && target_va != 0u)) {
             uint32_t idx = hash_va(target_va);
             if (DW8_LIKELY(tbl[idx].va == target_va)) {
                 tbl[idx].fn(c);
-#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
-                if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
-#endif
                 return;
             }
             uint32_t mask = g_fn_mask;
@@ -499,24 +509,16 @@ DW8_NOINLINE void dispatch(CPU *c, uint32_t target_va) {
                 idx = (idx + 1u) & mask;
                 if (tbl[idx].va == target_va) {
                     tbl[idx].fn(c);
-#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
-                    if (DW8_UNLIKELY(need_restore)) dw8_x28_base = saved_x28;
-#endif
                     return;
                 }
             }
         }
     }
     dispatch_slow(c, target_va);
-#if defined(__aarch64__) && defined(DW8_USE_FIXED_X28)
-    if (DW8_UNLIKELY(need_restore)) {
-        dw8_x28_base = saved_x28;
-    }
-#endif
 }
 
 void dispatch_jmp(CPU *c, uint32_t target_va) {
-    dispatch(c, target_va);
+    AOT_MUSTTAIL return dispatch(c, target_va);
 }
 
 /*
@@ -551,6 +553,7 @@ DW8_NOINLINE int dw8_dispatch_seh_protected(CPU *c, uint32_t entry_va,
 #endif
 
     dw8_x28_ensure_base();
+    DW8_ASSERT_X28_INVARIANT();
     dw8_stub_reset();
 
     dw8_seh_frame_t frame;
@@ -570,13 +573,15 @@ reenter_protected:
         } else if (sj == 3) {
             /* DW8_SEH_LONGJMP_CONTINUE: handler returned CONTINUE_EXECUTION */
             dw8_x28_ensure_base();
-    dw8_stub_reset();
+            DW8_ASSERT_X28_INVARIANT();
+            dw8_stub_reset();
             cur_va = c->eip;
             goto reenter_protected;
         } else {
             /* sj == 1 (EXECUTE_HANDLER / host catch) or sj == 2 (RtlUnwind) */
             dw8_x28_ensure_base();
-    dw8_stub_reset();
+            DW8_ASSERT_X28_INVARIANT();
+            dw8_stub_reset();
             if (sj == 2) {
                 c->eax = frame.return_value;
             }

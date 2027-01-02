@@ -15,14 +15,16 @@ extern "C" {
 #endif
 
 /* ---- 128-bit extended precision type for DW8_X87_STRICT mode ----
- * On AArch64 (Android/Linux AAPCS64), `long double` is IEEE 754 binary128
- * (LDBL_MANT_DIG == 113). On x86_64, `__float128` provides binary128. */
+ * Defined in cpu.h (embedded directly in struct CPU; zero detached _Thread_local arrays). */
+#ifndef DW8_FPU_EXT_T_DEFINED
+#define DW8_FPU_EXT_T_DEFINED
 #if defined(__aarch64__) || (defined(__LDBL_MANT_DIG__) && (__LDBL_MANT_DIG__ >= 113))
 typedef long double dw8_fpu_ext_t;
 #elif defined(__SIZEOF_FLOAT128__)
 typedef __float128 dw8_fpu_ext_t;
 #else
 typedef long double dw8_fpu_ext_t;
+#endif
 #endif
 
 static inline int dw8_x87_is_strict(void) {
@@ -38,16 +40,13 @@ static inline int dw8_x87_is_strict(void) {
 #endif
 }
 
-/* Thread-local 128-bit x87 shadow stack for Strict mode */
-static _Thread_local dw8_fpu_ext_t g_dw8_x87_ext[8];
-static _Thread_local uint64_t      g_dw8_x87_shadow_bits[8];
-
+/* Embedded per-CPU 128-bit x87 shadow stack for Strict mode (encapsulated in struct CPU) */
 static inline dw8_fpu_ext_t dw8_x87_get_ext(const CPU *c, int rel_idx) {
     int phys = (c->fpu_top + rel_idx) & 7;
     uint64_t cur_bits = 0;
     memcpy(&cur_bits, &c->st[phys], sizeof(double));
-    if (g_dw8_x87_shadow_bits[phys] == cur_bits) {
-        return g_dw8_x87_ext[phys];
+    if (c->fpu_shadow_bits[phys] == cur_bits) {
+        return c->fpu_ext[phys];
     }
     return (dw8_fpu_ext_t)c->st[phys];
 }
@@ -56,8 +55,8 @@ static inline void dw8_x87_set_ext(CPU *c, int rel_idx, dw8_fpu_ext_t val) {
     int phys = (c->fpu_top + rel_idx) & 7;
     double d = (double)val;
     c->st[phys] = d;
-    g_dw8_x87_ext[phys] = val;
-    memcpy(&g_dw8_x87_shadow_bits[phys], &d, sizeof(double));
+    c->fpu_ext[phys] = val;
+    memcpy(&c->fpu_shadow_bits[phys], &d, sizeof(double));
 }
 
 static inline void fpush_strict(CPU * __restrict c, dw8_fpu_ext_t v) {
@@ -184,26 +183,26 @@ static inline void op_fxam(CPU * __restrict c) {
  * Appears once at 0x005B1ED4 (unreachable embedded jump-table dword 0x005B1F37
  * inside MSVC CRT memcpy), implemented faithfully for architectural completeness.
  */
-static inline void op_aaa(CPU * __restrict c) {
+static inline void op_aaa(CPU * __restrict c, dw8_flags_t * __restrict fl) {
     uint8_t al = R8L(c->eax);
-    if ((al & 0x0Fu) > 9u || c->af) {
+    if ((al & 0x0Fu) > 9u || fl->af) {
         SET16(c->eax, (uint16_t)(R16(c->eax) + 0x0106u));
-        c->af = 1u;
-        c->cf = 1u;
+        fl->af = true;
+        fl->cf = true;
     } else {
-        c->af = 0u;
-        c->cf = 0u;
+        fl->af = false;
+        fl->cf = false;
     }
     SET8L(c->eax, R8L(c->eax) & 0x0Fu);
 }
 
-static inline void dw8_x87_invalidate_shadow(const CPU *c) {
+static inline void dw8_x87_invalidate_shadow(CPU *c) {
     for (int p = 0; p < 8; ++p) {
         uint64_t cur_bits = 0;
         memcpy(&cur_bits, &c->st[p], sizeof(double));
-        g_dw8_x87_ext[p] = (dw8_fpu_ext_t)0.0;
+        c->fpu_ext[p] = (dw8_fpu_ext_t)0.0;
         /* Invert current double bit-pattern so dw8_x87_get_ext() never matches stale shadow bits. */
-        g_dw8_x87_shadow_bits[p] = ~cur_bits;
+        c->fpu_shadow_bits[p] = ~cur_bits;
     }
 }
 
@@ -315,7 +314,7 @@ static inline uint32_t _dw8_fpu_tag_from_f64(double v) {
  *   +12..+24: FIP, FCS/FOP, FDP, FDS (16 bytes)
  *   +28..+107 (80B): ST(0)..ST(7) as 80-bit extended doubles
  *
- * FNSAVE resets the FPU to FNINIT state and invalidates g_dw8_x87_shadow_bits.
+ * FNSAVE resets the FPU to FNINIT state and invalidates c->fpu_shadow_bits.
  */
 static inline void _dw8_op_fnsave(uint8_t * __restrict m, CPU * __restrict c, uint32_t addr) {
     uint32_t sw = (c->fpu_sw & ~0x3800u) | (((uint32_t)c->fpu_top & 7u) << 11);
@@ -390,16 +389,9 @@ static inline void op_frstor(CPU * __restrict c, uint32_t addr) {
 #endif
 
 /*
- * Indirect / tail-jump dispatcher bridge.
- * pcrecomp lift32_cpu.py emits dispatch_jmp(c, target) for indirect jmps
- * (switch fallbacks, IAT jump thunks, CRT _trandisp jumps). In the flat CPU
- * model, tail jumps share the same dispatcher entry point as calls.
+ * Indirect / tail-jump dispatcher declaration (defined in dispatch.c with AOT_MUSTTAIL).
  */
-#ifndef dispatch_jmp
-static inline void dispatch_jmp(CPU *c, uint32_t target_va) {
-    dispatch(c, target_va);
-}
-#endif
+void dispatch_jmp(CPU *c, uint32_t target_va);
 
 #ifdef __cplusplus
 }

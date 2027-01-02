@@ -4,7 +4,7 @@ tools/lift/dw8_opt_pass/cg_cluster.py
 Deterministic Pass-1 IR instruction-estimate call-graph clustering & bin-packing
 across C translation units (Phase B M2.1 / D-18 / RT-04):
   1. Estimates per-function emitted C byte footprint strictly from Pass-1 IR
-     (`(insns, end, labels, jumptables)` + `hot_abi` leaf frame structure),
+     (`(insns, end, labels, jumptables)`),
      completely decoupled from Pass-2 C text and `DIRECT_CALL_WRAPPERS`.
   2. Splits oversized call-graph connected components (e.g. the 200+ MB core
      component) at function boundaries via deterministic heavy-edge BFS so every
@@ -20,8 +20,6 @@ import collections
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from capstone.x86 import X86_OP_IMM
 
-from .hot_abi import _analyze_stack_frame
-
 DEFAULT_MAX_TU_BYTES = 3_000_000
 DEFAULT_MIN_TU_BYTES = 1_500_000
 CHUNK_HEADER_EST_BYTES = 185
@@ -31,12 +29,11 @@ def estimate_ir_function_bytes(
     va: int,
     ir_entry: Optional[tuple],
     crt_overrides: Iterable[int] = (),
-    enable_hot_abi: bool = True,
 ) -> int:
     """Estimate emitted C byte size for `va` strictly from Pass-1 IR.
 
     Invariant (RT-04): depends ONLY on disassembled Pass-1 IR `(insns, end, labels, jumptables)`
-    and `crt_overrides` / `enable_hot_abi`, NEVER on `DIRECT_CALL_WRAPPERS` or C text length.
+    and `crt_overrides`, NEVER on `DIRECT_CALL_WRAPPERS` or C text length.
     """
     if va in crt_overrides or ir_entry is None or not ir_entry[0]:
         return 1100
@@ -45,13 +42,7 @@ def estimate_ir_function_bytes(
     n_labels = len(labels)
     n_jt_cases = sum(len(targets) for targets in jumptables.values())
 
-    est = 210 + 124 * n_insns + 14 * n_labels + 96 * n_jt_cases
-    if enable_hot_abi:
-        is_hot_leaf, _, _, _ = _analyze_stack_frame(insns, labels)
-        if is_hot_leaf:
-            # Dual-entry hot ABI emits L_*_orig + L_*_native + L_* trampoline
-            est += 360 + 112 * n_insns + 12 * n_labels
-    return est
+    return 240 + 128 * n_insns + 14 * n_labels + 96 * n_jt_cases
 
 
 def _order_component_heavy_bfs(
@@ -88,7 +79,6 @@ def cluster_call_graph(
     pgo_weights: Optional[Dict[int, int]] = None,
     max_tu_bytes: int = DEFAULT_MAX_TU_BYTES,
     min_tu_bytes: int = DEFAULT_MIN_TU_BYTES,
-    enable_hot_abi: bool = True,
 ) -> List[List[int]]:
     """Partition `vas` into deterministic `<= max_tu_bytes` TU batches using Pass-1 IR estimates."""
     del chunk_size  # Replaced by Pass-1 IR byte budget (D-18 / ERR-B06); kept for call-site compatibility
@@ -102,7 +92,7 @@ def cluster_call_graph(
     min_budget = max(32768, min(int(min_tu_bytes), max_budget // 2))
 
     est_map: Dict[int, int] = {
-        va: estimate_ir_function_bytes(va, ir_map.get(va), crt_set, enable_hot_abi=enable_hot_abi)
+        va: estimate_ir_function_bytes(va, ir_map.get(va), crt_set)
         for va in sorted_vas
     }
 

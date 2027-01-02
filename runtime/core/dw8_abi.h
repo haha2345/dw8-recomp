@@ -46,39 +46,58 @@ extern "C" {
  * cannot drift from the struct; the static asserts pin the invariants the
  * lifter relies on (16-byte-aligned XMM array, GPR block first).
  * ===================================================================== */
-#define DW8_OFF_EAX   offsetof(CPU, eax)
-#define DW8_OFF_ECX   offsetof(CPU, ecx)
-#define DW8_OFF_EDX   offsetof(CPU, edx)
-#define DW8_OFF_EBX   offsetof(CPU, ebx)
-#define DW8_OFF_ESP   offsetof(CPU, esp)
-#define DW8_OFF_EBP   offsetof(CPU, ebp)
-#define DW8_OFF_ESI   offsetof(CPU, esi)
-#define DW8_OFF_EDI   offsetof(CPU, edi)
-#define DW8_OFF_EIP   offsetof(CPU, eip)
-#define DW8_OFF_FLAGS offsetof(CPU, cf)   /* cf,zf,sf,of,pf,af,df contiguous */
-#define DW8_OFF_ST    offsetof(CPU, st)   /* double st[8], x87 register stack */
-#define DW8_OFF_FPU_TOP  offsetof(CPU, fpu_top)
-#define DW8_OFF_FPU_SW   offsetof(CPU, fpu_sw)
-#define DW8_OFF_FS_BASE  offsetof(CPU, fs_base)
-#define DW8_OFF_XMM        offsetof(CPU, xmm)
-#define DW8_OFF_FPU_CW_XOR offsetof(CPU, fpu_cw_xor)
-#define DW8_OFF_MXCSR_XOR  offsetof(CPU, mxcsr_xor)
+#define DW8_OFF_EAX          offsetof(CPU, eax)
+#define DW8_OFF_ECX          offsetof(CPU, ecx)
+#define DW8_OFF_EDX          offsetof(CPU, edx)
+#define DW8_OFF_EBX          offsetof(CPU, ebx)
+#define DW8_OFF_ESP          offsetof(CPU, esp)
+#define DW8_OFF_EBP          offsetof(CPU, ebp)
+#define DW8_OFF_ESI          offsetof(CPU, esi)
+#define DW8_OFF_EDI          offsetof(CPU, edi)
+#define DW8_OFF_EIP          offsetof(CPU, eip)
+#define DW8_OFF_DF           offsetof(CPU, df)
+#define DW8_OFF_EFLAGS_CACHE offsetof(CPU, eflags_cache)
+#define DW8_OFF_FPU_TOP      offsetof(CPU, fpu_top)
+#define DW8_OFF_FPU_SW       offsetof(CPU, fpu_sw)
+#define DW8_OFF_FS_BASE      offsetof(CPU, fs_base)
+#define DW8_OFF_FPU_CW_XOR   offsetof(CPU, fpu_cw_xor)
+#define DW8_OFF_FPU_TW       offsetof(CPU, fpu_tw)
+#define DW8_OFF_MXCSR_XOR    offsetof(CPU, mxcsr_xor)
+#define DW8_OFF_ST           offsetof(CPU, st)
+#define DW8_OFF_FPU_ST       offsetof(CPU, fpu_st)
+#define DW8_OFF_XMM          offsetof(CPU, xmm)
+#define DW8_OFF_FPU_EXT      offsetof(CPU, fpu_ext)
+#define DW8_OFF_FPU_SHADOW   offsetof(CPU, fpu_shadow_bits)
 
-/* GPR block layout: eax..edi are 8 contiguous uint32_t at offset 0, then
- * eip, then the 7 flag/df words. The lifter's reg_read/reg_write and the
- * flag helpers assume exactly this.
+/* GPR block layout: eax..edi are 8-byte union-isolated slots (+0x00..+0x3F),
+ * followed by control/FPU/MXCSR words (+0x40..+0x5F) and double st[8] (+0x60..+0x9F).
+ * Arithmetic flags live as C local bools (dw8_flags_t) inside lifted functions.
  *
- * Crash-handler prefix lock: `dw8_cpu_view_t` in runtime/debug/dw8_crash_handler.c
- * inspects `eax..fs_base` without including `cpu.h` (to enforce zero `-ffixed-x28`
- * leakage). Every field in `eax..fs_base` is locked here at compile time. */
+ * Crash-handler 160-byte prefix lock: `dw8_cpu_view_t` in runtime/debug/dw8_crash_handler.c
+ * inspects `eax..st[7]` without including `cpu.h` (to enforce zero `-ffixed-x28`
+ * leakage). Every field in the 160-byte prefix is locked here at compile time. */
 typedef struct {
-    uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    union { uint64_t eax_slot; uint32_t eax; };
+    union { uint64_t ecx_slot; uint32_t ecx; };
+    union { uint64_t edx_slot; uint32_t edx; };
+    union { uint64_t ebx_slot; uint32_t ebx; };
+    union { uint64_t esp_slot; uint32_t esp; };
+    union { uint64_t ebp_slot; uint32_t ebp; };
+    union { uint64_t esi_slot; uint32_t esi; };
+    union { uint64_t edi_slot; uint32_t edi; };
     uint32_t eip;
-    uint32_t cf, zf, sf, of, pf, af, df;
-    double   st[8];
-    int      fpu_top;
+    uint32_t df;
+    uint32_t eflags_cache;
+    int32_t  fpu_top;
     uint32_t fpu_sw;
     uint32_t fs_base;
+    uint16_t fpu_cw_xor;
+    uint16_t fpu_tw;
+    uint32_t mxcsr_xor;
+    union {
+        double st[8];
+        double fpu_st[8];
+    };
 } dw8_abi_cpu_crash_view_t;
 
 #ifdef __cplusplus
@@ -86,35 +105,36 @@ typedef struct {
 #else
 #define DW8_ABI_ASSERT(cond, msg) _Static_assert(cond, msg)
 #endif
-DW8_ABI_ASSERT(offsetof(CPU, ecx) - offsetof(CPU, eax) == 4, "GPR block must be contiguous uint32_t");
-DW8_ABI_ASSERT(offsetof(CPU, eip) - offsetof(CPU, edi) == 4, "eip must follow edi");
-DW8_ABI_ASSERT(offsetof(CPU, df) - offsetof(CPU, cf) == 6 * sizeof(uint32_t),
-               "flags cf..af must be 6 contiguous uint32_t before df");
-DW8_ABI_ASSERT(offsetof(CPU, eax)     == offsetof(dw8_abi_cpu_crash_view_t, eax),     "dw8_cpu_view_t.eax drift");
-DW8_ABI_ASSERT(offsetof(CPU, ecx)     == offsetof(dw8_abi_cpu_crash_view_t, ecx),     "dw8_cpu_view_t.ecx drift");
-DW8_ABI_ASSERT(offsetof(CPU, edx)     == offsetof(dw8_abi_cpu_crash_view_t, edx),     "dw8_cpu_view_t.edx drift");
-DW8_ABI_ASSERT(offsetof(CPU, ebx)     == offsetof(dw8_abi_cpu_crash_view_t, ebx),     "dw8_cpu_view_t.ebx drift");
-DW8_ABI_ASSERT(offsetof(CPU, esp)     == offsetof(dw8_abi_cpu_crash_view_t, esp),     "dw8_cpu_view_t.esp drift");
-DW8_ABI_ASSERT(offsetof(CPU, ebp)     == offsetof(dw8_abi_cpu_crash_view_t, ebp),     "dw8_cpu_view_t.ebp drift");
-DW8_ABI_ASSERT(offsetof(CPU, esi)     == offsetof(dw8_abi_cpu_crash_view_t, esi),     "dw8_cpu_view_t.esi drift");
-DW8_ABI_ASSERT(offsetof(CPU, edi)     == offsetof(dw8_abi_cpu_crash_view_t, edi),     "dw8_cpu_view_t.edi drift");
-DW8_ABI_ASSERT(offsetof(CPU, eip)     == offsetof(dw8_abi_cpu_crash_view_t, eip),     "dw8_cpu_view_t.eip drift");
-DW8_ABI_ASSERT(offsetof(CPU, cf)      == offsetof(dw8_abi_cpu_crash_view_t, cf),      "dw8_cpu_view_t.cf drift");
-DW8_ABI_ASSERT(offsetof(CPU, zf)      == offsetof(dw8_abi_cpu_crash_view_t, zf),      "dw8_cpu_view_t.zf drift");
-DW8_ABI_ASSERT(offsetof(CPU, sf)      == offsetof(dw8_abi_cpu_crash_view_t, sf),      "dw8_cpu_view_t.sf drift");
-DW8_ABI_ASSERT(offsetof(CPU, of)      == offsetof(dw8_abi_cpu_crash_view_t, of),      "dw8_cpu_view_t.of drift");
-DW8_ABI_ASSERT(offsetof(CPU, pf)      == offsetof(dw8_abi_cpu_crash_view_t, pf),      "dw8_cpu_view_t.pf drift");
-DW8_ABI_ASSERT(offsetof(CPU, af)      == offsetof(dw8_abi_cpu_crash_view_t, af),      "dw8_cpu_view_t.af drift");
-DW8_ABI_ASSERT(offsetof(CPU, df)      == offsetof(dw8_abi_cpu_crash_view_t, df),      "dw8_cpu_view_t.df drift");
-DW8_ABI_ASSERT(offsetof(CPU, st)      == offsetof(dw8_abi_cpu_crash_view_t, st),      "dw8_cpu_view_t.st drift");
-DW8_ABI_ASSERT(offsetof(CPU, fpu_top) == offsetof(dw8_abi_cpu_crash_view_t, fpu_top), "dw8_cpu_view_t.fpu_top drift");
-DW8_ABI_ASSERT(offsetof(CPU, fpu_sw)  == offsetof(dw8_abi_cpu_crash_view_t, fpu_sw),  "dw8_cpu_view_t.fpu_sw drift");
-DW8_ABI_ASSERT(offsetof(CPU, fs_base) == offsetof(dw8_abi_cpu_crash_view_t, fs_base), "dw8_cpu_view_t.fs_base drift");
+DW8_ABI_ASSERT(offsetof(CPU, ecx) - offsetof(CPU, eax) == 8, "GPRs must be 8-byte isolated");
+DW8_ABI_ASSERT(offsetof(CPU, edi) - offsetof(CPU, eax) == 56, "8 GPRs must span 64 bytes");
+DW8_ABI_ASSERT(offsetof(CPU, eip) == 64, "eip must start at +0x40 after 8x8B GPR block");
+DW8_ABI_ASSERT(offsetof(CPU, eax)          == offsetof(dw8_abi_cpu_crash_view_t, eax),          "dw8_cpu_view_t.eax drift");
+DW8_ABI_ASSERT(offsetof(CPU, ecx)          == offsetof(dw8_abi_cpu_crash_view_t, ecx),          "dw8_cpu_view_t.ecx drift");
+DW8_ABI_ASSERT(offsetof(CPU, edx)          == offsetof(dw8_abi_cpu_crash_view_t, edx),          "dw8_cpu_view_t.edx drift");
+DW8_ABI_ASSERT(offsetof(CPU, ebx)          == offsetof(dw8_abi_cpu_crash_view_t, ebx),          "dw8_cpu_view_t.ebx drift");
+DW8_ABI_ASSERT(offsetof(CPU, esp)          == offsetof(dw8_abi_cpu_crash_view_t, esp),          "dw8_cpu_view_t.esp drift");
+DW8_ABI_ASSERT(offsetof(CPU, ebp)          == offsetof(dw8_abi_cpu_crash_view_t, ebp),          "dw8_cpu_view_t.ebp drift");
+DW8_ABI_ASSERT(offsetof(CPU, esi)          == offsetof(dw8_abi_cpu_crash_view_t, esi),          "dw8_cpu_view_t.esi drift");
+DW8_ABI_ASSERT(offsetof(CPU, edi)          == offsetof(dw8_abi_cpu_crash_view_t, edi),          "dw8_cpu_view_t.edi drift");
+DW8_ABI_ASSERT(offsetof(CPU, eip)          == offsetof(dw8_abi_cpu_crash_view_t, eip),          "dw8_cpu_view_t.eip drift");
+DW8_ABI_ASSERT(offsetof(CPU, df)           == offsetof(dw8_abi_cpu_crash_view_t, df),           "dw8_cpu_view_t.df drift");
+DW8_ABI_ASSERT(offsetof(CPU, eflags_cache) == offsetof(dw8_abi_cpu_crash_view_t, eflags_cache), "dw8_cpu_view_t.eflags_cache drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_top)      == offsetof(dw8_abi_cpu_crash_view_t, fpu_top),      "dw8_cpu_view_t.fpu_top drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_sw)       == offsetof(dw8_abi_cpu_crash_view_t, fpu_sw),       "dw8_cpu_view_t.fpu_sw drift");
+DW8_ABI_ASSERT(offsetof(CPU, fs_base)      == offsetof(dw8_abi_cpu_crash_view_t, fs_base),      "dw8_cpu_view_t.fs_base drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_cw_xor)   == offsetof(dw8_abi_cpu_crash_view_t, fpu_cw_xor),   "dw8_cpu_view_t.fpu_cw_xor drift");
+DW8_ABI_ASSERT(offsetof(CPU, fpu_tw)       == offsetof(dw8_abi_cpu_crash_view_t, fpu_tw),       "dw8_cpu_view_t.fpu_tw drift");
+DW8_ABI_ASSERT(offsetof(CPU, mxcsr_xor)    == offsetof(dw8_abi_cpu_crash_view_t, mxcsr_xor),    "dw8_cpu_view_t.mxcsr_xor drift");
+DW8_ABI_ASSERT(offsetof(CPU, st)           == offsetof(dw8_abi_cpu_crash_view_t, st),           "dw8_cpu_view_t.st drift");
+DW8_ABI_ASSERT(sizeof(dw8_abi_cpu_crash_view_t) == 160u, "dw8_abi_cpu_crash_view_t must be 160 bytes");
+DW8_ABI_ASSERT(offsetof(CPU, xmm) == sizeof(dw8_abi_cpu_crash_view_t), "CPU::xmm must follow 160B crash view prefix");
 DW8_ABI_ASSERT(sizeof(XMM) == 16, "XMM must be 16 bytes");
 DW8_ABI_ASSERT((offsetof(CPU, xmm) & 15u) == 0u, "CPU::xmm must be 16-byte aligned");
+DW8_ABI_ASSERT((offsetof(CPU, fpu_ext) & 15u) == 0u, "CPU::fpu_ext must be 16-byte aligned");
 DW8_ABI_ASSERT(sizeof(((CPU *)0)->st) == 8 * sizeof(double), "x87 stack must be double st[8]");
 DW8_ABI_ASSERT(offsetof(CPU, mxcsr_xor) > offsetof(CPU, fpu_cw_xor), "mxcsr_xor must trail fpu_cw_xor");
 DW8_ABI_ASSERT(sizeof(((CPU *)0)->mxcsr_xor) == sizeof(uint32_t), "mxcsr_xor must be uint32_t");
+DW8_ABI_ASSERT(sizeof(CPU) <= 512u, "CPU struct bloated; keep <= 512 bytes");
 
 /* Guest address translation: every guest VA is an offset into the 4 GiB
  * flat window at g_dw8_mem_base (DW8_PTR). Launch.exe is strictly
@@ -216,6 +236,63 @@ DW8_DEF_TBAA_ACCESSORS(ro)
 DW8_DEF_TBAA_ACCESSORS(tls)
 DW8_DEF_TBAA_ACCESSORS(heap)
 
+/* ARMv9.2 (+rcpc3) TSO acquire/release accessors for PE .data/.bss shared globals.
+ * Aligned loads/stores emit single-instruction ldapr/stlr; unaligned fall back to fence + memcpy. */
+static inline uint8_t _dw8_rd8_tso(uint8_t * DW8_NOALIAS m, uint32_t a) {
+    return __atomic_load_n((const uint8_t *)DW8_PTR_M(m, a), __ATOMIC_ACQUIRE);
+}
+static inline uint16_t _dw8_rd16_tso(uint8_t * DW8_NOALIAS m, uint32_t a) {
+    if (DW8_LIKELY((a & 1u) == 0u)) {
+        return __atomic_load_n((const uint16_t *)DW8_PTR_M(m, a), __ATOMIC_ACQUIRE);
+    }
+    uint16_t v; memcpy(&v, DW8_PTR_M(m, a), 2);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static inline uint32_t _dw8_rd32_tso(uint8_t * DW8_NOALIAS m, uint32_t a) {
+    if (DW8_LIKELY((a & 3u) == 0u)) {
+        return __atomic_load_n((const uint32_t *)DW8_PTR_M(m, a), __ATOMIC_ACQUIRE);
+    }
+    uint32_t v; memcpy(&v, DW8_PTR_M(m, a), 4);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static inline uint64_t _dw8_rd64_tso(uint8_t * DW8_NOALIAS m, uint32_t a) {
+    if (DW8_LIKELY((a & 7u) == 0u)) {
+        return __atomic_load_n((const uint64_t *)DW8_PTR_M(m, a), __ATOMIC_ACQUIRE);
+    }
+    uint64_t v; memcpy(&v, DW8_PTR_M(m, a), 8);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static inline void _dw8_wr8_tso(uint8_t * DW8_NOALIAS m, uint32_t a, uint8_t v) {
+    __atomic_store_n((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_RELEASE);
+}
+static inline void _dw8_wr16_tso(uint8_t * DW8_NOALIAS m, uint32_t a, uint16_t v) {
+    if (DW8_LIKELY((a & 1u) == 0u)) {
+        __atomic_store_n((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(DW8_PTR_M(m, a), &v, 2);
+}
+static inline void _dw8_wr32_tso(uint8_t * DW8_NOALIAS m, uint32_t a, uint32_t v) {
+    if (DW8_LIKELY((a & 3u) == 0u)) {
+        __atomic_store_n((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(DW8_PTR_M(m, a), &v, 4);
+}
+static inline void _dw8_wr64_tso(uint8_t * DW8_NOALIAS m, uint32_t a, uint64_t v) {
+    if (DW8_LIKELY((a & 7u) == 0u)) {
+        __atomic_store_n((uint64_t *)DW8_PTR_M(m, a), v, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(DW8_PTR_M(m, a), &v, 8);
+}
+
 #ifdef DW8_USE_LOCAL_MEM
 #define rd8_stk(a)      _dw8_rd8_stk(_dw8_m, (a))
 #define rd16_stk(a)     _dw8_rd16_stk(_dw8_m, (a))
@@ -237,6 +314,14 @@ DW8_DEF_TBAA_ACCESSORS(heap)
 #define wr16_tls(a, v)  _dw8_wr16_tls(_dw8_m, (a), (v))
 #define wr32_tls(a, v)  _dw8_wr32_tls(_dw8_m, (a), (v))
 #define wr64_tls(a, v)  _dw8_wr64_tls(_dw8_m, (a), (v))
+#define rd8_tso(a)      _dw8_rd8_tso(_dw8_m, (a))
+#define rd16_tso(a)     _dw8_rd16_tso(_dw8_m, (a))
+#define rd32_tso(a)     _dw8_rd32_tso(_dw8_m, (a))
+#define rd64_tso(a)     _dw8_rd64_tso(_dw8_m, (a))
+#define wr8_tso(a, v)   _dw8_wr8_tso(_dw8_m, (a), (v))
+#define wr16_tso(a, v)  _dw8_wr16_tso(_dw8_m, (a), (v))
+#define wr32_tso(a, v)  _dw8_wr32_tso(_dw8_m, (a), (v))
+#define wr64_tso(a, v)  _dw8_wr64_tso(_dw8_m, (a), (v))
 #define rd8_heap(a)     _dw8_rd8_heap(_dw8_m, (a))
 #define rd16_heap(a)    _dw8_rd16_heap(_dw8_m, (a))
 #define rd32_heap(a)    _dw8_rd32_heap(_dw8_m, (a))
@@ -266,6 +351,14 @@ DW8_DEF_TBAA_ACCESSORS(heap)
 #define wr16_tls(a, v)  _dw8_wr16_tls(DW8_MEM_BASE_PTR, (a), (v))
 #define wr32_tls(a, v)  _dw8_wr32_tls(DW8_MEM_BASE_PTR, (a), (v))
 #define wr64_tls(a, v)  _dw8_wr64_tls(DW8_MEM_BASE_PTR, (a), (v))
+#define rd8_tso(a)      _dw8_rd8_tso(DW8_MEM_BASE_PTR, (a))
+#define rd16_tso(a)     _dw8_rd16_tso(DW8_MEM_BASE_PTR, (a))
+#define rd32_tso(a)     _dw8_rd32_tso(DW8_MEM_BASE_PTR, (a))
+#define rd64_tso(a)     _dw8_rd64_tso(DW8_MEM_BASE_PTR, (a))
+#define wr8_tso(a, v)   _dw8_wr8_tso(DW8_MEM_BASE_PTR, (a), (v))
+#define wr16_tso(a, v)  _dw8_wr16_tso(DW8_MEM_BASE_PTR, (a), (v))
+#define wr32_tso(a, v)  _dw8_wr32_tso(DW8_MEM_BASE_PTR, (a), (v))
+#define wr64_tso(a, v)  _dw8_wr64_tso(DW8_MEM_BASE_PTR, (a), (v))
 #define rd8_heap(a)     _dw8_rd8_heap(DW8_MEM_BASE_PTR, (a))
 #define rd16_heap(a)    _dw8_rd16_heap(DW8_MEM_BASE_PTR, (a))
 #define rd32_heap(a)    _dw8_rd32_heap(DW8_MEM_BASE_PTR, (a))

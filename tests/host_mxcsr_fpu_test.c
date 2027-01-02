@@ -41,6 +41,10 @@ void dispatch(CPU *c, uint32_t target_va) {
     (void)target_va;
 }
 
+void dispatch_jmp(CPU *c, uint32_t target_va) {
+    dispatch(c, target_va);
+}
+
 void dw8_recomp_todo(uint32_t va, const char *text) {
     fprintf(stderr, "unexpected RECOMP_TODO at 0x%08X: %s\n", va, text ? text : "");
     abort();
@@ -210,10 +214,10 @@ static void run_fnsave_frstor_fast_child(void) {
         expected_ftw |= (expected_tags[p] << (2 * p));
     }
 
-    /* Pre-poison shadow stack on phys 3 with 3.25 + 2^-60 (same double bits as 3.25!) */
+    /* Pre-poison embedded shadow stack on phys 3 with 3.25 + 2^-60 (same double bits as 3.25!) */
     const dw8_fpu_ext_t delta_2m60 = (dw8_fpu_ext_t)1.0 / (dw8_fpu_ext_t)(1ULL << 60);
-    g_dw8_x87_ext[3] = (dw8_fpu_ext_t)3.25 + delta_2m60;
-    memcpy(&g_dw8_x87_shadow_bits[3], &c.st[3], sizeof(double));
+    c.fpu_ext[3] = (dw8_fpu_ext_t)3.25 + delta_2m60;
+    memcpy(&c.fpu_shadow_bits[3], &c.st[3], sizeof(double));
     assert(dw8_x87_get_ext(&c, 0) != (dw8_fpu_ext_t)3.25);
 
     const uint32_t save_va = 0x400u;
@@ -232,13 +236,12 @@ static void run_fnsave_frstor_fast_child(void) {
     assert(got_ftw != 0u);
     assert(got_ftw == expected_ftw);
 
-    /* Re-poison shadow stack before frstor to prove frstor overwrites stale shadow via dw8_x87_set_ext */
+    /* Re-poison embedded shadow stack on c2 before frstor to prove frstor overwrites stale shadow via dw8_x87_set_ext */
     double d325 = 3.25;
-    g_dw8_x87_ext[3] = (dw8_fpu_ext_t)3.25 + delta_2m60;
-    memcpy(&g_dw8_x87_shadow_bits[3], &d325, sizeof(double));
-
     CPU c2;
     memset(&c2, 0, sizeof(c2));
+    c2.fpu_ext[3] = (dw8_fpu_ext_t)3.25 + delta_2m60;
+    memcpy(&c2.fpu_shadow_bits[3], &d325, sizeof(double));
     op_frstor(&c2, save_va);
 
     assert(cpu_get_fcw(&c2) == 0x067Fu);
@@ -295,14 +298,13 @@ static void run_fnsave_frstor_strict_child(void) {
     assert(c.st[5] == 1.0);
     assert(dw8_x87_get_ext(&c, 5) == (dw8_fpu_ext_t)1.0);
 
-    /* Poison shadow stack with wrong values, then frstor into a fresh zeroed CPU */
-    for (int p = 0; p < 8; ++p) {
-        g_dw8_x87_ext[p] = (dw8_fpu_ext_t)999.0;
-        g_dw8_x87_shadow_bits[p] = 0ULL;
-    }
-
+    /* Poison embedded shadow stack on c2 with wrong values, then frstor */
     CPU c2;
     memset(&c2, 0, sizeof(c2));
+    for (int p = 0; p < 8; ++p) {
+        c2.fpu_ext[p] = (dw8_fpu_ext_t)999.0;
+        c2.fpu_shadow_bits[p] = 0ULL;
+    }
     op_frstor(&c2, save_va);
 
     assert(c2.fpu_top == 5);

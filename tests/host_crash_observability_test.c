@@ -31,23 +31,53 @@
 #include "../runtime/debug/dw8_ring_log.h"
 #include "../runtime/sched/dw8_telemetry.h"
 
-/* Verify CPU prefix offsets match dw8_crash_handler.c's dw8_cpu_view_t */
+/* Verify CPU 160-byte prefix offsets match dw8_crash_handler.c's dw8_cpu_view_t */
 typedef struct {
-    uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    union { uint64_t eax_slot; uint32_t eax; };
+    union { uint64_t ecx_slot; uint32_t ecx; };
+    union { uint64_t edx_slot; uint32_t edx; };
+    union { uint64_t ebx_slot; uint32_t ebx; };
+    union { uint64_t esp_slot; uint32_t esp; };
+    union { uint64_t ebp_slot; uint32_t ebp; };
+    union { uint64_t esi_slot; uint32_t esi; };
+    union { uint64_t edi_slot; uint32_t edi; };
     uint32_t eip;
-    uint32_t cf, zf, sf, of, pf, af, df;
-    double   st[8];
-    int      fpu_top;
+    uint32_t df;
+    uint32_t eflags_cache;
+    int32_t  fpu_top;
     uint32_t fpu_sw;
     uint32_t fs_base;
+    uint16_t fpu_cw_xor;
+    uint16_t fpu_tw;
+    uint32_t mxcsr_xor;
+    union {
+        double st[8];
+        double fpu_st[8];
+    };
 } test_cpu_view_t;
 
+_Static_assert(offsetof(CPU, ecx) - offsetof(CPU, eax) == 8u, "8B GPR isolation");
 _Static_assert(offsetof(CPU, eax) == offsetof(test_cpu_view_t, eax), "eax offset");
+_Static_assert(offsetof(CPU, ecx) == offsetof(test_cpu_view_t, ecx), "ecx offset");
+_Static_assert(offsetof(CPU, edx) == offsetof(test_cpu_view_t, edx), "edx offset");
+_Static_assert(offsetof(CPU, ebx) == offsetof(test_cpu_view_t, ebx), "ebx offset");
+_Static_assert(offsetof(CPU, esp) == offsetof(test_cpu_view_t, esp), "esp offset");
+_Static_assert(offsetof(CPU, ebp) == offsetof(test_cpu_view_t, ebp), "ebp offset");
+_Static_assert(offsetof(CPU, esi) == offsetof(test_cpu_view_t, esi), "esi offset");
 _Static_assert(offsetof(CPU, edi) == offsetof(test_cpu_view_t, edi), "edi offset");
 _Static_assert(offsetof(CPU, eip) == offsetof(test_cpu_view_t, eip), "eip offset");
-_Static_assert(offsetof(CPU, st) == offsetof(test_cpu_view_t, st), "st offset");
+_Static_assert(offsetof(CPU, df) == offsetof(test_cpu_view_t, df), "df offset");
+_Static_assert(offsetof(CPU, eflags_cache) == offsetof(test_cpu_view_t, eflags_cache), "eflags_cache offset");
 _Static_assert(offsetof(CPU, fpu_top) == offsetof(test_cpu_view_t, fpu_top), "fpu_top offset");
 _Static_assert(offsetof(CPU, fpu_sw) == offsetof(test_cpu_view_t, fpu_sw), "fpu_sw offset");
+_Static_assert(offsetof(CPU, fs_base) == offsetof(test_cpu_view_t, fs_base), "fs_base offset");
+_Static_assert(offsetof(CPU, fpu_cw_xor) == offsetof(test_cpu_view_t, fpu_cw_xor), "fpu_cw_xor offset");
+_Static_assert(offsetof(CPU, fpu_tw) == offsetof(test_cpu_view_t, fpu_tw), "fpu_tw offset");
+_Static_assert(offsetof(CPU, mxcsr_xor) == offsetof(test_cpu_view_t, mxcsr_xor), "mxcsr_xor offset");
+_Static_assert(offsetof(CPU, st) == offsetof(test_cpu_view_t, st), "st offset");
+_Static_assert(sizeof(test_cpu_view_t) == 160u, "test_cpu_view_t 160 B");
+_Static_assert(offsetof(CPU, xmm) == sizeof(test_cpu_view_t), "xmm follows 160 B prefix");
+_Static_assert(sizeof(CPU) <= 512u, "CPU <= 512 B");
 _Static_assert(sizeof(dw8_ring_header_t) == 64u, "ring header 64 B");
 _Static_assert(sizeof(dw8_ring_rec_hdr_t) == 20u, "ring rec header 20 B");
 
@@ -109,7 +139,9 @@ static void test_crash_inject_mode(const char *base_dir, const char *mode, int e
         CPU cpu;
         memset(&cpu, 0, sizeof(cpu));
         cpu.eax = 0x11223344u;
+        cpu.edi = 0x55667788u;
         cpu.eip = 0x00746530u;
+        cpu.eflags_cache = (1u << 0) | (1u << 7); /* CF=1, ZF=0, SF=1, OF=0 */
         cpu.fpu_top = 3;
 
         struct { uint32_t a, b, c, d; } bc[2] = {
@@ -151,7 +183,9 @@ static void test_crash_inject_mode(const char *base_dir, const char *mode, int e
     assert(strstr(content, "telemetry_source=DEGRADED") != NULL);
     assert(strstr(content, "x28_is_guest_base=0") != NULL);
     assert(strstr(content, "eax=0x11223344") != NULL);
+    assert(strstr(content, "edi=0x55667788") != NULL);
     assert(strstr(content, "eip=0x00746530") != NULL);
+    assert(strstr(content, "flags=1010") != NULL);
     assert(strstr(content, "game_snapshot: frame=42 world_va=0x10002000 col_va=0x10003000") != NULL);
     assert(strstr(content, "vfs_recent(1): 0x00000123") != NULL);
     assert(strstr(content, "op=0x00000010 a0=0x00000020 a1=0x00000030") != NULL);

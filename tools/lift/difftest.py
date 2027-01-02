@@ -639,16 +639,16 @@ static int run_crt_and_hook_selftest(void) {
     }
 
     uint32_t probe_va = g_dw8_lifted_funcs[0].va;
-    if (dw8_dispatch_find_lifted(probe_va) != g_dw8_lifted_funcs[0].fn) return 19;
     dw8_lifted_fn orig_p = dw8_dispatch_find_lifted(probe_va);
-    if (dw8_register_hook("difftest_probe", probe_va, test_dispatch_hook_fn, &orig_p) != 0) return 20;
+    if (orig_p != g_dw8_lifted_funcs[0].fn) return 19;
+    dw8_dispatch_override_lifted(probe_va, test_dispatch_hook_fn);
     unsetenv("DW8_FORCE_ORIG");
     c.esp = ESP0;
     wr32(c.esp, 0x0EFFFFF0u);
     dispatch(&c, probe_va);
     if (g_test_hook_hits != 1u || c.eax != 0xCAFEBABEu) return 21;
     if (dw8_dispatch_find_lifted(probe_va) != g_dw8_lifted_funcs[0].fn) return 22;
-    dw8_hooks_reset();
+    dw8_dispatch_override_lifted(probe_va, orig_p);
     return 0;
 }
 
@@ -714,7 +714,8 @@ int main(int argc, char **argv) {
     c.eax = rng32(); c.ecx = rng32(); c.edx = rng32(); c.ebx = rng32();
     c.ebp = rng32(); c.esi = rng32(); c.edi = rng32();
     c.eip = target_va;
-    c.cf = c.zf = c.sf = c.of = c.pf = c.af = c.df = 0;
+    c.df = 0u;
+    c.eflags_cache = 0u;
     c.fpu_top = 0; c.fpu_sw = 0; c.fpu_cw_xor = 0; c.mxcsr_xor = 0;
     c.fs_base = TIB_LO;
     c.cs = c.ds = c.es = c.fs = c.gs = c.ss = 0x23;
@@ -904,7 +905,7 @@ int main(int argc, char **argv) {
         c.esi = p11[4];
         c.edi = p11[5];
         c.ebp = ESP0 + 0x40u;
-        c.zf  = 1u;
+        c.eflags_cache = (1u << 6); /* ZF=1 */
         for (uint32_t k = 0u; k <= 24u; ++k) {
             wr32(ESP0 + 4u * k, SENTINEL);
         }
@@ -922,7 +923,7 @@ int main(int argc, char **argv) {
         c.esi = HEAP_LO + 0x60000u;
         c.edi = HEAP_LO + 0x68000u;
         c.ebp = ESP0 + 0x40u;
-        c.zf  = 1u;
+        c.eflags_cache = (1u << 6); /* ZF=1 */
         for (uint32_t k = 0u; k <= 24u; ++k) {
             wr32(ESP0 + 4u * k, SENTINEL);
         }
@@ -951,8 +952,12 @@ int main(int argc, char **argv) {
     printf("REG ebp=%08X\n", c.ebp);
     printf("REG esi=%08X\n", c.esi);
     printf("REG edi=%08X\n", c.edi);
-    printf("FLAGS cf=%u zf=%u sf=%u of=%u pf=%u af=%u df=%u\n",
-           c.cf, c.zf, c.sf, c.of, c.pf, c.af, c.df);
+    {
+        uint32_t efl = c.eflags_cache;
+        printf("FLAGS cf=%u zf=%u sf=%u of=%u pf=%u af=%u df=%u\n",
+               (efl & 1u), ((efl >> 6) & 1u), ((efl >> 7) & 1u), ((efl >> 11) & 1u),
+               ((efl >> 2) & 1u), ((efl >> 4) & 1u), c.df);
+    }
     for (int i = 0; i < 8; ++i) {
         uint64_t b; memcpy(&b, &c.st[i], 8);
         printf("X87 st%d=%016llX\n", i, (unsigned long long)b);
@@ -1019,7 +1024,7 @@ def _emit_dw8_corpus_c(
         return flat_bytes[off:min(image_size, off + n)]
 
     reloc_vas, iat_slot_vas = parse_relocs_and_iat(pe, image_base, image_size)
-    bounds = load_bounds(funcs_txt)
+    bounds = load_bounds(funcs_txt) if (funcs_txt and os.path.isfile(funcs_txt)) else {}
 
     lifter = DW8Lifter(
         pe_path,
@@ -1028,9 +1033,8 @@ def _emit_dw8_corpus_c(
         read_va,
         enable_peephole=optimized,
         enable_tbaa=optimized,
-        enable_ssa=optimized,
+        enable_x87_opt=optimized,
         enable_switch=optimized,
-        enable_hot_abi=(optimized and hot_abi),
         x87_strict=x87_strict,
     )
     lifter.reloc_vas = reloc_vas
@@ -1069,6 +1073,7 @@ def _emit_dw8_corpus_c(
         for wfn in sorted(set(DIRECT_CALL_WRAPPERS.values())):
             f.write(f"extern void {wfn}(CPU *c);\n")
         for va in sorted_vas:
+            f.write(f"extern void __imp__L_{va:08X}(CPU *c);\n")
             f.write(f"extern void L_{va:08X}(CPU *c);\n")
 
     shard_files = []
@@ -1088,28 +1093,10 @@ def _emit_dw8_corpus_c(
             insns, end, labels, jumptables = ir_map[va]
             if optimized:
                 body = lifter.emit_function_ir(va, end, insns, labels, jumptables, ret_live_out=rlo[va])
-            elif va in CRT_DIRECT_OVERRIDES:
-                body = lifter.emit_function_ir(va, end, insns, labels, jumptables, ret_live_out=ALL_FLAGS)
             else:
-                lifter.func_start, lifter.func_end = va, end
-                lifter.jumptables = jumptables
-                b = [
-                    f"void L_{va:08X}(CPU * __restrict c)",
-                    "{",
-                    "    uint8_t * const _dw8_m = DW8_MEM_BASE_PTR;",
-                    "    (void)_dw8_m;",
-                ]
-                for ins in insns:
-                    if ins.address in labels:
-                        b.append(f"L_{ins.address:08X}:")
-                    for line in lifter.translate(ins, labels):
-                        b.append(f"    {line:<60} /* {ins.address:08X}: {ins.mnemonic} {ins.op_str} */")
-                last = insns[-1].mnemonic.split()[-1] if insns else None
-                if last not in ("ret", "retn", "retf", "iret", "iretd", "hlt", "int", "int3", "ud2", "jmp"):
-                    nxt = insns[-1].address + insns[-1].size if insns else end
-                    b.append(f"    dispatch(c, 0x{nxt:08X}u); return;")
-                b.append("}")
-                body = "\n".join(b)
+                body = lifter.emit_function_ir(
+                    va, end, insns, labels, jumptables, ret_live_out=ALL_FLAGS, unoptimized_orig=True
+                )
             parts.append(body)
             parts.append("")
 
@@ -1150,6 +1137,7 @@ def _compile_harness(harness_c, gen_c_files, exe, work, opt_flags=None, runtime_
         harness_c,
         os.path.join(REPO, "runtime", "core", "mem.c"),
         os.path.join(REPO, "runtime", "core", "dispatch.c"),
+        os.path.join(REPO, "runtime", "core", "dw8_stub_tracker.c"),
         os.path.join(REPO, "runtime", "hooks", "dw8_hooks.c"),
         os.path.join(REPO, "runtime", "win32", "seh_unwinder.c"),
         os.path.join(REPO, "runtime", "d3d9_bridge", "y700_glyphs.c"),
@@ -1904,7 +1892,7 @@ def main():
     args = ap.parse_args()
 
     work_dir = os.path.abspath(args.work_dir)
-    use_hot_abi = args.hot_abi or args.compare_orig
+    use_hot_abi = False
     ulp_max = args.ulp_strict if args.strict_x87 else args.ulp_fast
 
     pe_path = os.path.abspath(args.pe)
@@ -1918,11 +1906,16 @@ def main():
             img = f.read()
 
     funcs = {}
-    with open(args.funcs) as f:
-        for line in f:
-            p = line.split()
-            if len(p) >= 2:
-                funcs[int(p[0], 16)] = (int(p[1]), p[2] if len(p) > 2 else "")
+    cached_funcs_txt = os.path.join(work_dir, "cached_funcs.txt")
+    funcs_src = args.funcs if os.path.isfile(args.funcs) else (
+        cached_funcs_txt if os.path.isfile(cached_funcs_txt) else ""
+    )
+    if funcs_src:
+        with open(funcs_src) as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 2:
+                    funcs[int(p[0], 16)] = (int(p[1]), p[2] if len(p) > 2 else "")
 
     from capstone import Cs, CS_ARCH_X86, CS_MODE_32
     md = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -1936,8 +1929,14 @@ def main():
         if manifest_data and args.max_size == 512:
             args.max_size = max(args.max_size, int(manifest_data.get("max_size_bytes", 4096)))
 
-    if explicit_targets is not None or args.max_size > 512 or args.allow_mxcsr or args.allow_rep_string or args.only:
+    if not funcs or explicit_targets is not None or args.max_size > 512 or args.allow_mxcsr or args.allow_rep_string or args.only:
+        need_cache_write = (not funcs and not os.path.isfile(args.funcs))
         funcs = _load_full_lifted_bounds(funcs, args.table, img, md)
+        if need_cache_write and funcs:
+            with open(cached_funcs_txt, "w", encoding="utf-8", newline="\n") as cf:
+                for fva in sorted(funcs):
+                    fsz, fname = funcs[fva]
+                    cf.write(f"0x{fva:08X} {fsz} {fname}\n")
     print("[*] %d functions in catalog" % len(funcs))
 
     lifter_for_ir = None

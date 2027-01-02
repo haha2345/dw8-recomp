@@ -14,6 +14,7 @@
 
 #include <fenv.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -64,8 +65,27 @@ typedef uint8_t  dw8_v16u8 __attribute__((vector_size(16)));
 typedef int64_t  dw8_v2i64 __attribute__((vector_size(16)));
 typedef uint64_t dw8_v2u64 __attribute__((vector_size(16)));
 #define DW8_ALIGN16 __attribute__((aligned(16)))
+#define DW8_ALIGN64 __attribute__((aligned(64)))
 #else
 #define DW8_ALIGN16
+#define DW8_ALIGN64
+#endif
+
+#if defined(__clang__)
+#define AOT_MUSTTAIL __attribute__((musttail))
+#else
+#define AOT_MUSTTAIL
+#endif
+
+#ifndef DW8_FPU_EXT_T_DEFINED
+#define DW8_FPU_EXT_T_DEFINED
+#if defined(__aarch64__) || (defined(__LDBL_MANT_DIG__) && (__LDBL_MANT_DIG__ >= 113))
+typedef long double dw8_fpu_ext_t;
+#elif defined(__SIZEOF_FLOAT128__)
+typedef __float128 dw8_fpu_ext_t;
+#else
+typedef long double dw8_fpu_ext_t;
+#endif
 #endif
 
 #if defined(__clang__)
@@ -101,28 +121,72 @@ typedef union DW8_ALIGN16 {
 #endif
 } XMM;
 
-/* ---- Reentrant per-thread x86-32 CPU state ---- */
-typedef struct DW8_ALIGN16 {
-    uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
-    uint32_t eip;
-    uint32_t cf, zf, sf, of, pf, af, df;
-    double   st[8];
-    int      fpu_top;
-    uint32_t fpu_sw;
-    uint32_t fs_base;
-    uint16_t cs, ds;
-    XMM      xmm[8];
-    uint16_t es, fs, gs, ss;
-    uint16_t fpu_cw_xor;
-    uint32_t mxcsr_xor;
+/* Function-local arithmetic EFLAGS (eliminates persistent 6-word flag spills in struct CPU) */
+typedef struct {
+    bool cf;
+    bool zf;
+    bool sf;
+    bool of;
+    bool pf;
+    bool af;
+} dw8_flags_t;
+
+#define DW8_EFLAGS_ARITH_MASK 0x08D5u /* CF(0) | PF(2) | AF(4) | ZF(6) | SF(7) | OF(11) */
+
+/* ---- Reentrant per-thread x86-32 CPU state (Oryon 8B-isolated GPRs, <= 512B) ---- */
+typedef struct DW8_ALIGN64 {
+    /* +0x00..+0x3F (64B): 8-byte union slot isolation prevents Clang SLP 64-bit
+     * store coalescing -> Snapdragon Oryon Store-to-Load Forwarding stalls. */
+    union { uint64_t eax_slot; uint32_t eax; };
+    union { uint64_t ecx_slot; uint32_t ecx; };
+    union { uint64_t edx_slot; uint32_t edx; };
+    union { uint64_t ebx_slot; uint32_t ebx; };
+    union { uint64_t esp_slot; uint32_t esp; };
+    union { uint64_t ebp_slot; uint32_t ebp; };
+    union { uint64_t esi_slot; uint32_t esi; };
+    union { uint64_t edi_slot; uint32_t edi; };
+
+    /* +0x40..+0x5F (32B): Control & lazy boundary EFLAGS / FPU / MXCSR state */
+    uint32_t eip;          /* +0x40 */
+    uint32_t df;           /* +0x44 */
+    uint32_t eflags_cache; /* +0x48 */
+    int32_t  fpu_top;      /* +0x4C */
+    uint32_t fpu_sw;       /* +0x50 */
+    uint32_t fs_base;      /* +0x54 */
+    uint16_t fpu_cw_xor;   /* +0x58 */
+    uint16_t fpu_tw;       /* +0x5A */
+    uint32_t mxcsr_xor;    /* +0x5C */
+
+    /* +0x60..+0x9F (64B): Embedded x87 64-bit register stack (end of 160B crash-view prefix) */
+    union {
+        double st[8];
+        double fpu_st[8];
+    };
+
+    /* +0xA0..+0x11F (128B, 16B-aligned): SSE XMM0..XMM7 */
+    XMM xmm[8];
+
+    /* +0x120..+0x1DF (192B): Embedded strict-mode 128-bit x87 shadow stack (zero detached TLS) */
+    DW8_ALIGN16 dw8_fpu_ext_t fpu_ext[8];
+    uint64_t fpu_shadow_bits[8];
+
+    /* +0x1E0..+0x1EF (16B): Segment selectors */
+    uint16_t cs, ds, es, fs, gs, ss;
+    uint32_t _pad_seg;
 } CPU;
 
 #ifdef __cplusplus
 static_assert(sizeof(XMM) == 16, "XMM must be 16 bytes");
+static_assert(offsetof(CPU, ecx) - offsetof(CPU, eax) == 8, "GPRs must be 8-byte isolated");
+static_assert(offsetof(CPU, edi) - offsetof(CPU, eax) == 56, "8 GPRs must span 64 bytes");
 static_assert((offsetof(CPU, xmm) & 15u) == 0u, "CPU::xmm must be 16-byte aligned");
+static_assert(sizeof(CPU) <= 512, "CPU struct bloated beyond 512 bytes");
 #else
 _Static_assert(sizeof(XMM) == 16, "XMM must be 16 bytes");
+_Static_assert(offsetof(CPU, ecx) - offsetof(CPU, eax) == 8, "GPRs must be 8-byte isolated");
+_Static_assert(offsetof(CPU, edi) - offsetof(CPU, eax) == 56, "8 GPRs must span 64 bytes");
 _Static_assert((offsetof(CPU, xmm) & 15u) == 0u, "CPU.xmm must be 16-byte aligned");
+_Static_assert(sizeof(CPU) <= 512, "CPU struct bloated beyond 512 bytes");
 #endif
 
 typedef void (*dw8_lifted_fn)(CPU *c);
@@ -163,97 +227,200 @@ static inline void wr64(uint32_t a, uint64_t v) { memcpy(DW8_PTR(a), &v, 8); }
 #define FS_WR16(c, off, v)  wr16((c)->fs_base + (off), (uint16_t)(v))
 #define FS_WR32(c, off, v)  wr32((c)->fs_base + (off), (uint32_t)(v))
 
-/* ---- LOCK-prefixed atomics (sequentially consistent for ARM64 weak memory model) ---- */
-static inline uint8_t atomic_xadd8(uint32_t a, uint8_t v) {
-    return __atomic_fetch_add((uint8_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+/* ---- LOCK-prefixed atomics (sequentially consistent + ARM64 unaligned SIGBUS guard) ---- */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) extern uint8_t g_dw8_unaligned_atomic_locks[64];
+#endif
+static inline uint8_t *dw8_unaligned_lock_slot(uint32_t a) {
+    static uint8_t s_fallback_locks[64];
+#if defined(__GNUC__) || defined(__clang__)
+    uint8_t *tbl = g_dw8_unaligned_atomic_locks ? g_dw8_unaligned_atomic_locks : s_fallback_locks;
+#else
+    uint8_t *tbl = s_fallback_locks;
+#endif
+    return &tbl[(a >> 6) & 63u];
 }
-static inline uint8_t atomic_cmpxchg8(uint32_t a, uint8_t cmp, uint8_t nv) {
+static inline void dw8_unaligned_lock_acquire(uint32_t a) {
+    uint8_t *lk = dw8_unaligned_lock_slot(a);
+    while (__atomic_exchange_n(lk, 1u, __ATOMIC_ACQUIRE) != 0u) {
+#if defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+        __asm__ volatile("pause" ::: "memory");
+#endif
+    }
+}
+static inline void dw8_unaligned_lock_release(uint32_t a) {
+    __atomic_store_n(dw8_unaligned_lock_slot(a), 0u, __ATOMIC_RELEASE);
+}
+
+#ifndef DW8_PTR_M
+#define DW8_PTR_M(m, a) ((void *)((m) + (uint64_t)(uint32_t)(a)))
+#endif
+
+static inline uint8_t _dw8_atomic_xadd8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
+    return __atomic_fetch_add((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
+}
+static inline uint8_t _dw8_atomic_cmpxchg8(uint8_t * __restrict m, uint32_t a, uint8_t cmp, uint8_t nv) {
     uint8_t expected = cmp;
-    __atomic_compare_exchange_n((uint8_t *)DW8_PTR(a), &expected, nv, 0,
+    __atomic_compare_exchange_n((uint8_t *)DW8_PTR_M(m, a), &expected, nv, 0,
                                 __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     return expected;
 }
-static inline uint8_t atomic_xchg8(uint32_t a, uint8_t v) {
-    return __atomic_exchange_n((uint8_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+static inline uint8_t _dw8_atomic_xchg8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
+    return __atomic_exchange_n((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
 }
-static inline uint8_t atomic_and8(uint32_t a, uint8_t v) {
-    return __atomic_fetch_and((uint8_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+static inline uint8_t _dw8_atomic_and8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
+    return __atomic_fetch_and((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
 }
-static inline uint8_t atomic_or8(uint32_t a, uint8_t v) {
-    return __atomic_fetch_or((uint8_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+static inline uint8_t _dw8_atomic_or8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
+    return __atomic_fetch_or((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
 }
-static inline uint8_t atomic_xor8(uint32_t a, uint8_t v) {
-    return __atomic_fetch_xor((uint8_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+static inline uint8_t _dw8_atomic_xor8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
+    return __atomic_fetch_xor((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
 }
 
-static inline uint32_t atomic_xadd32(uint32_t a, uint32_t v) {
-    return __atomic_fetch_add((uint32_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t atomic_cmpxchg32(uint32_t a, uint32_t cmp, uint32_t nv) {
-    uint32_t expected = cmp;
-    __atomic_compare_exchange_n((uint32_t *)DW8_PTR(a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint32_t atomic_xchg32(uint32_t a, uint32_t v) {
-    return __atomic_exchange_n((uint32_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t atomic_and32(uint32_t a, uint32_t v) {
-    return __atomic_fetch_and((uint32_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t atomic_or32(uint32_t a, uint32_t v) {
-    return __atomic_fetch_or((uint32_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t atomic_xor32(uint32_t a, uint32_t v) {
-    return __atomic_fetch_xor((uint32_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-/* 16-bit atomics: lock add/xadd/inc/dec/cmpxchg/xchg/and/or/xor word (T5).
- * _Atomic uint16_t is natively lock-free on every host we target (ARM64/x86_64),
- * so the compiler emits ldaxr/stlxr (or lock cmpxchg) directly. */
-static inline uint16_t atomic_xadd16(uint32_t a, uint16_t v) {
-    return __atomic_fetch_add((uint16_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t atomic_cmpxchg16(uint32_t a, uint16_t cmp, uint16_t nv) {
-    uint16_t expected = cmp;
-    __atomic_compare_exchange_n((uint16_t *)DW8_PTR(a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint16_t atomic_xchg16(uint32_t a, uint16_t v) {
-    return __atomic_exchange_n((uint16_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t atomic_and16(uint32_t a, uint16_t v) {
-    return __atomic_fetch_and((uint16_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t atomic_or16(uint32_t a, uint16_t v) {
-    return __atomic_fetch_or((uint16_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t atomic_xor16(uint32_t a, uint16_t v) {
-    return __atomic_fetch_xor((uint16_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-/* 64-bit atomics: lock cmpxchg8b (T5). On ARM64 these compile to LDXR/STXR
- * loops; guest 8-byte operands are naturally aligned by struct layout. */
-static inline uint64_t atomic_xadd64(uint32_t a, uint64_t v) {
-    return __atomic_fetch_add((uint64_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint64_t atomic_cmpxchg64(uint32_t a, uint64_t cmp, uint64_t nv) {
-    uint64_t expected = cmp;
-    __atomic_compare_exchange_n((uint64_t *)DW8_PTR(a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint64_t atomic_xchg64(uint32_t a, uint64_t v) {
-    return __atomic_exchange_n((uint64_t *)DW8_PTR(a), v, __ATOMIC_SEQ_CST);
+#define DW8_DEF_ALIGNED_ATOMIC_RMW(SZ, T, ALIGN_MASK) \
+static inline T _dw8_atomic_xadd##SZ(uint8_t * __restrict m, uint32_t a, T v) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        return __atomic_fetch_add((T *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST); \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv, newv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    newv = (T)(oldv + v); memcpy(DW8_PTR_M(m, a), &newv, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
+} \
+static inline T _dw8_atomic_cmpxchg##SZ(uint8_t * __restrict m, uint32_t a, T cmp, T nv) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        T expected = cmp; \
+        __atomic_compare_exchange_n((T *)DW8_PTR_M(m, a), &expected, nv, 0, \
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+        return expected; \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    if (oldv == cmp) { memcpy(DW8_PTR_M(m, a), &nv, sizeof(T)); } \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
+} \
+static inline T _dw8_atomic_xchg##SZ(uint8_t * __restrict m, uint32_t a, T v) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        return __atomic_exchange_n((T *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST); \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    memcpy(DW8_PTR_M(m, a), &v, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
 }
 
-/* ---- EFLAGS ---- */
+#define DW8_DEF_ALIGNED_ATOMIC_BITOP(SZ, T, ALIGN_MASK) \
+static inline T _dw8_atomic_and##SZ(uint8_t * __restrict m, uint32_t a, T v) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        return __atomic_fetch_and((T *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST); \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv, newv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    newv = (T)(oldv & v); memcpy(DW8_PTR_M(m, a), &newv, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
+} \
+static inline T _dw8_atomic_or##SZ(uint8_t * __restrict m, uint32_t a, T v) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        return __atomic_fetch_or((T *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST); \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv, newv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    newv = (T)(oldv | v); memcpy(DW8_PTR_M(m, a), &newv, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
+} \
+static inline T _dw8_atomic_xor##SZ(uint8_t * __restrict m, uint32_t a, T v) { \
+    if (DW8_LIKELY((a & (ALIGN_MASK)) == 0u)) { \
+        return __atomic_fetch_xor((T *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST); \
+    } \
+    dw8_unaligned_lock_acquire(a); \
+    T oldv, newv; memcpy(&oldv, DW8_PTR_M(m, a), sizeof(T)); \
+    newv = (T)(oldv ^ v); memcpy(DW8_PTR_M(m, a), &newv, sizeof(T)); \
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); \
+    dw8_unaligned_lock_release(a); \
+    return oldv; \
+}
+
+DW8_DEF_ALIGNED_ATOMIC_RMW(16, uint16_t, 1u)
+DW8_DEF_ALIGNED_ATOMIC_BITOP(16, uint16_t, 1u)
+DW8_DEF_ALIGNED_ATOMIC_RMW(32, uint32_t, 3u)
+DW8_DEF_ALIGNED_ATOMIC_BITOP(32, uint32_t, 3u)
+DW8_DEF_ALIGNED_ATOMIC_RMW(64, uint64_t, 7u)
+
+static inline uint8_t  atomic_xadd8   (uint32_t a, uint8_t v)             { return _dw8_atomic_xadd8(DW8_MEM_BASE_PTR, a, v); }
+static inline uint8_t  atomic_cmpxchg8(uint32_t a, uint8_t cmp, uint8_t nv){ return _dw8_atomic_cmpxchg8(DW8_MEM_BASE_PTR, a, cmp, nv); }
+static inline uint8_t  atomic_xchg8   (uint32_t a, uint8_t v)             { return _dw8_atomic_xchg8(DW8_MEM_BASE_PTR, a, v); }
+static inline uint8_t  atomic_and8    (uint32_t a, uint8_t v)             { return _dw8_atomic_and8(DW8_MEM_BASE_PTR, a, v); }
+static inline uint8_t  atomic_or8     (uint32_t a, uint8_t v)             { return _dw8_atomic_or8(DW8_MEM_BASE_PTR, a, v); }
+static inline uint8_t  atomic_xor8    (uint32_t a, uint8_t v)             { return _dw8_atomic_xor8(DW8_MEM_BASE_PTR, a, v); }
+
+static inline uint16_t atomic_xadd16   (uint32_t a, uint16_t v)               { return _dw8_atomic_xadd16(DW8_MEM_BASE_PTR, a, v); }
+static inline uint16_t atomic_cmpxchg16(uint32_t a, uint16_t cmp, uint16_t nv){ return _dw8_atomic_cmpxchg16(DW8_MEM_BASE_PTR, a, cmp, nv); }
+static inline uint16_t atomic_xchg16   (uint32_t a, uint16_t v)               { return _dw8_atomic_xchg16(DW8_MEM_BASE_PTR, a, v); }
+static inline uint16_t atomic_and16    (uint32_t a, uint16_t v)               { return _dw8_atomic_and16(DW8_MEM_BASE_PTR, a, v); }
+static inline uint16_t atomic_or16     (uint32_t a, uint16_t v)               { return _dw8_atomic_or16(DW8_MEM_BASE_PTR, a, v); }
+static inline uint16_t atomic_xor16    (uint32_t a, uint16_t v)               { return _dw8_atomic_xor16(DW8_MEM_BASE_PTR, a, v); }
+
+static inline uint32_t atomic_xadd32   (uint32_t a, uint32_t v)               { return _dw8_atomic_xadd32(DW8_MEM_BASE_PTR, a, v); }
+static inline uint32_t atomic_cmpxchg32(uint32_t a, uint32_t cmp, uint32_t nv){ return _dw8_atomic_cmpxchg32(DW8_MEM_BASE_PTR, a, cmp, nv); }
+static inline uint32_t atomic_xchg32   (uint32_t a, uint32_t v)               { return _dw8_atomic_xchg32(DW8_MEM_BASE_PTR, a, v); }
+static inline uint32_t atomic_and32    (uint32_t a, uint32_t v)               { return _dw8_atomic_and32(DW8_MEM_BASE_PTR, a, v); }
+static inline uint32_t atomic_or32     (uint32_t a, uint32_t v)               { return _dw8_atomic_or32(DW8_MEM_BASE_PTR, a, v); }
+static inline uint32_t atomic_xor32    (uint32_t a, uint32_t v)               { return _dw8_atomic_xor32(DW8_MEM_BASE_PTR, a, v); }
+
+static inline uint64_t atomic_xadd64   (uint32_t a, uint64_t v)               { return _dw8_atomic_xadd64(DW8_MEM_BASE_PTR, a, v); }
+static inline uint64_t atomic_cmpxchg64(uint32_t a, uint64_t cmp, uint64_t nv){ return _dw8_atomic_cmpxchg64(DW8_MEM_BASE_PTR, a, cmp, nv); }
+static inline uint64_t atomic_xchg64   (uint32_t a, uint64_t v)               { return _dw8_atomic_xchg64(DW8_MEM_BASE_PTR, a, v); }
+
+/* ---- EFLAGS (function-local dw8_flags_t + lazy boundary pack/unpack) ---- */
+static inline uint32_t dw8_flags_pack_arith(const dw8_flags_t * __restrict fl) {
+    return ((uint32_t)fl->cf) |
+           ((uint32_t)fl->pf << 2) |
+           ((uint32_t)fl->af << 4) |
+           ((uint32_t)fl->zf << 6) |
+           ((uint32_t)fl->sf << 7) |
+           ((uint32_t)fl->of << 11);
+}
+static inline void dw8_flags_unpack_arith(dw8_flags_t * __restrict fl, uint32_t v) {
+    fl->cf = (v & 1u) != 0u;
+    fl->pf = ((v >> 2) & 1u) != 0u;
+    fl->af = ((v >> 4) & 1u) != 0u;
+    fl->zf = ((v >> 6) & 1u) != 0u;
+    fl->sf = ((v >> 7) & 1u) != 0u;
+    fl->of = ((v >> 11) & 1u) != 0u;
+}
+static inline void dw8_flags_pack_to_cpu(CPU * __restrict c, const dw8_flags_t * __restrict fl) {
+    c->eflags_cache = dw8_flags_pack_arith(fl);
+}
+static inline void dw8_flags_unpack_from_cpu(const CPU * __restrict c, dw8_flags_t * __restrict fl) {
+    dw8_flags_unpack_arith(fl, c->eflags_cache);
+}
 static inline uint32_t eflags_pack(const CPU * __restrict c) {
-    return 0x202u | (c->cf) | (c->pf << 2) | (c->af << 4) |
-           (c->zf << 6) | (c->sf << 7) | (c->df << 10) | (c->of << 11);
+    return 0x202u | (c->eflags_cache & DW8_EFLAGS_ARITH_MASK) | ((c->df & 1u) << 10);
 }
 static inline void eflags_unpack(CPU * __restrict c, uint32_t v) {
-    c->cf = v & 1; c->pf = (v >> 2) & 1; c->af = (v >> 4) & 1;
-    c->zf = (v >> 6) & 1; c->sf = (v >> 7) & 1; c->df = (v >> 10) & 1; c->of = (v >> 11) & 1;
+    c->eflags_cache = v & DW8_EFLAGS_ARITH_MASK;
+    c->df = (v >> 10) & 1u;
+}
+static inline uint32_t eflags_pack_fl(const CPU * __restrict c, const dw8_flags_t * __restrict fl) {
+    return 0x202u | dw8_flags_pack_arith(fl) | ((c->df & 1u) << 10);
+}
+static inline void eflags_unpack_fl(CPU * __restrict c, dw8_flags_t * __restrict fl, uint32_t v) {
+    dw8_flags_unpack_arith(fl, v);
+    c->eflags_cache = v & DW8_EFLAGS_ARITH_MASK;
+    c->df = (v >> 10) & 1u;
 }
 
 /* ---- Stack ---- */
@@ -263,153 +430,155 @@ static inline void eflags_unpack(CPU * __restrict c, uint32_t v) {
 static inline void push32(CPU * __restrict c, uint32_t v) { c->esp -= 4; wr32(STACK_BASE(c) + c->esp, v); }
 static inline uint32_t pop32(CPU * __restrict c) { uint32_t v = rd32(STACK_BASE(c) + c->esp); c->esp += 4; return v; }
 
-/* ---- Flag helpers ---- */
-static inline uint32_t parity8(uint8_t v) {
+/* ---- Flag helpers (operating on function-local dw8_flags_t *fl) ---- */
+static inline bool parity8(uint8_t v) {
 #if defined(__GNUC__) || defined(__clang__)
-    return (uint32_t)(__builtin_parity((unsigned)v) ^ 1u);
+    return (__builtin_parity((unsigned)v) ^ 1u) != 0u;
 #else
-    v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return (~v) & 1;
+    v ^= v >> 4; v ^= v >> 2; v ^= v >> 1; return ((~v) & 1u) != 0u;
 #endif
 }
-static inline void flags_logic32(CPU * __restrict c, uint32_t r) {
-    c->cf = 0; c->of = 0; c->af = 0; c->sf = r >> 31; c->zf = (r == 0); c->pf = parity8((uint8_t)r);
+static inline void flags_logic32(dw8_flags_t * __restrict fl, uint32_t r) {
+    fl->cf = false; fl->of = false; fl->af = false;
+    fl->sf = (r >> 31) != 0u; fl->zf = (r == 0u); fl->pf = parity8((uint8_t)r);
 }
-static inline void flags_logic8(CPU * __restrict c, uint8_t r) {
-    c->cf = 0; c->of = 0; c->af = 0; c->sf = (r >> 7) & 1; c->zf = (r == 0); c->pf = parity8(r);
+static inline void flags_logic8(dw8_flags_t * __restrict fl, uint8_t r) {
+    fl->cf = false; fl->of = false; fl->af = false;
+    fl->sf = ((r >> 7) & 1u) != 0u; fl->zf = (r == 0u); fl->pf = parity8(r);
 }
-static inline uint32_t flags_sub32(CPU * __restrict c, uint32_t a, uint32_t b) {
+static inline uint32_t flags_sub32(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b) {
     uint32_t r = a - b;
-    c->cf = (a < b); c->zf = (r == 0); c->sf = r >> 31;
-    c->of = (((a ^ b) & (a ^ r)) >> 31) & 1; c->af = ((a ^ b ^ r) >> 4) & 1;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = (a < b); fl->zf = (r == 0u); fl->sf = (r >> 31) != 0u;
+    fl->of = ((((a ^ b) & (a ^ r)) >> 31) & 1u) != 0u; fl->af = (((a ^ b ^ r) >> 4) & 1u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_add32(CPU * __restrict c, uint32_t a, uint32_t b) {
+static inline uint32_t flags_add32(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b) {
     uint32_t r = a + b;
-    c->cf = (r < a); c->zf = (r == 0); c->sf = r >> 31;
-    c->of = ((~(a ^ b) & (a ^ r)) >> 31) & 1; c->af = ((a ^ b ^ r) >> 4) & 1;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = (r < a); fl->zf = (r == 0u); fl->sf = (r >> 31) != 0u;
+    fl->of = (((~(a ^ b) & (a ^ r)) >> 31) & 1u) != 0u; fl->af = (((a ^ b ^ r) >> 4) & 1u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_inc32(CPU * __restrict c, uint32_t a) {
-    uint32_t keepcf = c->cf, r = flags_add32(c, a, 1); c->cf = keepcf; return r;
+static inline uint32_t flags_inc32(dw8_flags_t * __restrict fl, uint32_t a) {
+    bool keepcf = fl->cf; uint32_t r = flags_add32(fl, a, 1u); fl->cf = keepcf; return r;
 }
-static inline uint32_t flags_dec32(CPU * __restrict c, uint32_t a) {
-    uint32_t keepcf = c->cf, r = flags_sub32(c, a, 1); c->cf = keepcf; return r;
+static inline uint32_t flags_dec32(dw8_flags_t * __restrict fl, uint32_t a) {
+    bool keepcf = fl->cf; uint32_t r = flags_sub32(fl, a, 1u); fl->cf = keepcf; return r;
 }
 
 static inline uint32_t mask_sz(int sz) { return sz == 1 ? 0xFFu : sz == 2 ? 0xFFFFu : 0xFFFFFFFFu; }
 static inline uint32_t sign_sz(int sz) { return sz == 1 ? 0x80u : sz == 2 ? 0x8000u : 0x80000000u; }
 
-static inline uint32_t flags_sub(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_sub(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     a &= m; b &= m; uint32_t r = (a - b) & m;
-    c->cf = (a < b); c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = (((a ^ b) & (a ^ r)) & s) != 0; c->af = ((a ^ b ^ r) & 0x10) != 0;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = (a < b); fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = (((a ^ b) & (a ^ r)) & s) != 0u; fl->af = ((a ^ b ^ r) & 0x10u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_add(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_add(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     a &= m; b &= m; uint32_t r = (a + b) & m;
-    c->cf = (r < a); c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = ((~(a ^ b) & (a ^ r)) & s) != 0; c->af = ((a ^ b ^ r) & 0x10) != 0;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = (r < a); fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = ((~(a ^ b) & (a ^ r)) & s) != 0u; fl->af = ((a ^ b ^ r) & 0x10u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_logicz(CPU * __restrict c, uint32_t r, int sz) {
+static inline uint32_t flags_logicz(dw8_flags_t * __restrict fl, uint32_t r, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz); r &= m;
-    c->cf = 0; c->of = 0; c->af = 0; c->sf = (r & s) != 0; c->zf = (r == 0);
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = false; fl->of = false; fl->af = false; fl->sf = (r & s) != 0u; fl->zf = (r == 0u);
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_incs(CPU * __restrict c, uint32_t a, int sz) {
-    uint32_t keep = c->cf, r = flags_add(c, a, 1, sz); c->cf = keep; return r;
+static inline uint32_t flags_incs(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
+    bool keep = fl->cf; uint32_t r = flags_add(fl, a, 1u, sz); fl->cf = keep; return r;
 }
-static inline uint32_t flags_decs(CPU * __restrict c, uint32_t a, int sz) {
-    uint32_t keep = c->cf, r = flags_sub(c, a, 1, sz); c->cf = keep; return r;
+static inline uint32_t flags_decs(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
+    bool keep = fl->cf; uint32_t r = flags_sub(fl, a, 1u, sz); fl->cf = keep; return r;
 }
 
 /* ---- Minimal / partial-liveness flag helpers (no parity8 / AF overhead) ---- */
-static inline uint32_t flags_logic_zf(CPU * __restrict c, uint32_t r, int sz) {
+static inline uint32_t flags_logic_zf(dw8_flags_t * __restrict fl, uint32_t r, int sz) {
     r &= mask_sz(sz);
-    c->zf = (r == 0);
+    fl->zf = (r == 0u);
     return r;
 }
-static inline uint32_t flags_logic_cf_zf(CPU * __restrict c, uint32_t r, int sz) {
+static inline uint32_t flags_logic_cf_zf(dw8_flags_t * __restrict fl, uint32_t r, int sz) {
     r &= mask_sz(sz);
-    c->cf = 0; c->zf = (r == 0);
+    fl->cf = false; fl->zf = (r == 0u);
     return r;
 }
-static inline uint32_t flags_logic_zsf(CPU * __restrict c, uint32_t r, int sz) {
+static inline uint32_t flags_logic_zsf(dw8_flags_t * __restrict fl, uint32_t r, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     r &= m;
-    c->cf = 0; c->of = 0; c->zf = (r == 0); c->sf = (r & s) != 0;
+    fl->cf = false; fl->of = false; fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
     return r;
 }
-static inline uint32_t flags_sub_zf(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_sub_zf(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz);
     a &= m; b &= m;
-    c->zf = (a == b);
+    fl->zf = (a == b);
     return (a - b) & m;
 }
-static inline uint32_t flags_sub_cf_zf(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_sub_cf_zf(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz);
     a &= m; b &= m;
-    c->cf = (a < b);
-    c->zf = (a == b);
+    fl->cf = (a < b);
+    fl->zf = (a == b);
     return (a - b) & m;
 }
-static inline uint32_t flags_sub_no_pf(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_sub_no_pf(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     a &= m; b &= m;
     uint32_t r = (a - b) & m;
-    c->cf = (a < b); c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = (((a ^ b) & (a ^ r)) & s) != 0;
+    fl->cf = (a < b); fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = (((a ^ b) & (a ^ r)) & s) != 0u;
     return r;
 }
-static inline uint32_t flags_add_zf(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_add_zf(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz);
     uint32_t r = (a + b) & m;
-    c->zf = (r == 0);
+    fl->zf = (r == 0u);
     return r;
 }
-static inline uint32_t flags_add_no_pf(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
+static inline uint32_t flags_add_no_pf(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     a &= m; b &= m;
     uint32_t r = (a + b) & m;
-    c->cf = (r < a); c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = ((~(a ^ b) & (a ^ r)) & s) != 0;
+    fl->cf = (r < a); fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = ((~(a ^ b) & (a ^ r)) & s) != 0u;
     return r;
 }
-static inline uint32_t flags_inc_no_pf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_inc_no_pf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     uint32_t r = (a + 1u) & m;
-    c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = (r == s);
+    fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = (r == s);
     return r;
 }
-static inline uint32_t flags_dec_no_pf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_dec_no_pf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t m = mask_sz(sz), s = sign_sz(sz);
     a &= m;
     uint32_t r = (a - 1u) & m;
-    c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = (a == s);
+    fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = (a == s);
     return r;
 }
-static inline uint32_t flags_inc_zf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_inc_zf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t r = (a + 1u) & mask_sz(sz);
-    c->zf = (r == 0);
+    fl->zf = (r == 0u);
     return r;
 }
-static inline uint32_t flags_dec_zf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_dec_zf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t r = (a - 1u) & mask_sz(sz);
-    c->zf = (r == 0);
+    fl->zf = (r == 0u);
     return r;
 }
-static inline uint32_t flags_inc_sf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_inc_sf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t r = (a + 1u) & mask_sz(sz);
-    c->sf = (r & sign_sz(sz)) != 0;
+    fl->sf = (r & sign_sz(sz)) != 0u;
     return r;
 }
-static inline uint32_t flags_dec_sf(CPU * __restrict c, uint32_t a, int sz) {
+static inline uint32_t flags_dec_sf(dw8_flags_t * __restrict fl, uint32_t a, int sz) {
     uint32_t r = (a - 1u) & mask_sz(sz);
-    c->sf = (r & sign_sz(sz)) != 0;
+    fl->sf = (r & sign_sz(sz)) != 0u;
     return r;
 }
 static inline uint32_t op_shl_nf(uint32_t v, uint32_t cnt, int sz) {
@@ -425,74 +594,75 @@ static inline uint32_t op_sar_nf(uint32_t v, uint32_t cnt, int sz) {
     int32_t sv = (sz == 1) ? (int32_t)(int8_t)v : (sz == 2) ? (int32_t)(int16_t)v : (int32_t)v;
     return (uint32_t)(sv >> cnt) & mask_sz(sz);
 }
-static inline uint32_t flags_adc(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
-    uint32_t m = mask_sz(sz), s = sign_sz(sz), cin = c->cf & 1;
+static inline uint32_t flags_adc(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz), cin = fl->cf ? 1u : 0u;
     a &= m; b &= m; uint64_t full = (uint64_t)a + b + cin; uint32_t r = (uint32_t)full & m;
-    c->cf = (full >> (sz * 8)) & 1; c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = ((~(a ^ b) & (a ^ r)) & s) != 0; c->af = ((a ^ b ^ r) & 0x10) != 0;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = ((full >> (sz * 8)) & 1u) != 0u; fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = ((~(a ^ b) & (a ^ r)) & s) != 0u; fl->af = ((a ^ b ^ r) & 0x10u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t flags_sbb(CPU * __restrict c, uint32_t a, uint32_t b, int sz) {
-    uint32_t m = mask_sz(sz), s = sign_sz(sz), bin = c->cf & 1;
+static inline uint32_t flags_sbb(dw8_flags_t * __restrict fl, uint32_t a, uint32_t b, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz), bin = fl->cf ? 1u : 0u;
     a &= m; b &= m; uint64_t full = (uint64_t)a - b - bin; uint32_t r = (uint32_t)full & m;
-    c->cf = (full >> (sz * 8)) & 1; c->zf = (r == 0); c->sf = (r & s) != 0;
-    c->of = (((a ^ b) & (a ^ r)) & s) != 0; c->af = ((a ^ b ^ r) & 0x10) != 0;
-    c->pf = parity8((uint8_t)r); return r;
+    fl->cf = ((full >> (sz * 8)) & 1u) != 0u; fl->zf = (r == 0u); fl->sf = (r & s) != 0u;
+    fl->of = (((a ^ b) & (a ^ r)) & s) != 0u; fl->af = ((a ^ b ^ r) & 0x10u) != 0u;
+    fl->pf = parity8((uint8_t)r); return r;
 }
 
 /* ---- Shifts & rotates ---- */
-static inline uint32_t op_shl(CPU * __restrict c, uint32_t v, uint32_t cnt, int sz) {
-    uint32_t m = mask_sz(sz); cnt &= 31; if (!cnt) return v & m;
-    c->cf = (v >> (sz * 8 - cnt)) & 1; uint32_t r = (v << cnt) & m;
-    c->zf = (r == 0); c->sf = (r & sign_sz(sz)) != 0; c->pf = parity8((uint8_t)r); return r;
+static inline uint32_t op_shl(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt, int sz) {
+    uint32_t m = mask_sz(sz); cnt &= 31u; if (!cnt) return v & m;
+    fl->cf = ((v >> (sz * 8 - (int)cnt)) & 1u) != 0u; uint32_t r = (v << cnt) & m;
+    fl->zf = (r == 0u); fl->sf = (r & sign_sz(sz)) != 0u; fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t op_shr(CPU * __restrict c, uint32_t v, uint32_t cnt, int sz) {
-    uint32_t m = mask_sz(sz); v &= m; cnt &= 31; if (!cnt) return v;
-    c->cf = (v >> (cnt - 1)) & 1; uint32_t r = v >> cnt;
-    c->zf = (r == 0); c->sf = (r & sign_sz(sz)) != 0; c->pf = parity8((uint8_t)r); return r;
+static inline uint32_t op_shr(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt, int sz) {
+    uint32_t m = mask_sz(sz); v &= m; cnt &= 31u; if (!cnt) return v;
+    fl->cf = ((v >> (cnt - 1u)) & 1u) != 0u; uint32_t r = v >> cnt;
+    fl->zf = (r == 0u); fl->sf = (r & sign_sz(sz)) != 0u; fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t op_sar(CPU * __restrict c, uint32_t v, uint32_t cnt, int sz) {
-    uint32_t m = mask_sz(sz), s = sign_sz(sz); v &= m; cnt &= 31; if (!cnt) return v;
-    uint32_t ext = (v & s) ? (m << (sz * 8 - cnt)) & m : 0;
-    c->cf = (v >> (cnt - 1)) & 1; uint32_t r = ((v >> cnt) | ext) & m;
-    c->zf = (r == 0); c->sf = (r & s) != 0; c->pf = parity8((uint8_t)r); return r;
+static inline uint32_t op_sar(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt, int sz) {
+    uint32_t m = mask_sz(sz), s = sign_sz(sz); v &= m; cnt &= 31u; if (!cnt) return v;
+    uint32_t ext = (v & s) ? (m << (sz * 8 - (int)cnt)) & m : 0u;
+    fl->cf = ((v >> (cnt - 1u)) & 1u) != 0u; uint32_t r = ((v >> cnt) | ext) & m;
+    fl->zf = (r == 0u); fl->sf = (r & s) != 0u; fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t op_rol(CPU * __restrict c, uint32_t v, uint32_t cnt, int sz) {
+static inline uint32_t op_rol(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt, int sz) {
     uint32_t m = mask_sz(sz); int w = sz * 8; v &= m;
-    cnt &= 31; cnt %= (uint32_t)w; if (!cnt) return v;
-    uint32_t r = ((v << cnt) | (v >> (w - cnt))) & m;
-    c->cf = r & 1; c->of = (((r >> (w - 1)) & 1) ^ (c->cf & 1)); return r;
+    cnt &= 31u; cnt %= (uint32_t)w; if (!cnt) return v;
+    uint32_t r = ((v << cnt) | (v >> (w - (int)cnt))) & m;
+    uint32_t cf = r & 1u;
+    fl->cf = (cf != 0u); fl->of = ((((r >> (w - 1)) & 1u) ^ cf) != 0u); return r;
 }
-static inline uint32_t op_ror(CPU * __restrict c, uint32_t v, uint32_t cnt, int sz) {
+static inline uint32_t op_ror(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt, int sz) {
     uint32_t m = mask_sz(sz); int w = sz * 8; v &= m;
-    cnt &= 31; cnt %= (uint32_t)w; if (!cnt) return v;
-    uint32_t r = ((v >> cnt) | (v << (w - cnt))) & m;
-    c->cf = (r >> (w - 1)) & 1;
-    c->of = (((r >> (w - 1)) & 1) ^ ((r >> (w - 2)) & 1)); return r;
+    cnt &= 31u; cnt %= (uint32_t)w; if (!cnt) return v;
+    uint32_t r = ((v >> cnt) | (v << (w - (int)cnt))) & m;
+    fl->cf = ((r >> (w - 1)) & 1u) != 0u;
+    fl->of = ((((r >> (w - 1)) & 1u) ^ ((r >> (w - 2)) & 1u)) != 0u); return r;
 }
 static inline uint32_t op_bswap32(uint32_t v) {
     return (v >> 24) | ((v >> 8) & 0x0000FF00u) | ((v << 8) & 0x00FF0000u) | (v << 24);
 }
-static inline uint32_t op_shld(CPU * __restrict c, uint32_t d, uint32_t s, uint32_t cnt, int sz) {
+static inline uint32_t op_shld(dw8_flags_t * __restrict fl, uint32_t d, uint32_t s, uint32_t cnt, int sz) {
     uint32_t m = mask_sz(sz); int w = sz * 8;
-    d &= m; s &= m; cnt &= 31;
+    d &= m; s &= m; cnt &= 31u;
     if (!cnt || cnt > (uint32_t)w) return d;
-    uint32_t r = ((d << cnt) | (s >> (w - cnt))) & m;
-    c->cf = (d >> (w - cnt)) & 1;
-    c->zf = (r == 0); c->sf = (r & sign_sz(sz)) != 0; c->pf = parity8((uint8_t)r); return r;
+    uint32_t r = ((d << cnt) | (s >> (w - (int)cnt))) & m;
+    fl->cf = ((d >> (w - (int)cnt)) & 1u) != 0u;
+    fl->zf = (r == 0u); fl->sf = (r & sign_sz(sz)) != 0u; fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t op_shrd(CPU * __restrict c, uint32_t d, uint32_t s, uint32_t cnt, int sz) {
+static inline uint32_t op_shrd(dw8_flags_t * __restrict fl, uint32_t d, uint32_t s, uint32_t cnt, int sz) {
     uint32_t m = mask_sz(sz); int w = sz * 8;
-    d &= m; s &= m; cnt &= 31;
+    d &= m; s &= m; cnt &= 31u;
     if (!cnt || cnt > (uint32_t)w) return d;
-    uint32_t r = ((d >> cnt) | (s << (w - cnt))) & m;
-    c->cf = (d >> (cnt - 1)) & 1;
-    c->zf = (r == 0); c->sf = (r & sign_sz(sz)) != 0; c->pf = parity8((uint8_t)r); return r;
+    uint32_t r = ((d >> cnt) | (s << (w - (int)cnt))) & m;
+    fl->cf = ((d >> (cnt - 1u)) & 1u) != 0u;
+    fl->zf = (r == 0u); fl->sf = (r & sign_sz(sz)) != 0u; fl->pf = parity8((uint8_t)r); return r;
 }
-static inline uint32_t op_bsf(CPU * __restrict c, uint32_t d, uint32_t s, int sz) {
+static inline uint32_t op_bsf(dw8_flags_t * __restrict fl, uint32_t d, uint32_t s, int sz) {
     s &= mask_sz(sz);
-    c->zf = (s == 0);
-    if (s == 0) return d;
+    fl->zf = (s == 0u);
+    if (s == 0u) return d;
 #if defined(__GNUC__) || defined(__clang__)
     return (uint32_t)__builtin_ctz(s);
 #else
@@ -501,10 +671,10 @@ static inline uint32_t op_bsf(CPU * __restrict c, uint32_t d, uint32_t s, int sz
     return d;
 #endif
 }
-static inline uint32_t op_bsr(CPU * __restrict c, uint32_t d, uint32_t s, int sz) {
+static inline uint32_t op_bsr(dw8_flags_t * __restrict fl, uint32_t d, uint32_t s, int sz) {
     s &= mask_sz(sz);
-    c->zf = (s == 0);
-    if (s == 0) return d;
+    fl->zf = (s == 0u);
+    if (s == 0u) return d;
 #if defined(__GNUC__) || defined(__clang__)
     return 31u - (uint32_t)__builtin_clz(s);
 #else
@@ -513,9 +683,9 @@ static inline uint32_t op_bsr(CPU * __restrict c, uint32_t d, uint32_t s, int sz
     return d;
 #endif
 }
-static inline uint32_t op_bittest(CPU * __restrict c, uint32_t d, uint32_t bit, int sz, int op) {
-    uint32_t mask = 1u << (bit & ((uint32_t)sz * 8 - 1));
-    c->cf = (d & mask) ? 1 : 0;
+static inline uint32_t op_bittest(dw8_flags_t * __restrict fl, uint32_t d, uint32_t bit, int sz, int op) {
+    uint32_t mask = 1u << (bit & ((uint32_t)sz * 8u - 1u));
+    fl->cf = (d & mask) != 0u;
     switch (op) {
         case 1: return d | mask;
         case 2: return d & ~mask;
@@ -523,32 +693,38 @@ static inline uint32_t op_bittest(CPU * __restrict c, uint32_t d, uint32_t bit, 
         default: return d;
     }
 }
-static inline uint32_t op_rcl(CPU * __restrict c, uint32_t d, uint32_t cnt, int sz) {
-    uint32_t n = (uint32_t)sz * 8, i;
-    uint32_t mask = (n == 32) ? 0xFFFFFFFFu : ((1u << n) - 1u);
-    cnt %= (n + 1); if (cnt == 0) return d;
+static inline uint32_t op_rcl(dw8_flags_t * __restrict fl, uint32_t d, uint32_t cnt, int sz) {
+    uint32_t n = (uint32_t)sz * 8u, i;
+    uint32_t mask = (n == 32u) ? 0xFFFFFFFFu : ((1u << n) - 1u);
+    cnt %= (n + 1u); if (cnt == 0u) return d;
+    uint32_t cf = fl->cf ? 1u : 0u;
     for (i = 0; i < cnt; i++) {
-        uint32_t top = (d >> (n - 1)) & 1u;
-        d = ((d << 1) | c->cf) & mask; c->cf = top;
+        uint32_t top = (d >> (n - 1u)) & 1u;
+        d = ((d << 1) | cf) & mask; cf = top;
     }
-    if (cnt == 1) c->of = (uint32_t)(((d >> (n - 1)) & 1u) ^ c->cf);
+    fl->cf = (cf != 0u);
+    if (cnt == 1u) fl->of = ((((d >> (n - 1u)) & 1u) ^ cf) != 0u);
     return d;
 }
-static inline uint32_t op_rcr(CPU * __restrict c, uint32_t d, uint32_t cnt, int sz) {
-    uint32_t n = (uint32_t)sz * 8, i;
-    uint32_t mask = (n == 32) ? 0xFFFFFFFFu : ((1u << n) - 1u);
-    cnt %= (n + 1); if (cnt == 0) return d;
-    if (cnt == 1) c->of = (uint32_t)((((d >> 1) | (c->cf << (n - 1))) >> (n - 1)) & 1u)
-                        ^ (uint32_t)((((d >> 1) | (c->cf << (n - 1))) >> (n - 2)) & 1u);
+static inline uint32_t op_rcr(dw8_flags_t * __restrict fl, uint32_t d, uint32_t cnt, int sz) {
+    uint32_t n = (uint32_t)sz * 8u, i;
+    uint32_t mask = (n == 32u) ? 0xFFFFFFFFu : ((1u << n) - 1u);
+    cnt %= (n + 1u); if (cnt == 0u) return d;
+    uint32_t cf = fl->cf ? 1u : 0u;
+    if (cnt == 1u) {
+        uint32_t preview = ((d >> 1) | (cf << (n - 1u))) & mask;
+        fl->of = ((((preview >> (n - 1u)) & 1u) ^ ((preview >> (n - 2u)) & 1u)) != 0u);
+    }
     for (i = 0; i < cnt; i++) {
         uint32_t bot = d & 1u;
-        d = ((d >> 1) | (c->cf << (n - 1))) & mask; c->cf = bot;
+        d = ((d >> 1) | (cf << (n - 1u))) & mask; cf = bot;
     }
+    fl->cf = (cf != 0u);
     return d;
 }
-static inline uint32_t shr32(CPU * __restrict c, uint32_t v, uint32_t cnt) { return op_shr(c, v, cnt, 4); }
-static inline uint32_t shl32(CPU * __restrict c, uint32_t v, uint32_t cnt) { return op_shl(c, v, cnt, 4); }
-static inline uint8_t  shr8 (CPU * __restrict c, uint8_t  v, uint32_t cnt) { return (uint8_t)op_shr(c, v, cnt, 1); }
+static inline uint32_t shr32(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt) { return op_shr(fl, v, cnt, 4); }
+static inline uint32_t shl32(dw8_flags_t * __restrict fl, uint32_t v, uint32_t cnt) { return op_shl(fl, v, cnt, 4); }
+static inline uint8_t  shr8 (dw8_flags_t * __restrict fl, uint8_t  v, uint32_t cnt) { return (uint8_t)op_shr(fl, v, cnt, 1); }
 
 /* ---- x87 FPU ---- */
 static inline uint16_t cpu_get_fcw(const CPU *c) {
@@ -621,12 +797,12 @@ static inline void fcompare(CPU * __restrict c, double a, double b) {
     else             sw |= 0x4500u;
     c->fpu_sw = sw;
 }
-static inline void fcompare_eflags(CPU * __restrict c, double a, double b) {
-    c->of = c->sf = c->af = 0;
-    if      (a > b)  { c->zf = 0; c->pf = 0; c->cf = 0; }
-    else if (a < b)  { c->zf = 0; c->pf = 0; c->cf = 1; }
-    else if (a == b) { c->zf = 1; c->pf = 0; c->cf = 0; }
-    else             { c->zf = 1; c->pf = 1; c->cf = 1; }
+static inline void fcompare_eflags(dw8_flags_t * __restrict fl, double a, double b) {
+    fl->of = false; fl->sf = false; fl->af = false;
+    if      (a > b)  { fl->zf = false; fl->pf = false; fl->cf = false; }
+    else if (a < b)  { fl->zf = false; fl->pf = false; fl->cf = true; }
+    else if (a == b) { fl->zf = true;  fl->pf = false; fl->cf = false; }
+    else             { fl->zf = true;  fl->pf = true;  fl->cf = true; }
 }
 /* ---- x87 exception flags (T6) ----
  * Bits 0-5 of fpu_sw mirror the 8087 status word: IE DE ZE OE UE PE.
@@ -710,9 +886,9 @@ static inline void fcompare_strict(CPU *c, double a, double b) {
     if (isnan(a) || isnan(b)) fpu_raise(c, FPU_EXC_IE);
 }
 
-static inline void do_sahf(CPU * __restrict c, uint8_t ah) {
-    c->cf = ah & 1; c->pf = (ah >> 2) & 1; c->af = (ah >> 4) & 1;
-    c->zf = (ah >> 6) & 1; c->sf = (ah >> 7) & 1;
+static inline void do_sahf(dw8_flags_t * __restrict fl, uint8_t ah) {
+    fl->cf = (ah & 1u) != 0u; fl->pf = ((ah >> 2) & 1u) != 0u; fl->af = ((ah >> 4) & 1u) != 0u;
+    fl->zf = ((ah >> 6) & 1u) != 0u; fl->sf = ((ah >> 7) & 1u) != 0u;
 }
 
 /* ---- SSE / SSE2 / SSE3 ---- */
@@ -786,10 +962,10 @@ static inline void   wrxm(uint32_t a, XMM    v) { memcpy(DW8_PTR(a), &v, 16); }
 static inline void sse_load_ss(XMM *d, float  v) { d->u64[0] = 0; d->u64[1] = 0; d->f32[0] = v; }
 static inline void sse_load_sd(XMM *d, double v) { d->u64[0] = 0; d->u64[1] = 0; d->f64[0] = v; }
 
-static inline void sse_compare(CPU * __restrict c, double a, double b) {
-    c->of = 0; c->sf = 0; c->af = 0;
-    if (a != a || b != b) { c->zf = 1; c->pf = 1; c->cf = 1; }
-    else                  { c->zf = (a == b); c->pf = 0; c->cf = (a < b); }
+static inline void sse_compare(dw8_flags_t * __restrict fl, double a, double b) {
+    fl->of = false; fl->sf = false; fl->af = false;
+    if (a != a || b != b) { fl->zf = true; fl->pf = true; fl->cf = true; }
+    else                  { fl->zf = (a == b); fl->pf = false; fl->cf = (a < b); }
 }
 static inline float  sse_minf(float  d, float  s) { return (d < s) ? d : s; }
 static inline float  sse_maxf(float  d, float  s) { return (d > s) ? d : s; }
@@ -988,24 +1164,26 @@ static inline void op_cpuid(CPU * __restrict c) {
 }
 
 /* ---- Bit string ops ---- */
-static inline uint32_t bit_string_op(CPU * __restrict c, uint32_t addr, int32_t idx, int op) {
+static inline uint32_t bit_string_op(dw8_flags_t * __restrict fl, uint32_t addr, int32_t idx, int op) {
     uint32_t a = addr + 4u * (uint32_t)(idx >> 5);
     unsigned b = (unsigned)(idx & 31);
     uint32_t w = rd32(a);
-    c->cf = (w >> b) & 1u;
+    uint32_t bit = (w >> b) & 1u;
+    fl->cf = (bit != 0u);
     if      (op == 1) w |=  (1u << b);
     else if (op == 2) w &= ~(1u << b);
     else if (op == 3) w ^=  (1u << b);
     if (op) wr32(a, w);
-    return c->cf;
+    return bit;
 }
-static inline uint32_t bit_reg_op(CPU *c, uint32_t *r, uint32_t idx, int op) {
+static inline uint32_t bit_reg_op(dw8_flags_t * __restrict fl, uint32_t *r, uint32_t idx, int op) {
     unsigned b = idx & 31u;
-    c->cf = (*r >> b) & 1u;
+    uint32_t bit = (*r >> b) & 1u;
+    fl->cf = (bit != 0u);
     if      (op == 1) *r |=  (1u << b);
     else if (op == 2) *r &= ~(1u << b);
     else if (op == 3) *r ^=  (1u << b);
-    return c->cf;
+    return bit;
 }
 
 /* ---- 80-bit extended precision ---- */
@@ -1051,7 +1229,6 @@ static inline double fprem_op(CPU * __restrict c, double a, double b) {
 }
 
 /* ---- Alias-free local-memory helpers (parameterized on uint8_t * __restrict m) ---- */
-#define DW8_PTR_M(m, a) ((void *)((m) + (uint64_t)(uint32_t)(a)))
 
 static inline uint8_t  _dw8_rd8 (uint8_t * __restrict m, uint32_t a) { return *(uint8_t *)DW8_PTR_M(m, a); }
 static inline uint16_t _dw8_rd16(uint8_t * __restrict m, uint32_t a) { uint16_t v; memcpy(&v, DW8_PTR_M(m, a), 2); return v; }
@@ -1089,98 +1266,21 @@ static inline void   _dw8_wrss(uint8_t * __restrict m, uint32_t a, float  v) { m
 static inline void   _dw8_wrsd(uint8_t * __restrict m, uint32_t a, double v) { memcpy(DW8_PTR_M(m, a), &v, 8); }
 static inline void   _dw8_wrxm(uint8_t * __restrict m, uint32_t a, XMM    v) { memcpy(DW8_PTR_M(m, a), &v, 16); }
 
-static inline uint8_t _dw8_atomic_xadd8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
-    return __atomic_fetch_add((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint8_t _dw8_atomic_cmpxchg8(uint8_t * __restrict m, uint32_t a, uint8_t cmp, uint8_t nv) {
-    uint8_t expected = cmp;
-    __atomic_compare_exchange_n((uint8_t *)DW8_PTR_M(m, a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint8_t _dw8_atomic_xchg8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
-    return __atomic_exchange_n((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint8_t _dw8_atomic_and8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
-    return __atomic_fetch_and((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint8_t _dw8_atomic_or8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
-    return __atomic_fetch_or((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint8_t _dw8_atomic_xor8(uint8_t * __restrict m, uint32_t a, uint8_t v) {
-    return __atomic_fetch_xor((uint8_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-
-static inline uint16_t _dw8_atomic_xadd16(uint8_t * __restrict m, uint32_t a, uint16_t v) {
-    return __atomic_fetch_add((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t _dw8_atomic_cmpxchg16(uint8_t * __restrict m, uint32_t a, uint16_t cmp, uint16_t nv) {
-    uint16_t expected = cmp;
-    __atomic_compare_exchange_n((uint16_t *)DW8_PTR_M(m, a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint16_t _dw8_atomic_xchg16(uint8_t * __restrict m, uint32_t a, uint16_t v) {
-    return __atomic_exchange_n((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t _dw8_atomic_and16(uint8_t * __restrict m, uint32_t a, uint16_t v) {
-    return __atomic_fetch_and((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t _dw8_atomic_or16(uint8_t * __restrict m, uint32_t a, uint16_t v) {
-    return __atomic_fetch_or((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint16_t _dw8_atomic_xor16(uint8_t * __restrict m, uint32_t a, uint16_t v) {
-    return __atomic_fetch_xor((uint16_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-
-static inline uint32_t _dw8_atomic_xadd32(uint8_t * __restrict m, uint32_t a, uint32_t v) {
-    return __atomic_fetch_add((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t _dw8_atomic_cmpxchg32(uint8_t * __restrict m, uint32_t a, uint32_t cmp, uint32_t nv) {
-    uint32_t expected = cmp;
-    __atomic_compare_exchange_n((uint32_t *)DW8_PTR_M(m, a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint32_t _dw8_atomic_xchg32(uint8_t * __restrict m, uint32_t a, uint32_t v) {
-    return __atomic_exchange_n((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t _dw8_atomic_and32(uint8_t * __restrict m, uint32_t a, uint32_t v) {
-    return __atomic_fetch_and((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t _dw8_atomic_or32(uint8_t * __restrict m, uint32_t a, uint32_t v) {
-    return __atomic_fetch_or((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint32_t _dw8_atomic_xor32(uint8_t * __restrict m, uint32_t a, uint32_t v) {
-    return __atomic_fetch_xor((uint32_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-
-static inline uint64_t _dw8_atomic_xadd64(uint8_t * __restrict m, uint32_t a, uint64_t v) {
-    return __atomic_fetch_add((uint64_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
-static inline uint64_t _dw8_atomic_cmpxchg64(uint8_t * __restrict m, uint32_t a, uint64_t cmp, uint64_t nv) {
-    uint64_t expected = cmp;
-    __atomic_compare_exchange_n((uint64_t *)DW8_PTR_M(m, a), &expected, nv, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-static inline uint64_t _dw8_atomic_xchg64(uint8_t * __restrict m, uint32_t a, uint64_t v) {
-    return __atomic_exchange_n((uint64_t *)DW8_PTR_M(m, a), v, __ATOMIC_SEQ_CST);
-}
 static inline void _dw8_op_xlatb(uint8_t * __restrict m, CPU * __restrict c) {
     SET8L(c->eax, _dw8_rd8(m, c->ebx + (uint32_t)R8L(c->eax)));
 }
-static inline uint32_t _dw8_bit_string_op(uint8_t * __restrict m, CPU * __restrict c,
+static inline uint32_t _dw8_bit_string_op(uint8_t * __restrict m, dw8_flags_t * __restrict fl,
                                           uint32_t addr, int32_t idx, int op) {
     uint32_t a = addr + 4u * (uint32_t)(idx >> 5);
     unsigned b = (unsigned)(idx & 31);
     uint32_t w = _dw8_rd32(m, a);
-    c->cf = (w >> b) & 1u;
+    uint32_t bit = (w >> b) & 1u;
+    fl->cf = (bit != 0u);
     if      (op == 1) w |=  (1u << b);
     else if (op == 2) w &= ~(1u << b);
     else if (op == 3) w ^=  (1u << b);
     if (op) _dw8_wr32(m, a, w);
-    return c->cf;
+    return bit;
 }
 static inline double _dw8_rdf80(uint8_t * __restrict m, uint32_t a) {
     unsigned char b[10];
@@ -1380,7 +1480,7 @@ static inline void rep_stos(CPU * __restrict c, uint32_t esz) { _dw8_rep_stos(g_
 #define atomic_cmpxchg64(a, cmp, nv) _dw8_atomic_cmpxchg64(_dw8_m, (a), (cmp), (nv))
 #define atomic_xchg64(a, v)          _dw8_atomic_xchg64(_dw8_m, (a), (v))
 #define op_xlatb(c)                  _dw8_op_xlatb(_dw8_m, (c))
-#define bit_string_op(c, a, i, op)   _dw8_bit_string_op(_dw8_m, (c), (a), (i), (op))
+#define bit_string_op(fl, a, i, op)  _dw8_bit_string_op(_dw8_m, (fl), (a), (i), (op))
 #define rep_movs(c, esz)             _dw8_rep_movs(_dw8_m, (c), (esz))
 #define rep_stos(c, esz)             _dw8_rep_stos(_dw8_m, (c), (esz))
 #endif /* DW8_USE_LOCAL_MEM */
