@@ -5,7 +5,10 @@
  * shader generator for Lenovo Legion Y700 Gen 5 (Adreno 840, driver 0x8034A01F).
  *
  * Binding Contract (must match runtime/vk_adreno/ 100%):
- *   - Push Constants (64 B, stages = VS | FS): dw8_vk_push_constants_t
+ *   - Push Constants (60 B <= 64 B RHI budget, stages = VS | FS): dw8_vk_push_constants_t
+ *   - Specialization Constants (re-spirv microsecond dead-OpKill pruning):
+ *       SpecId 0 = DW8_VK_SPEC_ID_ALPHA_FUNC (0..8; 0/8 pruned to 0 OpKill for Adreno 840 LRZ)
+ *       SpecId 2 = DW8_VK_SPEC_ID_PS_SRGB_WRITE (0/1 IEC 61966-2-1 linear->sRGB on Location 0)
  *   - Set 0, Binding 0: VS float/int/clip UBO
  *   - Set 0, Binding 1: PS float/int UBO
  *   - Set 1, Binding 0..15:  PS combined image samplers (s0..s15)
@@ -38,7 +41,7 @@ extern "C" {
 #define DW8_VK_MAX_VS_SAMPLERS     4u
 #define DW8_VK_VS_SAMP_BIND_BASE   16u
 
-/* D3DCMPFUNC values for push constant ps_alpha_func (low nibble 0..8; 0 = disabled) */
+/* D3DCMPFUNC values for OpSpecConstant DW8_VK_SPEC_ID_ALPHA_FUNC (0..8; 0 = disabled) */
 #define DW8_VK_ALPHA_DISABLED      0u
 #define DW8_VK_ALPHA_NEVER         1u
 #define DW8_VK_ALPHA_LESS          2u
@@ -49,10 +52,12 @@ extern "C" {
 #define DW8_VK_ALPHA_GREATEREQUAL  7u
 #define DW8_VK_ALPHA_ALWAYS        8u
 #define DW8_VK_ALPHA_FUNC_MASK     0x0Fu
-/* High bit of push constant ps_alpha_func requests IEC 61966-2-1 linear->sRGB encode on Location 0 */
-#define DW8_VK_PS_SRGB_WRITE_BIT   0x80000000u
 
-/* 64-byte Push Constant block (fits inside Vulkan's 128-byte guaranteed minimum) */
+/* SPIR-V OpSpecConstant SpecId assignments folded via embedded re-spirv */
+#define DW8_VK_SPEC_ID_ALPHA_FUNC    0u
+#define DW8_VK_SPEC_ID_PS_SRGB_WRITE 2u
+
+/* 60-byte Push Constant block (fits inside aot::rhi::kPushConstantBytes == 64 B) */
 typedef struct {
     float    vs_inv_vp[2];         /* offset 0  */
     uint32_t vs_bool_mask;         /* offset 8  */
@@ -63,14 +68,13 @@ typedef struct {
     uint32_t ps_sampler_dref_mask; /* offset 32 */
     uint32_t ps_sampler_proj_mask; /* offset 36 */
     float    ps_vpos_scale[2];     /* offset 40 */
-    uint32_t ps_alpha_func;        /* offset 48 */
-    uint32_t vs_clip_plane_mask;   /* offset 52 */
-    float    vs_point_size;        /* offset 56 */
-    float    vs_point_max;         /* offset 60 */
+    uint32_t vs_clip_plane_mask;   /* offset 48 */
+    float    vs_point_size;        /* offset 52 */
+    float    vs_point_max;         /* offset 56 */
 } dw8_vk_push_constants_t;
 
 #ifdef __cplusplus
-static_assert(sizeof(dw8_vk_push_constants_t) == 64, "dw8_vk_push_constants_t must be 64 bytes");
+static_assert(sizeof(dw8_vk_push_constants_t) == 60, "dw8_vk_push_constants_t must be 60 bytes");
 #endif
 
 typedef struct {
@@ -96,8 +100,7 @@ typedef struct {
     uint32_t r32f_shadow_samp_mask;
     uint8_t  r32f_vogel_taps;
     uint8_t  enable_schlick_fresnel;
-    uint8_t  sim_quantize_fp16; /* 1 = emit OpQuantizeToF16 on RelaxedPrecision values for PC sim */
-    uint8_t  _pad_r32f;
+    uint8_t  _pad_r32f[2];
     uint32_t schlick_refl_samp_mask;
     uint32_t rt_uv_scale_samp_mask;
     float    r32f_vogel_radius;
@@ -120,6 +123,7 @@ typedef struct {
     int       emitted_depth_out;
     int       uses_vpos;
     int       uses_psize;
+    int       has_texkill; /* 1 when source SM2/SM3 bytecode contains OP_TEXKILL */
     uint32_t  stat_total_insns;
     uint32_t  stat_fp16_insns;
     uint32_t  stat_exempt_insns;
@@ -174,8 +178,21 @@ void dw8_vk_free_spv_words(uint32_t *words);
 /* Returns count of OpTypeFloat 16 declarations in a SPIR-V binary (must be 0). */
 uint32_t dw8_vk_spv_count_float16_types(const uint32_t *words, uint32_t word_count);
 
-/* Returns count of OpQuantizeToF16 instructions emitted (PC FP16 simulation check). */
-uint32_t dw8_vk_spv_count_quantize_f16(const uint32_t *words, uint32_t word_count);
+/* Returns count of OpKill (opcode 252) instructions in a SPIR-V binary. */
+uint32_t dw8_vk_spv_count_op_kill(const uint32_t *words, uint32_t word_count);
+
+/* Returns count of OpSpecConstant* instructions in a SPIR-V binary. */
+uint32_t dw8_vk_spv_count_spec_constants(const uint32_t *words, uint32_t word_count);
+
+/* Fold OpSpecConstant (SpecId 0 = alpha_func, SpecId 2 = ps_srgb_write) and prune dead
+ * branches (eliminating OpKill for ALPHA_DISABLED=0 and ALPHA_ALWAYS=8) via re-spirv.
+ * Caller must release *out_words via dw8_vk_free_spv_words(). Returns 0 on success. */
+int dw8_vk_specialize_ps_spv(const uint32_t *base_words,
+                             uint32_t base_word_count,
+                             uint32_t alpha_func,
+                             uint32_t ps_srgb_write,
+                             uint32_t **out_words,
+                             uint32_t *out_word_count);
 
 /* Returns count of OpDecorate/OpMemberDecorate RelaxedPrecision annotations in a SPIR-V binary. */
 uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word_count);
@@ -183,7 +200,7 @@ uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word
 /* SM3->SPIR-V emitter & FP16 taint-analysis schema version mixed into options_hash32.
  * Bump whenever SPIR-V emission semantics or taint rules change so stale .dw8spv v2
  * entries are deterministically rejected under dual-key (bytecode_hash64, options_hash32). */
-#define DW8_SM3_EMITTER_SCHEMA_VER    0x00020300u
+#define DW8_SM3_EMITTER_SCHEMA_VER    0x00020400u
 
 /* Canonical default SM3->SPIR-V prewarm/JIT options shared 1:1 by dw8_shader_lift_cli
  * and runtime/vk_adreno (pure FP32: disable_fp16=1, ps_fp32_rt_mask=0xF,

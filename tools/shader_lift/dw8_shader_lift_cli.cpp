@@ -273,36 +273,82 @@ static bool run_self_test(bool do_spirv_val) {
     }
     dw8_vk_free_shader_info(&ps_water);
 
-    // Verify sim_quantize_fp16=1 emits OpQuantizeToF16 with zero OpTypeFloat 16 and valid Vulkan 1.4 SPIR-V
-    dw8_vk_spv_options_t qopts{};
-    qopts.ps_allowed_loc_mask = 0xFFFFu;
-    qopts.depth_sampler_mask = (1u << 1);
-    qopts.sim_quantize_fp16 = 1;
-    dw8_vk_shader_info_t ps_q16{};
-    if (dw8_vk_translate_sm3_to_spv(ps.data(), static_cast<uint32_t>(ps.size()), 1, &qopts, &ps_q16,
-                                    err_buf, sizeof(err_buf)) != 0) {
-        std::fprintf(stderr, "[self-test] FAIL PS sim_quantize_fp16 translate: %s\n", err_buf);
-        return false;
-    }
-    uint32_t q_f16_types = dw8_vk_spv_count_float16_types(ps_q16.spv_words, ps_q16.spv_word_count);
-    uint32_t q_cnt = dw8_vk_spv_count_quantize_f16(ps_q16.spv_words, ps_q16.spv_word_count);
-    if (q_f16_types != 0u || q_cnt == 0u) {
-        std::fprintf(stderr, "[self-test] FAIL sim_quantize_fp16 expected f16_types=0 & quantize>0 (got %u, %u)\n",
-                     q_f16_types, q_cnt);
-        dw8_vk_free_shader_info(&ps_q16);
-        return false;
-    }
-    if (do_spirv_val) {
-        std::vector<uint32_t> v(ps_q16.spv_words, ps_q16.spv_words + ps_q16.spv_word_count);
-        std::string serr;
-        if (!validate_with_spirv_val(v, tmp_spv, serr)) {
-            std::fprintf(stderr, "[self-test] FAIL spirv-val PS sim_quantize_fp16: %s\n", serr.c_str());
-            dw8_vk_free_shader_info(&ps_q16);
+    // Verify Stage 1 pure FP32 OpSpecConstant (SpecId=0, SpecId=2) + re-spirv dead-OpKill pruning
+    // for both regular SM3 PS and built-in DW8_VK_BUILTIN_FS_FFP_MODULATE:
+    //   - ALPHA_DISABLED (0) and ALPHA_ALWAYS (8) prune OpKill -> 0 (restoring Adreno 840 LRZ)
+    //   - ALPHA_GREATEREQUAL (7) retains single active OpKill -> 1
+    {
+        dw8_vk_spv_options_t sopts = dw8_vk_default_prewarm_opts();
+        sopts.ps_allowed_loc_mask = 0xFFFFu;
+        sopts.depth_sampler_mask = (1u << 1);
+        dw8_vk_shader_info_t ps_spec{};
+        if (dw8_vk_translate_sm3_to_spv(ps.data(), static_cast<uint32_t>(ps.size()), 1, &sopts, &ps_spec,
+                                        err_buf, sizeof(err_buf)) != 0) {
+            std::fprintf(stderr, "[self-test] FAIL PS OpSpecConstant translate: %s\n", err_buf);
             return false;
         }
+        const uint32_t base_specs = dw8_vk_spv_count_spec_constants(ps_spec.spv_words, ps_spec.spv_word_count);
+        if (base_specs < 2u || ps_spec.has_texkill != 0) {
+            std::fprintf(stderr, "[self-test] FAIL expected >=2 OpSpecConstant & has_texkill=0 (got %u, %d)\n",
+                         base_specs, ps_spec.has_texkill);
+            dw8_vk_free_shader_info(&ps_spec);
+            return false;
+        }
+
+        auto verify_spec_variant = [&](const char *vname, const uint32_t *bw, uint32_t bwc,
+                                       uint32_t af, uint32_t srgb, uint32_t exp_kills) -> bool {
+            uint32_t *sw = nullptr;
+            uint32_t swc = 0u;
+            if (dw8_vk_specialize_ps_spv(bw, bwc, af, srgb, &sw, &swc) != 0 || !sw || swc < 5u) {
+                std::fprintf(stderr, "[self-test] FAIL re-spirv specialize(%s af=%u srgb=%u)\n", vname, af, srgb);
+                dw8_vk_free_spv_words(sw);
+                return false;
+            }
+            const uint32_t kills = dw8_vk_spv_count_op_kill(sw, swc);
+            const uint32_t f16_t = dw8_vk_spv_count_float16_types(sw, swc);
+            const uint32_t rel_c = dw8_vk_spv_count_relaxed_precision(sw, swc);
+            if (kills != exp_kills || f16_t != 0u || rel_c != 0u) {
+                std::fprintf(stderr,
+                             "[self-test] FAIL %s(af=%u,srgb=%u): kills=%u(exp=%u) f16=%u relaxed=%u\n",
+                             vname, af, srgb, kills, exp_kills, f16_t, rel_c);
+                dw8_vk_free_spv_words(sw);
+                return false;
+            }
+            if (do_spirv_val) {
+                std::vector<uint32_t> v(sw, sw + swc);
+                std::string serr;
+                if (!validate_with_spirv_val(v, tmp_spv, serr)) {
+                    std::fprintf(stderr, "[self-test] FAIL spirv-val %s(af=%u,srgb=%u): %s\n",
+                                 vname, af, srgb, serr.c_str());
+                    dw8_vk_free_spv_words(sw);
+                    return false;
+                }
+            }
+            dw8_vk_free_spv_words(sw);
+            return true;
+        };
+
+        const bool sm3_ok =
+            verify_spec_variant("sm3_ps_disabled", ps_spec.spv_words, ps_spec.spv_word_count, DW8_VK_ALPHA_DISABLED, 0u, 0u) &&
+            verify_spec_variant("sm3_ps_always",   ps_spec.spv_words, ps_spec.spv_word_count, DW8_VK_ALPHA_ALWAYS,   0u, 0u) &&
+            verify_spec_variant("sm3_ps_ge_srgb",  ps_spec.spv_words, ps_spec.spv_word_count, DW8_VK_ALPHA_GREATEREQUAL, 1u, 1u);
+        dw8_vk_free_shader_info(&ps_spec);
+        if (!sm3_ok) return false;
+
+        uint32_t *ffp_w = nullptr;
+        uint32_t ffp_wc = 0u;
+        if (dw8_vk_build_builtin_spv(DW8_VK_BUILTIN_FS_FFP_MODULATE, &ffp_w, &ffp_wc) != 0 || !ffp_w) {
+            std::fprintf(stderr, "[self-test] FAIL build FFP_MODULATE\n");
+            return false;
+        }
+        const bool ffp_ok =
+            verify_spec_variant("ffp_disabled", ffp_w, ffp_wc, DW8_VK_ALPHA_DISABLED, 0u, 0u) &&
+            verify_spec_variant("ffp_always",   ffp_w, ffp_wc, DW8_VK_ALPHA_ALWAYS,   1u, 0u) &&
+            verify_spec_variant("ffp_ge",       ffp_w, ffp_wc, DW8_VK_ALPHA_GREATEREQUAL, 0u, 1u);
+        dw8_vk_free_spv_words(ffp_w);
+        if (!ffp_ok) return false;
+        std::printf("[self-test] re-spirv OpSpecConstant pruning: PASS (opaque OpKill==0, alpha-test OpKill==1, pure FP32)\n");
     }
-    std::printf("[self-test] sim_quantize_fp16 emitted %u OpQuantizeToF16 ops (OpTypeFloat 16 == 0)\n", q_cnt);
-    dw8_vk_free_shader_info(&ps_q16);
 
     auto check_spv_module = [&](const char *tag, const dw8_vk_shader_info_t &inf) -> bool {
         if (inf.stat_f16_type_insns != 0u ||
@@ -741,11 +787,11 @@ static bool run_self_test(bool do_spirv_val) {
                     def_opt_hash);
     }
 
-    std::printf("[self-test] PASS (all 15 builtins + 5-category M2.2 taint/dual-key suite + OpQuantizeToF16 + zero OpTypeFloat 16)\n");
+    std::printf("[self-test] PASS (all 15 builtins + 5-category M2.2 taint/dual-key suite + re-spirv LRZ pruning + zero OpTypeFloat 16)\n");
     return true;
 }
 
-static bool check_dw8spv_cache_file(const fs::path &cache_path, bool allow_quantized) {
+static bool check_dw8spv_cache_file(const fs::path &cache_path) {
     std::ifstream ifs(cache_path, std::ios::binary | std::ios::ate);
     if (!ifs) {
         std::fprintf(stderr, "[check-cache] ERROR: cannot open %s\n", cache_path.string().c_str());
@@ -777,7 +823,6 @@ static bool check_dw8spv_cache_file(const fs::path &cache_path, bool allow_quant
     }
 
     dw8_vk_spv_options_t def_opts = dw8_vk_default_prewarm_opts();
-    def_opts.sim_quantize_fp16 = allow_quantized ? 1u : 0u;
     const uint32_t expected_opt_hash = dw8_vk_compute_spv_options_hash32(&def_opts);
 
     const auto *tbl = reinterpret_cast<const dw8_spv_cache_entry_t *>(raw.data() + sizeof(hdr));
@@ -903,27 +948,169 @@ static bool write_dw8spv_cache(const fs::path &out_path, std::vector<LiftedEntry
 
 static void print_usage(const char *argv0) {
     std::printf("Usage: %s [options]\n"
-                "  --self-test                  Run synthetic SM3.0 + 5-category M2.2 taint/dual-key tests\n"
+                "  --self-test                  Run synthetic SM3.0 + 5-category M2.2 taint/dual-key + re-spirv LRZ tests\n"
                 "  --print-default-options-hash Print hex options_hash32 for dw8_vk_default_prewarm_opts()\n"
                 "  --check-cache <path>         Verify frozen .dw8spv v2 dual-key cache against current schema\n"
                 "  --verify-dir <dir>           Lift all *.vs3/*.ps3/*.vs2/*.ps2 shaders in <dir>\n"
                 "  --spirv-val                  Validate every emitted module with spirv-val --target-env vulkan1.4\n"
-                "  --sim-quantize-fp16          Emit OpQuantizeToF16 on RelaxedPrecision values (PC FP16 sim)\n"
                 "  --emit-cache <out>           Emit .dw8spv binary cache keyed to driver 0x8034A01F\n"
-                "  --dump-spv <dir>             Optionally write individual .spv files\n"
+                "  --dump-spv <dir>             Write opaque re-spirv-pruned .spv files (+ texkill_allowlist.txt)\n"
+                "  --dump-lrz-fixtures <dir>    Dump synthetic + 15 builtin opaque/alphatest .spv + bisect_report.json\n"
                 "  --jobs <n>                   Worker thread count (default: hw concurrency)\n",
                 argv0);
+}
+
+static bool dump_lrz_fixtures_dir(const fs::path &out_dir) {
+    std::error_code ec;
+    fs::create_directories(out_dir, ec);
+
+    auto write_words = [&](const std::string &fname, const uint32_t *w, uint32_t wc) -> bool {
+        FILE *fp = std::fopen((out_dir / fname).string().c_str(), "wb");
+        if (!fp) return false;
+        const size_t wr = std::fwrite(w, sizeof(uint32_t), wc, fp);
+        std::fclose(fp);
+        return wr == wc;
+    };
+
+    /* 1. Dump all 15 built-in shaders (specializing FFP_MODULATE to opaque (0,0) AND alpha-test (7,0)) */
+    for (int k = 0; k <= static_cast<int>(DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS); ++k) {
+        uint32_t *bw = nullptr;
+        uint32_t bwc = 0u;
+        if (dw8_vk_build_builtin_spv(static_cast<dw8_vk_builtin_spv_kind_t>(k), &bw, &bwc) != 0 || !bw) {
+            return false;
+        }
+        char fname[64];
+        if (k == static_cast<int>(DW8_VK_BUILTIN_FS_FFP_MODULATE)) {
+            uint32_t *ow = nullptr;
+            uint32_t owc = 0u;
+            if (dw8_vk_specialize_ps_spv(bw, bwc, DW8_VK_ALPHA_DISABLED, 0u, &ow, &owc) != 0 || !ow) {
+                dw8_vk_free_spv_words(bw);
+                return false;
+            }
+            std::snprintf(fname, sizeof(fname), "builtin_%02d_ffp_opaque.spv", k);
+            bool ok1 = write_words(fname, ow, owc);
+            dw8_vk_free_spv_words(ow);
+
+            uint32_t *aw = nullptr;
+            uint32_t awc = 0u;
+            if (dw8_vk_specialize_ps_spv(bw, bwc, DW8_VK_ALPHA_ALWAYS, 0u, &aw, &awc) != 0 || !aw) {
+                dw8_vk_free_spv_words(bw);
+                return false;
+            }
+            bool ok2 = write_words("builtin_12_ffp_always_opaque.spv", aw, awc);
+            dw8_vk_free_spv_words(aw);
+            dw8_vk_free_spv_words(bw);
+            if (!ok1 || !ok2) return false;
+        } else {
+            std::snprintf(fname, sizeof(fname), "builtin_%02d.spv", k);
+            bool ok = write_words(fname, bw, bwc);
+            dw8_vk_free_spv_words(bw);
+            if (!ok) return false;
+        }
+    }
+
+    /* 2. Synthetic SM3.0 PS: opaque (DISABLED & ALWAYS -> 0 OpKill) + genuine OP_TEXKILL PS (allowlisted) */
+    auto enc_tok = [](uint32_t op, uint32_t len, uint32_t spec = 0u) -> uint32_t {
+        return (op & 0xFFFFu) | ((spec & 0xFFu) << 16) | ((len & 0xFu) << 24);
+    };
+    auto enc_dst = [](uint32_t rtype, uint32_t rnum, uint32_t wmask = 0xFu) -> uint32_t {
+        return (rnum & 0x7FFu) | ((rtype & 0x7u) << 28) | (((rtype >> 3) & 0x3u) << 11) | ((wmask & 0xFu) << 16);
+    };
+    auto enc_src = [](uint32_t rtype, uint32_t rnum, uint32_t swz = 0xE4u) -> uint32_t {
+        return (rnum & 0x7FFu) | ((rtype & 0x7u) << 28) | (((rtype >> 3) & 0x3u) << 11) | ((swz & 0xFFu) << 16);
+    };
+
+    /* ps_3_0: dcl_color v0; mov oC0, v0; end */
+    const std::vector<uint32_t> sm3_opaque_bc = {
+        0xFFFF0300u,
+        enc_tok(31u /* OP_DCL */, 2u), 10u /* COLOR */, enc_dst(1u /* INPUT */, 0u),
+        enc_tok(1u  /* OP_MOV */, 2u), enc_dst(8u /* COLOROUT */, 0u), enc_src(1u /* INPUT */, 0u),
+        0x0000FFFFu
+    };
+    dw8_vk_spv_options_t sopts = dw8_vk_default_prewarm_opts();
+    dw8_vk_shader_info_t op_info{};
+    char err_buf[256]{};
+    if (dw8_vk_translate_sm3_to_spv(sm3_opaque_bc.data(), static_cast<uint32_t>(sm3_opaque_bc.size()),
+                                    1, &sopts, &op_info, err_buf, sizeof(err_buf)) != 0) {
+        return false;
+    }
+    uint32_t *sm3_dis_w = nullptr, *sm3_alw_w = nullptr;
+    uint32_t sm3_dis_wc = 0u, sm3_alw_wc = 0u;
+    if (dw8_vk_specialize_ps_spv(op_info.spv_words, op_info.spv_word_count, DW8_VK_ALPHA_DISABLED, 0u, &sm3_dis_w, &sm3_dis_wc) != 0 ||
+        dw8_vk_specialize_ps_spv(op_info.spv_words, op_info.spv_word_count, DW8_VK_ALPHA_ALWAYS,   1u, &sm3_alw_w, &sm3_alw_wc) != 0) {
+        dw8_vk_free_spv_words(sm3_dis_w);
+        dw8_vk_free_spv_words(sm3_alw_w);
+        dw8_vk_free_shader_info(&op_info);
+        return false;
+    }
+    const bool ok_sm3 = write_words("sm3_ps_opaque_disabled.spv", sm3_dis_w, sm3_dis_wc) &&
+                        write_words("sm3_ps_opaque_always.spv", sm3_alw_w, sm3_alw_wc);
+    dw8_vk_free_spv_words(sm3_dis_w);
+    dw8_vk_free_spv_words(sm3_alw_w);
+    dw8_vk_free_shader_info(&op_info);
+    if (!ok_sm3) return false;
+
+    /* ps_3_0 with source OP_TEXKILL (65): dcl_texcoord v0; texkill v0; mov oC0, v0; end */
+    const std::vector<uint32_t> sm3_tk_bc = {
+        0xFFFF0300u,
+        enc_tok(31u /* OP_DCL */, 2u), 5u /* TEXCOORD */, enc_dst(1u /* INPUT */, 0u),
+        enc_tok(65u /* OP_TEXKILL */, 1u), enc_dst(1u /* INPUT */, 0u),
+        enc_tok(1u  /* OP_MOV */, 2u), enc_dst(8u /* COLOROUT */, 0u), enc_src(1u /* INPUT */, 0u),
+        0x0000FFFFu
+    };
+    dw8_vk_shader_info_t tk_info{};
+    if (dw8_vk_translate_sm3_to_spv(sm3_tk_bc.data(), static_cast<uint32_t>(sm3_tk_bc.size()),
+                                    1, &sopts, &tk_info, err_buf, sizeof(err_buf)) != 0 ||
+        tk_info.has_texkill == 0) {
+        dw8_vk_free_shader_info(&tk_info);
+        return false;
+    }
+    uint32_t *tk_w = nullptr;
+    uint32_t tk_wc = 0u;
+    if (dw8_vk_specialize_ps_spv(tk_info.spv_words, tk_info.spv_word_count, DW8_VK_ALPHA_DISABLED, 0u, &tk_w, &tk_wc) != 0) {
+        dw8_vk_free_shader_info(&tk_info);
+        return false;
+    }
+    const bool ok_tk = write_words("sm3_ps_source_texkill.spv", tk_w, tk_wc);
+    dw8_vk_free_spv_words(tk_w);
+    dw8_vk_free_shader_info(&tk_info);
+    if (!ok_tk) return false;
+
+    /* Write bisect_report.json + texkill_allowlist.txt for check_sm3_spirv_contract.py & aot_harness.py --scan-spv */
+    {
+        FILE *af = std::fopen((out_dir / "texkill_allowlist.txt").string().c_str(), "wb");
+        if (!af) return false;
+        std::fprintf(af, "sm3_ps_source_texkill\n");
+        std::fclose(af);
+
+        FILE *bf = std::fopen((out_dir / "bisect_report.json").string().c_str(), "wb");
+        if (!bf) return false;
+        std::fprintf(bf,
+            "{\n"
+            "  \"passes\": [\n"
+            "    {\"pass_idx\": 0, \"alpha_test_enabled\": false, \"ps_spv_file\": \"sm3_ps_opaque_disabled.spv\"},\n"
+            "    {\"pass_idx\": 1, \"alpha_test_enabled\": false, \"ps_spv_file\": \"sm3_ps_opaque_always.spv\"},\n"
+            "    {\"pass_idx\": 2, \"alpha_test_enabled\": false, \"ps_spv_file\": \"builtin_12_ffp_opaque.spv\"},\n"
+            "    {\"pass_idx\": 3, \"alpha_test_enabled\": false, \"ps_spv_file\": \"builtin_12_ffp_always_opaque.spv\"},\n"
+            "    {\"pass_idx\": 4, \"alpha_test_enabled\": true,  \"ps_spv_file\": \"sm3_ps_source_texkill.spv\"}\n"
+            "  ]\n"
+            "}\n");
+        std::fclose(bf);
+    }
+    std::printf("[dump-lrz-fixtures] wrote 19 SPIR-V fixtures + bisect_report.json + texkill_allowlist.txt -> %s\n",
+                out_dir.string().c_str());
+    return true;
 }
 
 int main(int argc, char **argv) {
     bool do_self_test = false;
     bool do_print_opt_hash = false;
     bool do_spirv_val = false;
-    bool do_sim_quantize_fp16 = false;
     std::string check_cache_path;
     std::string verify_dir;
     std::string emit_cache;
     std::string dump_spv_dir;
+    std::string dump_lrz_fixtures;
     unsigned jobs = std::thread::hardware_concurrency();
     if (jobs == 0) jobs = 4;
 
@@ -937,14 +1124,14 @@ int main(int argc, char **argv) {
             check_cache_path = argv[++i];
         } else if (arg == "--spirv-val") {
             do_spirv_val = true;
-        } else if (arg == "--sim-quantize-fp16") {
-            do_sim_quantize_fp16 = true;
         } else if (arg == "--verify-dir" && i + 1 < argc) {
             verify_dir = argv[++i];
         } else if (arg == "--emit-cache" && i + 1 < argc) {
             emit_cache = argv[++i];
         } else if (arg == "--dump-spv" && i + 1 < argc) {
             dump_spv_dir = argv[++i];
+        } else if (arg == "--dump-lrz-fixtures" && i + 1 < argc) {
+            dump_lrz_fixtures = argv[++i];
         } else if (arg == "--jobs" && i + 1 < argc) {
             jobs = static_cast<unsigned>(std::max(1, std::atoi(argv[++i])));
         } else if (arg == "--help" || arg == "-h") {
@@ -959,14 +1146,13 @@ int main(int argc, char **argv) {
 
     if (do_print_opt_hash) {
         dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
-        opts.sim_quantize_fp16 = do_sim_quantize_fp16 ? 1u : 0u;
         std::printf("0x%08X\n", dw8_vk_compute_spv_options_hash32(&opts));
-        if (!do_self_test && check_cache_path.empty() && verify_dir.empty()) {
+        if (!do_self_test && check_cache_path.empty() && verify_dir.empty() && dump_lrz_fixtures.empty()) {
             return 0;
         }
     }
 
-    if (!do_self_test && check_cache_path.empty() && verify_dir.empty()) {
+    if (!do_self_test && check_cache_path.empty() && verify_dir.empty() && dump_lrz_fixtures.empty()) {
         print_usage(argv[0]);
         return 1;
     }
@@ -977,8 +1163,14 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (!dump_lrz_fixtures.empty()) {
+        if (!dump_lrz_fixtures_dir(dump_lrz_fixtures)) {
+            return 7;
+        }
+    }
+
     if (!check_cache_path.empty()) {
-        if (!check_dw8spv_cache_file(check_cache_path, do_sim_quantize_fp16)) {
+        if (!check_dw8spv_cache_file(check_cache_path)) {
             return 6;
         }
     }
@@ -1014,10 +1206,10 @@ int main(int argc, char **argv) {
         std::atomic<uint32_t> cube_ps_cnt{0};
         std::atomic<uint32_t> cube_ps_relaxed_cnt{0};
         std::mutex out_mtx;
+        std::vector<std::string> texkill_stems;
         cache_entries.reserve(files.size());
 
         dw8_vk_spv_options_t shared_opts = dw8_vk_default_prewarm_opts();
-        shared_opts.sim_quantize_fp16 = do_sim_quantize_fp16 ? 1u : 0u;
         const uint32_t shared_opt_hash32 = dw8_vk_compute_spv_options_hash32(&shared_opts);
 
 #ifndef _WIN32
@@ -1109,10 +1301,26 @@ int main(int argc, char **argv) {
 
                     if (!dump_spv_dir.empty()) {
                         fs::path sp = fs::path(dump_spv_dir) / (p.stem().string() + ".spv");
+                        uint32_t *opaque_w = nullptr;
+                        uint32_t opaque_wc = 0u;
+                        const uint32_t *write_ptr = info.spv_words;
+                        uint32_t write_wc = info.spv_word_count;
+                        if (is_ps && dw8_vk_specialize_ps_spv(info.spv_words, info.spv_word_count,
+                                                              DW8_VK_ALPHA_DISABLED, 0u,
+                                                              &opaque_w, &opaque_wc) == 0 &&
+                            opaque_w && opaque_wc >= 5u) {
+                            write_ptr = opaque_w;
+                            write_wc = opaque_wc;
+                        }
                         FILE *sf = std::fopen(sp.string().c_str(), "wb");
                         if (sf) {
-                            std::fwrite(info.spv_words, sizeof(uint32_t), info.spv_word_count, sf);
+                            std::fwrite(write_ptr, sizeof(uint32_t), write_wc, sf);
                             std::fclose(sf);
+                        }
+                        dw8_vk_free_spv_words(opaque_w);
+                        if (is_ps && info.has_texkill != 0) {
+                            std::lock_guard<std::mutex> lk(out_mtx);
+                            texkill_stems.push_back(p.stem().string());
                         }
                     }
 
@@ -1150,6 +1358,18 @@ int main(int argc, char **argv) {
             });
         }
         for (auto &w : workers) w.join();
+
+        if (!dump_spv_dir.empty()) {
+            std::sort(texkill_stems.begin(), texkill_stems.end());
+            fs::path allow_p = fs::path(dump_spv_dir) / "texkill_allowlist.txt";
+            FILE *af = std::fopen(allow_p.string().c_str(), "wb");
+            if (af) {
+                for (const auto &s : texkill_stems) {
+                    std::fprintf(af, "%s\n", s.c_str());
+                }
+                std::fclose(af);
+            }
+        }
 
         std::printf("[verify-dir] %s: total=%zu ok=%u errors=%u | opt_hash=0x%08X insns=%llu fp16_relaxed=%llu "
                     "fp32_exempt=%llu op_type_float16=%llu cube_ps=%u cube_ps_relaxed=%u\n",

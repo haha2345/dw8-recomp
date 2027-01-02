@@ -638,9 +638,8 @@ bool append_user_learned_pso_miss(AdrenoBackend &b, const PsoKey &key,
     fs::create_directories(write_dir, ec);
     const fs::path ul_path = fs::path(write_dir) / kUserLearnedFileName;
 
-    const bool sim_q16 = env_is_truthy("DW8_VK_SIM_QUANTIZE_FP16");
     uint32_t opt_hash32 = 0u;
-    (void)make_runtime_spv_options(sim_q16, &opt_hash32);
+    (void)make_runtime_spv_options(&opt_hash32);
 
     const std::vector<uint8_t> rec = serialize_user_learned_record(key, opt_hash32, attrs);
     const int fd = ::open(ul_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
@@ -722,9 +721,21 @@ void *pso_spv_module_worker_entry(void *raw_arg) {
         if (idx >= total) break;
         SpvModuleBuildItem &it = items[idx];
         if (it.existing_mod != VK_NULL_HANDLE || it.spv.empty()) continue;
+        std::vector<uint32_t> opaque_ps;
+        const uint32_t *code_ptr = it.spv.data();
+        size_t code_words = it.spv.size();
+        if (it.is_ps != 0u) {
+            respv::Shader parsed;
+            if (parsed.parse(it.spv.data(), it.spv.size() * sizeof(uint32_t), false) &&
+                specialize_respv_ps_words(parsed, DW8_VK_ALPHA_DISABLED, 0u, opaque_ps) &&
+                !opaque_ps.empty()) {
+                code_ptr = opaque_ps.data();
+                code_words = opaque_ps.size();
+            }
+        }
         VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        smci.codeSize = it.spv.size() * sizeof(uint32_t);
-        smci.pCode = it.spv.data();
+        smci.codeSize = code_words * sizeof(uint32_t);
+        smci.pCode = code_ptr;
         ctx.vk.pfn_vkCreateShaderModule(ctx.device, &smci, nullptr, &it.built_mod);
     }
     return nullptr;
@@ -833,8 +844,7 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
         b_ps_gamma_lut = b.builtin_ps_gamma_lut;
 
         strict_spv_opts = spv_strict_options_enabled();
-        const bool sim_q16 = env_is_truthy("DW8_VK_SIM_QUANTIZE_FP16");
-        (void)make_runtime_spv_options(sim_q16, &prewarm_opt_hash32);
+        (void)make_runtime_spv_options(&prewarm_opt_hash32);
 
         spv_items.reserve(b.prewarm_spv.size());
         for (const auto &kv : b.prewarm_spv) {
@@ -892,9 +902,21 @@ void parallel_prewarm_psos(AdrenoBackend &b) {
         if (spv_threads <= 1u) {
             for (auto &it : spv_items) {
                 if (it.existing_mod != VK_NULL_HANDLE || it.spv.empty()) continue;
+                std::vector<uint32_t> opaque_ps;
+                const uint32_t *code_ptr = it.spv.data();
+                size_t code_words = it.spv.size();
+                if (it.is_ps != 0u) {
+                    respv::Shader parsed;
+                    if (parsed.parse(it.spv.data(), it.spv.size() * sizeof(uint32_t), false) &&
+                        specialize_respv_ps_words(parsed, DW8_VK_ALPHA_DISABLED, 0u, opaque_ps) &&
+                        !opaque_ps.empty()) {
+                        code_ptr = opaque_ps.data();
+                        code_words = opaque_ps.size();
+                    }
+                }
                 VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                smci.codeSize = it.spv.size() * sizeof(uint32_t);
-                smci.pCode = it.spv.data();
+                smci.codeSize = code_words * sizeof(uint32_t);
+                smci.pCode = code_ptr;
                 vk_snap.pfn_vkCreateShaderModule(dev_snap, &smci, nullptr, &it.built_mod);
             }
         } else {

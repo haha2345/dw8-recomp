@@ -928,7 +928,32 @@ bool init_descriptors_and_builtins(AdrenoBackend &b) {
     make_builtin(DW8_VK_BUILTIN_VS_FULLSCREEN_QUAD, b.builtin_vs_quad);
     make_builtin(DW8_VK_BUILTIN_VS_PASSTHRU_RHW, b.builtin_vs_rhw);
     make_builtin(DW8_VK_BUILTIN_FS_BLIT_COPY, b.builtin_ps_copy);
-    make_builtin(DW8_VK_BUILTIN_FS_FFP_MODULATE, b.builtin_ps_ffp);
+    {
+        uint32_t *ffp_w = nullptr;
+        uint32_t ffp_wc = 0u;
+        if (dw8_vk_build_builtin_spv_ex(DW8_VK_BUILTIN_FS_FFP_MODULATE, allow_builtin_fp16, &ffp_w, &ffp_wc) == 0 &&
+            ffp_w && ffp_wc > 0u) {
+            auto parsed = std::make_shared<respv::Shader>();
+            if (parsed->parse(ffp_w, static_cast<size_t>(ffp_wc) * sizeof(uint32_t), false)) {
+                b.builtin_ps_ffp_respv = parsed;
+                std::vector<uint32_t> ffp_opaque;
+                if (specialize_respv_ps_words(*parsed, DW8_VK_ALPHA_DISABLED, 0u, ffp_opaque) &&
+                    !ffp_opaque.empty()) {
+                    VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                    smci.codeSize = ffp_opaque.size() * sizeof(uint32_t);
+                    smci.pCode = ffp_opaque.data();
+                    b.vk.pfn_vkCreateShaderModule(b.device, &smci, nullptr, &b.builtin_ps_ffp);
+                }
+            }
+            if (b.builtin_ps_ffp == VK_NULL_HANDLE) {
+                VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                smci.codeSize = ffp_wc * sizeof(uint32_t);
+                smci.pCode = ffp_w;
+                b.vk.pfn_vkCreateShaderModule(b.device, &smci, nullptr, &b.builtin_ps_ffp);
+            }
+            dw8_vk_free_spv_words(ffp_w);
+        }
+    }
     make_builtin(DW8_VK_BUILTIN_FS_VCOL, b.builtin_ps_vcol);
     make_builtin(DW8_VK_BUILTIN_FS_WHITE, b.builtin_ps_white);
     make_builtin(DW8_VK_BUILTIN_FS_HEX_DOF_FAST, b.builtin_ps_hexdof);
@@ -1286,6 +1311,10 @@ void destroy_device_objects(AdrenoBackend &b, bool keep_cpu_shadows) {
             if (tkv.second != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, tkv.second, nullptr);
         }
         kv.second.trimmed_ps_modules.clear();
+        for (auto &skv : kv.second.spec_ps_modules) {
+            if (skv.second != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, skv.second, nullptr);
+        }
+        kv.second.spec_ps_modules.clear();
     }
     for (auto &kv : b.prewarm_spv) {
         if (kv.second.module != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, kv.second.module, nullptr);
@@ -1308,6 +1337,13 @@ void destroy_device_objects(AdrenoBackend &b, bool keep_cpu_shadows) {
     destroy_mod(b.builtin_vs_rhw);
     destroy_mod(b.builtin_ps_copy);
     destroy_mod(b.builtin_ps_ffp);
+    for (auto &fkv : b.builtin_ps_ffp_spec_modules) {
+        if (fkv.second != VK_NULL_HANDLE) b.vk.pfn_vkDestroyShaderModule(b.device, fkv.second, nullptr);
+    }
+    b.builtin_ps_ffp_spec_modules.clear();
+    if (!keep_cpu_shadows) {
+        b.builtin_ps_ffp_respv.reset();
+    }
     destroy_mod(b.builtin_ps_vcol);
     destroy_mod(b.builtin_ps_white);
     destroy_mod(b.builtin_ps_hexdof);
@@ -2260,18 +2296,25 @@ static void enc_execute_packet(AdrenoBackend &b, uint16_t op, const uint8_t *pay
             color_atts[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             color_atts[i].loadOp = p->clear_color ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
             color_atts[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            if (p->clear_color) {
+                for (uint32_t c = 0; c < 4u; ++c) {
+                    color_atts[i].clearValue.color.float32[c] = p->clear_rgba[c];
+                }
+            }
         }
 
         VkRenderingAttachmentInfo depth_att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         depth_att.imageView = reinterpret_cast<VkImageView>(static_cast<uintptr_t>(p->depth_view_u64));
         depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         depth_att.loadOp = p->clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        depth_att.clearValue.depthStencil = {1.0f, 0};
+        depth_att.clearValue.depthStencil = {p->clear_depth ? p->clear_z : 1.0f,
+                                             p->clear_stencil ? p->clear_s : 0u};
         depth_att.storeOp = p->discard_depth_store
                                 ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                 : VK_ATTACHMENT_STORE_OP_STORE;
 
         VkRenderingAttachmentInfo stencil_att = depth_att;
+        stencil_att.loadOp = p->clear_stencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
         ri.renderArea = {{0, 0}, {p->rw, p->rh}};
         ri.layerCount = 1;
@@ -2760,7 +2803,6 @@ void init_default_d3d9_states(AdrenoBackend &b) {
     b.dmap_sampler_states[5] = 1u;
     b.dmap_sampler_states[6] = 1u;
     b.push_consts.ps_alpha_ref = 0.0f;
-    b.push_consts.ps_alpha_func = 0u;
     b.push_consts.vs_point_size = 1.0f;
     b.push_consts.vs_point_max = 64.0f;
 }
@@ -3053,15 +3095,39 @@ bool spv_strict_options_enabled() {
     return true;
 }
 
-dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32) {
+dw8_vk_spv_options_t make_runtime_spv_options(uint32_t *out_opt_hash32) {
     dw8_vk_spv_options_t opts = dw8_vk_default_prewarm_opts();
-    opts.sim_quantize_fp16 = sim_q16 ? 1u : 0u;
-    /* Stage 1a pure Core FP32 baseline on both Host PC and Android: RelaxedPrecision FP16 is opt-in only. */
+    /* Stage 1 pure Core FP32 baseline on both Host PC and Android: RelaxedPrecision FP16 is opt-in only. */
     opts.disable_fp16 = (env_truthy("DW8_VK_ALLOW_FP16") && !env_truthy("DW8_VK_DISABLE_FP16")) ? 0 : 1;
     if (out_opt_hash32) {
         *out_opt_hash32 = dw8_vk_compute_spv_options_hash32(&opts);
     }
     return opts;
+}
+
+bool specialize_respv_ps_words(const respv::Shader &parsed,
+                               uint32_t alpha_func,
+                               uint32_t ps_srgb_write,
+                               std::vector<uint32_t> &out_words) {
+    out_words.clear();
+    if (parsed.empty()) return false;
+
+    const respv::SpecConstant specs[2] = {
+        respv::SpecConstant(DW8_VK_SPEC_ID_ALPHA_FUNC, {alpha_func & DW8_VK_ALPHA_FUNC_MASK}),
+        respv::SpecConstant(DW8_VK_SPEC_ID_PS_SRGB_WRITE, {(ps_srgb_write != 0u) ? 1u : 0u}),
+    };
+
+    std::vector<uint8_t> opt_bytes;
+    respv::Options opts{};
+    opts.removeDeadCode = true;
+    if (!respv::Optimizer::run(parsed, specs, 2u, opt_bytes, opts) ||
+        opt_bytes.size() < 20u || (opt_bytes.size() % sizeof(uint32_t)) != 0u) {
+        return false;
+    }
+
+    out_words.resize(opt_bytes.size() / sizeof(uint32_t));
+    std::memcpy(out_words.data(), opt_bytes.data(), opt_bytes.size());
+    return true;
 }
 
 CachedSpvEntry *find_prewarm_spv_entry(AdrenoBackend &b, uint64_t bytecode_hash64,
@@ -3879,6 +3945,7 @@ int dw8_vk_handle_device_lost(void) {
     for (auto &kv : b.shaders) {
         ShaderObj &s = kv.second;
         s.trimmed_ps_modules.clear();
+        s.spec_ps_modules.clear();
         if (!s.spv_words.empty()) {
             VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             smci.codeSize = s.spv_words.size() * sizeof(uint32_t);
@@ -4236,9 +4303,8 @@ int dw8_vk_load_prewarm_caches(const char *prewarm_dir) {
         return got == expected;
     };
     const bool strict_spv_opts = spv_strict_options_enabled();
-    const bool sim_q16_load = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
     uint32_t expected_opt_hash32 = 0u;
-    (void)make_runtime_spv_options(sim_q16_load, &expected_opt_hash32);
+    (void)make_runtime_spv_options(&expected_opt_hash32);
 
     fs::path spv_path = dir / "shaders_v1.dw8spv";
     if (fs::is_regular_file(spv_path)) {
@@ -4442,19 +4508,15 @@ int dw8_vk_save_prewarm_caches(const char *prewarm_dir) {
         return true;
     };
 
-    const bool sim_q16_active = (env_truthy("DW8_VK_SIM_QUANTIZE_FP16") != 0);
-    const bool allow_save_q16 = (env_truthy("DW8_VK_ALLOW_SAVE_QUANTIZED_SPV") != 0);
     uint32_t active_opt_hash32 = 0u;
-    (void)make_runtime_spv_options(sim_q16_active, &active_opt_hash32);
+    (void)make_runtime_spv_options(&active_opt_hash32);
 
     /* Atomically persist driver VkPipelineCache (.cache) + 6D sidecar (.cache.meta) */
     (void)save_driver_pipeline_cache_6d_atomic(b, prewarm_dir, active_opt_hash32);
 
-    /* 1. Persist all prewarm + runtime-translated SPIR-V shaders to shaders_v1.dw8spv
-     *    (NEVER overwrite production cache with PC-only OpQuantizeToF16 modules). */
-    if (!b.prewarm_spv.empty() && (!sim_q16_active || allow_save_q16)) {
-        uint32_t fallback_opt_hash32 = 0u;
-        (void)make_runtime_spv_options(sim_q16_active, &fallback_opt_hash32);
+    /* 1. Persist all prewarm + runtime-translated pure FP32 SPIR-V templates to shaders_v1.dw8spv */
+    if (!b.prewarm_spv.empty()) {
+        uint32_t fallback_opt_hash32 = active_opt_hash32;
         std::vector<SpvCacheKey> keys;
         keys.reserve(b.prewarm_spv.size());
         for (const auto &kv : b.prewarm_spv) {

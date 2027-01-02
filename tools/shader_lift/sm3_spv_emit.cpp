@@ -6,6 +6,7 @@
  */
 #include "sm3_spv_emit.h"
 #include "sm3_ir.h"
+#include "re-spirv.h"
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,7 @@ enum SpvOp : uint32_t {
     SpvOpConstantFalse              = 42,
     SpvOpConstant                   = 43,
     SpvOpConstantComposite          = 44,
+    SpvOpSpecConstant               = 50,
     SpvOpFunction                   = 54,
     SpvOpFunctionEnd                = 56,
     SpvOpVariable                   = 59,
@@ -66,7 +68,6 @@ enum SpvOp : uint32_t {
     SpvOpConvertFToS                = 110,
     SpvOpConvertSToF                = 111,
     SpvOpConvertUToF                = 112,
-    SpvOpQuantizeToF16              = 116,
     SpvOpFNegate                    = 127,
     SpvOpIAdd                       = 128,
     SpvOpFAdd                       = 129,
@@ -94,6 +95,7 @@ enum SpvOp : uint32_t {
     SpvOpBitwiseAnd                 = 199,
     SpvOpDPdx                       = 207,
     SpvOpDPdy                       = 208,
+    SpvOpPhi                        = 245,
     SpvOpLoopMerge                  = 246,
     SpvOpSelectionMerge             = 247,
     SpvOpLabel                      = 248,
@@ -114,6 +116,7 @@ enum SpvStorage : uint32_t {
 
 enum SpvDecoration : uint32_t {
     DecRelaxedPrecision     = 0,
+    DecSpecId               = 1,
     DecBlock                = 2,
     DecArrayStride          = 6,
     DecBuiltIn              = 11,
@@ -231,7 +234,6 @@ public:
     std::vector<uint32_t> interface_vars_;
     bool block_terminated_  = false;
     bool emit_relaxed_      = true;
-    bool sim_quantize_fp16_ = false;
     bool vs_no_contraction_ = false;
 
     uint32_t t_void_ = 0, t_bool_ = 0, t_i32_ = 0, t_u32_ = 0, t_f32_ = 0;
@@ -251,6 +253,7 @@ public:
     std::unordered_map<uint32_t, uint32_t> c_f32_;
     std::unordered_map<uint32_t, uint32_t> c_u32_;
     std::unordered_map<uint32_t, uint32_t> c_i32_;
+    std::unordered_map<uint32_t, uint32_t> spec_u32_;
     uint32_t c_true_ = 0, c_false_ = 0;
     std::unordered_map<uint64_t, uint32_t> c_vec_const_;
     struct V4Key {
@@ -272,9 +275,8 @@ public:
     uint32_t pc_var_    = 0u;
     uint32_t pc_struct_ = 0u;
 
-    explicit SpvModule(bool emit_relaxed, bool sim_quantize_fp16 = false, bool vs_no_contraction = false)
+    explicit SpvModule(bool emit_relaxed, bool vs_no_contraction = false)
         : emit_relaxed_(emit_relaxed),
-          sim_quantize_fp16_(emit_relaxed && sim_quantize_fp16),
           vs_no_contraction_(vs_no_contraction) {
         emit_inst(sec_caps_, SpvOpCapability, {1u}); /* Shader */
         id_glsl_ = alloc_id();
@@ -513,18 +515,14 @@ public:
         if (emit_relaxed_ && want_fp16) decorate(id, DecRelaxedPrecision);
     }
 
-    bool is_float_scalar_or_vec(uint32_t ty) const {
-        return ty == t_f32_ || ty == t_v2f32_ || ty == t_v3f32_ || ty == t_v4f32_;
-    }
-
-    uint32_t maybe_quantize_f16(uint32_t ty, uint32_t id, bool want_fp16) {
-        if (!emit_relaxed_ || !sim_quantize_fp16_ || !want_fp16 || !is_float_scalar_or_vec(ty)) {
-            return id;
-        }
-        uint32_t qid = alloc_id();
-        emit_inst(sec_body_, SpvOpQuantizeToF16, {ty, qid, id});
-        decorate(qid, DecRelaxedPrecision);
-        return qid;
+    uint32_t spec_const_u32(uint32_t spec_id, uint32_t default_val) {
+        auto it = spec_u32_.find(spec_id);
+        if (it != spec_u32_.end()) return it->second;
+        uint32_t id = alloc_id();
+        emit_inst(sec_types_, SpvOpSpecConstant, {t_u32_, id, default_val});
+        decorate(id, DecSpecId, spec_id);
+        spec_u32_[spec_id] = id;
+        return id;
     }
 
     uint32_t add_global_var(uint32_t sc, uint32_t elem_type) {
@@ -559,14 +557,13 @@ public:
             t_u32_,   /* 6: ps_sampler_dref_mask */
             t_u32_,   /* 7: ps_sampler_proj_mask */
             t_v2f32_, /* 8: ps_vpos_scale */
-            t_u32_,   /* 9: ps_alpha_func */
-            t_u32_,   /* 10: vs_clip_plane_mask */
-            t_f32_,   /* 11: vs_point_size */
-            t_f32_    /* 12: vs_point_max */
+            t_u32_,   /* 9: vs_clip_plane_mask */
+            t_f32_,   /* 10: vs_point_size */
+            t_f32_    /* 11: vs_point_max */
         });
         decorate(pc_struct_, DecBlock);
-        static const uint32_t kOffs[13] = {0, 8, 12, 16, 24, 28, 32, 36, 40, 48, 52, 56, 60};
-        for (uint32_t m = 0; m < 13u; ++m) member_decorate(pc_struct_, m, DecOffset, kOffs[m]);
+        static const uint32_t kOffs[12] = {0, 8, 12, 16, 24, 28, 32, 36, 40, 48, 52, 56};
+        for (uint32_t m = 0; m < 12u; ++m) member_decorate(pc_struct_, m, DecOffset, kOffs[m]);
         pc_var_ = add_global_var(SC_PushConstant, pc_struct_);
     }
 
@@ -630,7 +627,7 @@ public:
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpLoad, {ty, id, var});
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     void store_var(uint32_t var, uint32_t val) {
@@ -641,35 +638,35 @@ public:
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpCompositeExtract, {ty, id, vec, comp});
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     uint32_t splat_v4(uint32_t scalar, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpCompositeConstruct, {t_v4f32_, id, scalar, scalar, scalar, scalar});
         relaxed(id, fp16);
-        return maybe_quantize_f16(t_v4f32_, id, fp16);
+        return id;
     }
 
     uint32_t make_v4(uint32_t x, uint32_t y, uint32_t z, uint32_t w, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpCompositeConstruct, {t_v4f32_, id, x, y, z, w});
         relaxed(id, fp16);
-        return maybe_quantize_f16(t_v4f32_, id, fp16);
+        return id;
     }
 
     uint32_t make_v2(uint32_t x, uint32_t y, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpCompositeConstruct, {t_v2f32_, id, x, y});
         relaxed(id, fp16);
-        return maybe_quantize_f16(t_v2f32_, id, fp16);
+        return id;
     }
 
     uint32_t make_v3(uint32_t x, uint32_t y, uint32_t z, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpCompositeConstruct, {t_v3f32_, id, x, y, z});
         relaxed(id, fp16);
-        return maybe_quantize_f16(t_v3f32_, id, fp16);
+        return id;
     }
 
     uint32_t shuffle(uint32_t res_ty, uint32_t v0, uint32_t v1, std::initializer_list<uint32_t> comps, bool fp16 = false) {
@@ -678,7 +675,7 @@ public:
         for (uint32_t c : comps) ops.push_back(c);
         emit_inst_vec(sec_body_, SpvOpVectorShuffle, ops);
         relaxed(id, fp16);
-        return maybe_quantize_f16(res_ty, id, fp16);
+        return id;
     }
 
     static bool is_fp_arith_op(uint32_t op) {
@@ -692,7 +689,7 @@ public:
         emit_inst(sec_body_, op, {ty, id, a, b});
         if (vs_no_contraction_ && is_fp_arith_op(op)) decorate(id, DecNoContraction);
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     uint32_t unop(uint32_t op, uint32_t ty, uint32_t a, bool fp16 = false) {
@@ -700,7 +697,7 @@ public:
         emit_inst(sec_body_, op, {ty, id, a});
         if (vs_no_contraction_ && is_fp_arith_op(op)) decorate(id, DecNoContraction);
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     uint32_t dot_fp(uint32_t a, uint32_t b, uint32_t lanes, bool fp16 = false) {
@@ -721,14 +718,14 @@ public:
         for (uint32_t a : args) ops.push_back(a);
         emit_inst_vec(sec_body_, SpvOpExtInst, ops);
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     uint32_t select_val(uint32_t ty, uint32_t cond, uint32_t t_val, uint32_t f_val, bool fp16 = false) {
         uint32_t id = alloc_id();
         emit_inst(sec_body_, SpvOpSelect, {ty, id, cond, t_val, f_val});
         relaxed(id, fp16);
-        return maybe_quantize_f16(ty, id, fp16);
+        return id;
     }
 
     void emit_label(uint32_t lbl) {
@@ -802,9 +799,8 @@ public:
     }
 };
 
-/* Strict FP32 IEC 61966-2-1 linear->sRGB encoder used when DW8_VK_PS_SRGB_WRITE_BIT
- * is set in push constant ps_alpha_func (e.g., Adreno 840 TILE_MEMORY_BIT_QCOM RT
- * where MUTABLE_FORMAT_BIT / view_srgb is forbidden). */
+/* Strict FP32 IEC 61966-2-1 linear->sRGB encoder gated on OpSpecConstant
+ * DW8_VK_SPEC_ID_PS_SRGB_WRITE (SpecId=2), folded in microseconds via re-spirv. */
 static uint32_t emit_linear_to_srgb_v3(SpvModule &m, uint32_t rgb3) {
     uint32_t z3     = m.const_v3f32_splat(0.0f);
     uint32_t o3     = m.const_v3f32_splat(1.0f);
@@ -820,11 +816,8 @@ static uint32_t emit_linear_to_srgb_v3(SpvModule &m, uint32_t rgb3) {
 }
 
 static uint32_t emit_maybe_ps_srgb_encode(SpvModule &m, uint32_t rgba4) {
-    uint32_t raw_af   = m.load_pc(9u, m.t_u32_);
-    uint32_t srgb_bit = m.binop(SpvOpBitwiseAnd, m.t_u32_, raw_af, m.const_u32(DW8_VK_PS_SRGB_WRITE_BIT));
-    uint32_t do_srgb  = m.binop(SpvOpINotEqual, m.t_bool_, srgb_bit, m.const_u32(0u));
-    uint32_t res_var  = m.add_func_var(m.t_v4f32_, m.const_v4f32_splat(0.0f));
-    m.store_var(res_var, rgba4);
+    uint32_t raw_srgb = m.spec_const_u32(DW8_VK_SPEC_ID_PS_SRGB_WRITE, 0u);
+    uint32_t do_srgb  = m.binop(SpvOpINotEqual, m.t_bool_, raw_srgb, m.const_u32(0u));
 
     uint32_t merge_lbl = m.alloc_id();
     uint32_t enc_lbl   = m.alloc_id();
@@ -833,18 +826,63 @@ static uint32_t emit_maybe_ps_srgb_encode(SpvModule &m, uint32_t rgba4) {
     m.emit_cond_branch(do_srgb, enc_lbl, skip_lbl);
 
     m.emit_label(enc_lbl);
-    uint32_t rgb = m.shuffle(m.t_v3f32_, rgba4, rgba4, {0u, 1u, 2u});
-    uint32_t enc = emit_linear_to_srgb_v3(m, rgb);
-    uint32_t a   = m.extract(m.t_f32_, rgba4, 3u);
-    m.store_var(res_var, m.make_v4(m.extract(m.t_f32_, enc, 0u),
-                                   m.extract(m.t_f32_, enc, 1u),
-                                   m.extract(m.t_f32_, enc, 2u), a));
+    uint32_t rgb  = m.shuffle(m.t_v3f32_, rgba4, rgba4, {0u, 1u, 2u});
+    uint32_t enc  = emit_linear_to_srgb_v3(m, rgb);
+    uint32_t a    = m.extract(m.t_f32_, rgba4, 3u);
+    uint32_t enc4 = m.make_v4(m.extract(m.t_f32_, enc, 0u),
+                              m.extract(m.t_f32_, enc, 1u),
+                              m.extract(m.t_f32_, enc, 2u), a);
     m.emit_branch(merge_lbl);
 
     m.emit_label(skip_lbl);
     m.emit_branch(merge_lbl);
     m.emit_label(merge_lbl);
-    return m.load_var(m.t_v4f32_, res_var);
+
+    uint32_t res_id = m.alloc_id();
+    emit_inst(m.sec_body_, SpvOpPhi, {m.t_v4f32_, res_id, enc4, enc_lbl, rgba4, skip_lbl});
+    return res_id;
+}
+
+/* Pure-SSA OpSpecConstant alpha-test epilog (SpecId=0):
+ * When SpecId 0 == DW8_VK_ALPHA_DISABLED (0) or DW8_VK_ALPHA_ALWAYS (8), `en` folds to false
+ * and re-spirv physically deletes `%test_lbl` and `OpKill`, restoring Adreno 840 Early-Z/LRZ. */
+static void emit_spec_alpha_test(SpvModule &m, uint32_t ssa_alpha, uint32_t vec4_alpha_var = 0u) {
+    uint32_t raw_af  = m.spec_const_u32(DW8_VK_SPEC_ID_ALPHA_FUNC, DW8_VK_ALPHA_DISABLED);
+    uint32_t af      = m.binop(SpvOpBitwiseAnd, m.t_u32_, raw_af, m.const_u32(DW8_VK_ALPHA_FUNC_MASK));
+    uint32_t not_dis = m.binop(SpvOpINotEqual, m.t_bool_, af, m.const_u32(DW8_VK_ALPHA_DISABLED));
+    uint32_t not_alw = m.binop(SpvOpINotEqual, m.t_bool_, af, m.const_u32(DW8_VK_ALPHA_ALWAYS));
+    uint32_t en      = m.binop(SpvOpLogicalAnd, m.t_bool_, not_dis, not_alw);
+
+    uint32_t merge_lbl = m.alloc_id();
+    uint32_t test_lbl  = m.alloc_id();
+    uint32_t skip_lbl  = m.alloc_id();
+    emit_inst(m.sec_body_, SpvOpSelectionMerge, {merge_lbl, 0u});
+    m.emit_cond_branch(en, test_lbl, skip_lbl);
+
+    m.emit_label(test_lbl);
+    uint32_t a = (vec4_alpha_var != 0u)
+                     ? m.extract(m.t_f32_, m.load_var(m.t_v4f32_, vec4_alpha_var), 3u)
+                     : ssa_alpha;
+    uint32_t ref  = m.load_pc(4u, m.t_f32_);
+    uint32_t pass = m.const_bool(true);
+    auto sel_case = [&](uint32_t code, uint32_t cond) {
+        uint32_t eq = m.binop(SpvOpIEqual, m.t_bool_, af, m.const_u32(code));
+        pass = m.select_val(m.t_bool_, eq, cond, pass);
+    };
+    sel_case(DW8_VK_ALPHA_NEVER,        m.const_bool(false));
+    sel_case(DW8_VK_ALPHA_LESS,         m.binop(SpvOpFOrdLessThan, m.t_bool_, a, ref));
+    sel_case(DW8_VK_ALPHA_EQUAL,        m.binop(SpvOpFOrdEqual, m.t_bool_, a, ref));
+    sel_case(DW8_VK_ALPHA_LESSEQUAL,    m.binop(SpvOpFOrdLessThanEqual, m.t_bool_, a, ref));
+    sel_case(DW8_VK_ALPHA_GREATER,      m.binop(SpvOpFOrdGreaterThan, m.t_bool_, a, ref));
+    sel_case(DW8_VK_ALPHA_NOTEQUAL,     m.binop(SpvOpFOrdNotEqual, m.t_bool_, a, ref));
+    sel_case(DW8_VK_ALPHA_GREATEREQUAL, m.binop(SpvOpFOrdGreaterThanEqual, m.t_bool_, a, ref));
+    uint32_t fail = m.unop(SpvOpLogicalNot, m.t_bool_, pass);
+    m.emit_kill_if(fail);
+    m.emit_branch(merge_lbl);
+
+    m.emit_label(skip_lbl);
+    m.emit_branch(merge_lbl);
+    m.emit_label(merge_lbl);
 }
 
 class Sm3SpvCompiler {
@@ -852,7 +890,7 @@ public:
     Sm3SpvCompiler(const ParsedShader &ps, const dw8_vk_spv_options_t &opts)
         : ps_(ps),
           opts_(opts),
-          mod_(opts.disable_fp16 == 0, opts.disable_fp16 == 0 && opts.sim_quantize_fp16 != 0, !ps.is_ps) {}
+          mod_(opts.disable_fp16 == 0, !ps.is_ps) {}
 
     bool compile(std::vector<uint32_t> &out_words,
                  uint32_t &out_ubo_vec4s,
@@ -1747,7 +1785,6 @@ private:
             uint32_t tex_res = mod_.alloc_id();
             emit_inst(mod_.sec_body_, SpvOpImageRead, {mod_.t_v4f32_, tex_res, img, mod_.const_v2i32(0, 0)});
             mod_.relaxed(tex_res, tex_res_fp16);
-            tex_res = mod_.maybe_quantize_f16(mod_.t_v4f32_, tex_res, tex_res_fp16);
             if (is_r16f_ia) {
                 uint32_t rx  = mod_.extract(mod_.t_f32_, tex_res, 0u, tex_res_fp16);
                 uint32_t one = mod_.const_f32(1.0f);
@@ -1909,8 +1946,6 @@ private:
             tex_res = mod_.shuffle(mod_.t_v4f32_, tex_res, tex_res,
                                    {sswiz & 3u, (sswiz >> 2) & 3u, (sswiz >> 4) & 3u, (sswiz >> 6) & 3u},
                                    tex_res_fp16);
-        } else {
-            tex_res = mod_.maybe_quantize_f16(mod_.t_v4f32_, tex_res, tex_res_fp16);
         }
         write_dst(i, dst, tex_res, tex_res_fp16);
     }
@@ -2498,14 +2533,14 @@ private:
             if (!psize_val && vs_in_psize_idx_ >= 0 && vs_in_local_[vs_in_psize_idx_]) {
                 psize_val = mod_.extract(mod_.t_f32_, mod_.load_var(mod_.t_v4f32_, vs_in_local_[vs_in_psize_idx_]), 0);
             }
-            if (!psize_val) psize_val = mod_.load_pc(11u, mod_.t_f32_);
-            uint32_t pmax = mod_.load_pc(12u, mod_.t_f32_);
+            if (!psize_val) psize_val = mod_.load_pc(10u, mod_.t_f32_);
+            uint32_t pmax = mod_.load_pc(11u, mod_.t_f32_);
             uint32_t cl_ps = mod_.ext(GLSL_NClamp, mod_.t_f32_, {psize_val, mod_.const_f32(1.0f), pmax});
             mod_.store_var(vs_out_psize_, cl_ps);
         }
 
         if (vs_out_clip_ && ubo_var_) {
-            uint32_t cmask = mod_.load_pc(10u, mod_.t_u32_);
+            uint32_t cmask = mod_.load_pc(9u, mod_.t_u32_);
             for (uint32_t k = 0; k < 6u; ++k) {
                 uint32_t sh  = mod_.binop(SpvOpShiftRightLogical, mod_.t_u32_, cmask, mod_.const_u32(k));
                 uint32_t bit = mod_.binop(SpvOpBitwiseAnd, mod_.t_u32_, sh, mod_.const_u32(1u));
@@ -2542,38 +2577,7 @@ private:
 
     void emit_ps_epilog(bool emit_depth) {
         if ((ps_.output_mask & 1u) && ps_l_c_[0]) {
-            uint32_t af = mod_.binop(SpvOpBitwiseAnd, mod_.t_u32_,
-                                     mod_.load_pc(9u, mod_.t_u32_), mod_.const_u32(DW8_VK_ALPHA_FUNC_MASK));
-            uint32_t en = mod_.binop(SpvOpINotEqual, mod_.t_bool_, af, mod_.const_u32(0u));
-            uint32_t merge_lbl = mod_.alloc_id();
-            uint32_t test_lbl  = mod_.alloc_id();
-            uint32_t skip_lbl  = mod_.alloc_id();
-            emit_inst(mod_.sec_body_, SpvOpSelectionMerge, {merge_lbl, 0u});
-            mod_.emit_cond_branch(en, test_lbl, skip_lbl);
-
-            mod_.emit_label(test_lbl);
-            uint32_t a   = mod_.extract(mod_.t_f32_, mod_.load_var(mod_.t_v4f32_, ps_l_c_[0]), 3);
-            uint32_t ref = mod_.load_pc(4u, mod_.t_f32_);
-            uint32_t pass_var = mod_.add_func_var(mod_.t_bool_, mod_.const_bool(true));
-            auto set_case = [&](uint32_t code, uint32_t cond) {
-                uint32_t eq  = mod_.binop(SpvOpIEqual, mod_.t_bool_, af, mod_.const_u32(code));
-                uint32_t cur = mod_.load_var(mod_.t_bool_, pass_var);
-                mod_.store_var(pass_var, mod_.select_val(mod_.t_bool_, eq, cond, cur));
-            };
-            set_case(1u, mod_.const_bool(false));
-            set_case(2u, mod_.binop(SpvOpFOrdLessThan, mod_.t_bool_, a, ref));
-            set_case(3u, mod_.binop(SpvOpFOrdEqual, mod_.t_bool_, a, ref));
-            set_case(4u, mod_.binop(SpvOpFOrdLessThanEqual, mod_.t_bool_, a, ref));
-            set_case(5u, mod_.binop(SpvOpFOrdGreaterThan, mod_.t_bool_, a, ref));
-            set_case(6u, mod_.binop(SpvOpFOrdNotEqual, mod_.t_bool_, a, ref));
-            set_case(7u, mod_.binop(SpvOpFOrdGreaterThanEqual, mod_.t_bool_, a, ref));
-            uint32_t fail = mod_.unop(SpvOpLogicalNot, mod_.t_bool_, mod_.load_var(mod_.t_bool_, pass_var));
-            mod_.emit_kill_if(fail);
-            mod_.emit_branch(merge_lbl);
-
-            mod_.emit_label(skip_lbl);
-            mod_.emit_branch(merge_lbl);
-            mod_.emit_label(merge_lbl);
+            emit_spec_alpha_test(mod_, 0u, ps_l_c_[0]);
         }
 
         for (uint32_t i = 0; i < 4u; ++i) {
@@ -2673,7 +2677,7 @@ static void build_vs_passthru_rhw(std::vector<uint32_t> &out, bool fp16) {
     uint32_t safe_r = m.select_val(m.t_f32_, gt, rhw, f1);
     uint32_t w   = m.select_val(m.t_f32_, gt, m.binop(SpvOpFDiv, m.t_f32_, f1, safe_r), f1);
     m.store_var(o_pos, m.make_v4(m.binop(SpvOpFMul, m.t_f32_, nx, w), m.binop(SpvOpFMul, m.t_f32_, ny, w), m.binop(SpvOpFMul, m.t_f32_, m.extract(m.t_f32_, p, 2), w), w));
-    m.store_var(o_psz, m.ext(GLSL_NClamp, m.t_f32_, {m.load_pc(11u, m.t_f32_), f1, m.load_pc(12u, m.t_f32_)}));
+    m.store_var(o_psz, m.ext(GLSL_NClamp, m.t_f32_, {m.load_pc(10u, m.t_f32_), f1, m.load_pc(11u, m.t_f32_)}));
     uint32_t vs_flags = m.load_pc(1u, m.t_u32_);
     uint32_t no_diff  = m.binop(SpvOpINotEqual, m.t_bool_,
         m.binop(SpvOpBitwiseAnd, m.t_u32_, vs_flags, m.const_u32(1u)), m.const_u32(0u));
@@ -3090,38 +3094,8 @@ static void build_fs_ffp_modulate(std::vector<uint32_t> &out, bool fp16) {
     uint32_t out_a = m.select_val(m.t_f32_, a_tex, tex_a, mod_a, fp16);
     out_a          = m.select_val(m.t_f32_, a_diff, arg_a, out_a, fp16);
 
-    /* Alpha test (ps_alpha_func low nibble at index 9, ps_alpha_ref at index 4) */
-    uint32_t af = m.binop(SpvOpBitwiseAnd, m.t_u32_,
-                          m.load_pc(9u, m.t_u32_), m.const_u32(DW8_VK_ALPHA_FUNC_MASK));
-    uint32_t en = m.binop(SpvOpINotEqual, m.t_bool_, af, m.const_u32(0u));
-    uint32_t merge_lbl = m.alloc_id();
-    uint32_t test_lbl  = m.alloc_id();
-    uint32_t skip_lbl  = m.alloc_id();
-    emit_inst(m.sec_body_, SpvOpSelectionMerge, {merge_lbl, 0u});
-    m.emit_cond_branch(en, test_lbl, skip_lbl);
-
-    m.emit_label(test_lbl);
-    uint32_t ref = m.load_pc(4u, m.t_f32_);
-    uint32_t pass_var = m.add_func_var(m.t_bool_, m.const_bool(true));
-    auto set_case = [&](uint32_t code, uint32_t cond) {
-        uint32_t eq  = m.binop(SpvOpIEqual, m.t_bool_, af, m.const_u32(code));
-        uint32_t cur = m.load_var(m.t_bool_, pass_var);
-        m.store_var(pass_var, m.select_val(m.t_bool_, eq, cond, cur));
-    };
-    set_case(1u, m.const_bool(false));
-    set_case(2u, m.binop(SpvOpFOrdLessThan, m.t_bool_, out_a, ref));
-    set_case(3u, m.binop(SpvOpFOrdEqual, m.t_bool_, out_a, ref));
-    set_case(4u, m.binop(SpvOpFOrdLessThanEqual, m.t_bool_, out_a, ref));
-    set_case(5u, m.binop(SpvOpFOrdGreaterThan, m.t_bool_, out_a, ref));
-    set_case(6u, m.binop(SpvOpFOrdNotEqual, m.t_bool_, out_a, ref));
-    set_case(7u, m.binop(SpvOpFOrdGreaterThanEqual, m.t_bool_, out_a, ref));
-    uint32_t fail = m.unop(SpvOpLogicalNot, m.t_bool_, m.load_var(m.t_bool_, pass_var));
-    m.emit_kill_if(fail);
-    m.emit_branch(merge_lbl);
-
-    m.emit_label(skip_lbl);
-    m.emit_branch(merge_lbl);
-    m.emit_label(merge_lbl);
+    /* Alpha test via OpSpecConstant SpecId 0 + push-constant ps_alpha_ref at index 4 */
+    emit_spec_alpha_test(m, out_a, 0u);
 
     uint32_t out4 = m.make_v4(m.extract(m.t_f32_, out3, 0, fp16), m.extract(m.t_f32_, out3, 1, fp16),
                               m.extract(m.t_f32_, out3, 2, fp16), out_a, fp16);
@@ -3400,7 +3374,7 @@ extern "C" uint32_t dw8_vk_spv_count_float16_types(const uint32_t *words, uint32
     return count;
 }
 
-extern "C" uint32_t dw8_vk_spv_count_quantize_f16(const uint32_t *words, uint32_t word_count) {
+extern "C" uint32_t dw8_vk_spv_count_op_kill(const uint32_t *words, uint32_t word_count) {
     if (!words || word_count < 5u || words[0] != SPV_MAGIC) return 0u;
     uint32_t count = 0u;
     uint32_t p = 5u;
@@ -3409,12 +3383,65 @@ extern "C" uint32_t dw8_vk_spv_count_quantize_f16(const uint32_t *words, uint32_
         const uint32_t wc  = hdr >> 16;
         const uint32_t op  = hdr & 0xFFFFu;
         if (wc == 0u || p + wc > word_count) break;
-        if (op == SpvOpQuantizeToF16) {
+        if (op == SpvOpKill) {
             ++count;
         }
         p += wc;
     }
     return count;
+}
+
+extern "C" uint32_t dw8_vk_spv_count_spec_constants(const uint32_t *words, uint32_t word_count) {
+    if (!words || word_count < 5u || words[0] != SPV_MAGIC) return 0u;
+    uint32_t count = 0u;
+    uint32_t p = 5u;
+    while (p < word_count) {
+        const uint32_t hdr = words[p];
+        const uint32_t wc  = hdr >> 16;
+        const uint32_t op  = hdr & 0xFFFFu;
+        if (wc == 0u || p + wc > word_count) break;
+        if (op == 48u || op == 49u || op == SpvOpSpecConstant) {
+            ++count;
+        }
+        p += wc;
+    }
+    return count;
+}
+
+extern "C" int dw8_vk_specialize_ps_spv(const uint32_t *base_words,
+                                        uint32_t base_word_count,
+                                        uint32_t alpha_func,
+                                        uint32_t ps_srgb_write,
+                                        uint32_t **out_words,
+                                        uint32_t *out_word_count) {
+    if (!base_words || base_word_count < 5u || !out_words || !out_word_count) return -1;
+    *out_words = nullptr;
+    *out_word_count = 0u;
+
+    respv::Shader shader;
+    if (!shader.parse(base_words, static_cast<size_t>(base_word_count) * sizeof(uint32_t), false)) {
+        return -2;
+    }
+
+    const respv::SpecConstant specs[2] = {
+        respv::SpecConstant(DW8_VK_SPEC_ID_ALPHA_FUNC, {alpha_func & DW8_VK_ALPHA_FUNC_MASK}),
+        respv::SpecConstant(DW8_VK_SPEC_ID_PS_SRGB_WRITE, {(ps_srgb_write != 0u) ? 1u : 0u}),
+    };
+
+    std::vector<uint8_t> opt_bytes;
+    respv::Options opts{};
+    opts.removeDeadCode = true;
+    if (!respv::Optimizer::run(shader, specs, 2u, opt_bytes, opts) ||
+        opt_bytes.size() < 20u || (opt_bytes.size() % sizeof(uint32_t)) != 0u) {
+        return -3;
+    }
+
+    uint32_t *heap = static_cast<uint32_t *>(std::malloc(opt_bytes.size()));
+    if (!heap) return -4;
+    std::memcpy(heap, opt_bytes.data(), opt_bytes.size());
+    *out_words = heap;
+    *out_word_count = static_cast<uint32_t>(opt_bytes.size() / sizeof(uint32_t));
+    return 0;
 }
 
 extern "C" uint32_t dw8_vk_spv_count_relaxed_precision(const uint32_t *words, uint32_t word_count) {
@@ -3476,8 +3503,7 @@ extern "C" uint32_t dw8_vk_compute_spv_options_hash32(const dw8_vk_spv_options_t
         ((eff.emit_point_size != 0)        ? (1u << 5) : 0u) |
         ((eff.point_sprite_enable != 0)    ? (1u << 6) : 0u) |
         ((eff.override_depth_out != 0)     ? (1u << 7) : 0u) |
-        ((eff.enable_schlick_fresnel != 0) ? (1u << 8) : 0u) |
-        ((eff.sim_quantize_fp16 != 0)      ? (1u << 9) : 0u);
+        ((eff.enable_schlick_fresnel != 0) ? (1u << 8) : 0u);
 
     mix_u32(eff.vs_decl_dec3n_mask);
     mix_u32(eff.ps_allowed_loc_mask);
@@ -3541,6 +3567,14 @@ extern "C" int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
         return -5;
     }
 
+    bool src_has_texkill = false;
+    for (const auto &in : ps.insns) {
+        if (in.op == OP_TEXKILL) {
+            src_has_texkill = true;
+            break;
+        }
+    }
+
     uint32_t *heap = static_cast<uint32_t *>(std::malloc(words.size() * sizeof(uint32_t)));
     if (!heap) return -4;
     std::memcpy(heap, words.data(), words.size() * sizeof(uint32_t));
@@ -3560,6 +3594,7 @@ extern "C" int dw8_vk_translate_sm3_to_spv(const uint32_t *bytecode,
     out_info->emitted_depth_out  = emitted_depth ? 1 : 0;
     out_info->uses_vpos          = ps.uses_vpos ? 1 : 0;
     out_info->uses_psize         = comp.uses_psize() ? 1 : 0;
+    out_info->has_texkill        = src_has_texkill ? 1 : 0;
     out_info->stat_total_insns   = stat_total;
     out_info->stat_fp16_insns    = stat_fp16;
     out_info->stat_exempt_insns  = stat_exempt;

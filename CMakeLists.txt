@@ -72,8 +72,13 @@ if(DW8_BUILD_HOST_PC AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
             "${DW8_REPO_ROOT}/tools/shader_lift/dw8_shader_lift_cli.cpp"
             "${DW8_REPO_ROOT}/tools/shader_lift/sm3_ir.cpp"
             "${DW8_REPO_ROOT}/tools/shader_lift/sm3_spv_emit.cpp"
+            "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv/re-spirv.cpp"
         )
-        target_include_directories(dw8_shader_lift_cli PRIVATE "${DW8_REPO_ROOT}/tools/shader_lift")
+        target_include_directories(dw8_shader_lift_cli PRIVATE
+            "${DW8_REPO_ROOT}/tools/shader_lift"
+            "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv"
+            "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
+        )
         target_compile_options(dw8_shader_lift_cli PRIVATE -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter)
         target_link_libraries(dw8_shader_lift_cli PRIVATE Threads::Threads)
     endif()
@@ -130,6 +135,7 @@ set(DW8_W32_MODERN_CORE_SOURCES
 
 set(DW8_W32_MODERN_VK_SOURCES
     runtime/w32_modern/rhi/vk_adreno_rhi_device.cpp
+    runtime/w32_modern/rhi/re_spirv/re-spirv.cpp
     runtime/vk_adreno/vk_adreno_core.cpp
     runtime/vk_adreno/vk_adreno_ops.cpp
     runtime/vk_adreno/vk_pso_prewarm.cpp
@@ -147,6 +153,7 @@ add_library(w32_modern STATIC
 target_include_directories(w32_modern PUBLIC
     "${DW8_REPO_ROOT}/runtime/w32_modern"
     "${DW8_REPO_ROOT}/runtime/w32_modern/rhi"
+    "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv"
     "${DW8_REPO_ROOT}/runtime/w32_modern/audio"
     "${DW8_REPO_ROOT}/runtime/win32"
     "${DW8_REPO_ROOT}/runtime/audio"
@@ -155,6 +162,7 @@ target_include_directories(w32_modern PUBLIC
     "${DW8_REPO_ROOT}/runtime/vk_adreno"
     "${DW8_REPO_ROOT}/tools/shader_lift"
     "${DW8_REPO_ROOT}/third_party/dxvk/include/vulkan/include"
+    "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
 )
 target_compile_definitions(w32_modern PUBLIC
     DW8_TEST_AUTOMATION=${_DW8_TEST_AUTOMATION_INT}
@@ -445,6 +453,7 @@ if(DW8_BUILD_HOST_PC)
             target_include_directories(dw8_host_y700 PRIVATE
                 "${DW8_REPO_ROOT}/runtime/w32_modern"
                 "${DW8_REPO_ROOT}/runtime/w32_modern/rhi"
+                "${DW8_REPO_ROOT}/runtime/w32_modern/rhi/re_spirv"
                 "${DW8_REPO_ROOT}/runtime/w32_modern/audio"
                 "${DW8_REPO_ROOT}/runtime/x86_librecomp"
                 "${DW8_REPO_ROOT}/runtime/core"
@@ -458,6 +467,7 @@ if(DW8_BUILD_HOST_PC)
                 "${DW8_REPO_ROOT}/tools/shader_lift"
                 "${DW8_REPO_ROOT}/third_party/DirectXMath/Inc"
                 "${DW8_REPO_ROOT}/third_party/dxvk/include/vulkan/include"
+                "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
                 "${DW8_REPO_ROOT}/third_party/FAudio/include"
                 "${DW8_REPO_ROOT}/runtime/audio"
                 "${DW8_REPO_ROOT}/runtime/input"

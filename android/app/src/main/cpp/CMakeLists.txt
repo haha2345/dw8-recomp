@@ -163,6 +163,7 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/sched/dw8_frame_step_gov.c"
         "${DW8_RUNTIME_DIR}/d3d9_bridge/d3d9_fmt_table.c"
         "${DW8_RUNTIME_DIR}/w32_modern/rhi/vk_adreno_rhi_device.cpp"
+        "${DW8_RUNTIME_DIR}/w32_modern/rhi/re_spirv/re-spirv.cpp"
         "${DW8_RUNTIME_DIR}/vk_adreno/vk_adreno_core.cpp"
         "${DW8_RUNTIME_DIR}/vk_adreno/vk_adreno_ops.cpp"
         "${DW8_RUNTIME_DIR}/vk_adreno/vk_pso_prewarm.cpp"
@@ -177,6 +178,7 @@ if(DW8_LINK_RUNTIME)
     target_include_directories(w32_modern PUBLIC
         "${DW8_RUNTIME_DIR}/w32_modern"
         "${DW8_RUNTIME_DIR}/w32_modern/rhi"
+        "${DW8_RUNTIME_DIR}/w32_modern/rhi/re_spirv"
         "${DW8_RUNTIME_DIR}/w32_modern/audio"
         "${DW8_RUNTIME_DIR}/win32"
         "${DW8_RUNTIME_DIR}/audio"
@@ -184,6 +186,7 @@ if(DW8_LINK_RUNTIME)
         "${DW8_RUNTIME_DIR}/sched"
         "${DW8_RUNTIME_DIR}/vk_adreno"
         "${DW8_REPO_ROOT}/tools/shader_lift"
+        "${DW8_REPO_ROOT}/third_party/dxvk/include/spirv/include"
     )
     target_compile_definitions(w32_modern PUBLIC
         DW8_M2_MEMORY_GOV=1

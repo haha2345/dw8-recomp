@@ -13,6 +13,7 @@
 
 #include "vk_adreno_backend.h"
 #include "sm3_spv_emit.h"
+#include "re-spirv.h"
 #include "../d3d9_bridge/d3d9_fmt_table.h"
 #include "../sched/dw8_frame_step_gov.h"
 #include "../sched/dw8_present_pacer.h"
@@ -399,6 +400,15 @@ struct EncBlitImagePayload {
     uint64_t dst_img_u64;
 };
 
+struct PassEntryClearInfo {
+    bool     clear_color = false;
+    bool     clear_depth = false;
+    bool     clear_stencil = false;
+    float    color_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    depth_val = 1.0f;
+    uint32_t stencil_val = 0u;
+};
+
 struct EncBeginRenderingPayload {
     uint32_t frame_idx;
     uint32_t rw;
@@ -409,7 +419,11 @@ struct EncBeginRenderingPayload {
     uint8_t  discard_depth_store;
     uint8_t  has_bcr;
     uint8_t  has_stencil;
-    uint8_t  _pad_br[5];
+    uint8_t  clear_stencil;
+    uint8_t  _pad_br[4];
+    float    clear_rgba[4];
+    float    clear_z;
+    uint32_t clear_s;
     uint64_t color_view_u64[4];
     uint64_t depth_view_u64;
     uint32_t bcr_slot_idx;
@@ -682,6 +696,7 @@ struct VsInDecl {
 struct ShaderObj {
     uint32_t id = 0;
     int      is_ps = 0;
+    int      has_texkill = 0;
     uint64_t hash64 = 0;
     uint32_t ubo_vec4_count = 0;
     uint32_t sampler_mask = 0;
@@ -692,6 +707,10 @@ struct ShaderObj {
     VsInDecl vs_in_decls[16]{};
     VkShaderModule module = VK_NULL_HANDLE;
     std::unordered_map<uint32_t, VkShaderModule> trimmed_ps_modules;
+    std::unordered_map<uint64_t, VkShaderModule> spec_ps_modules;
+    std::unordered_map<uint32_t, std::shared_ptr<respv::Shader>> trimmed_base_respv;
+    std::shared_ptr<respv::Shader> parsed_respv;
+    std::vector<uint32_t> base_spv_words;
     std::vector<uint32_t> spv_words;
     std::vector<uint32_t> bytecode;
 };
@@ -939,6 +958,8 @@ struct AdrenoBackend {
     VkShaderModule builtin_vs_rhw = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_copy = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_ffp = VK_NULL_HANDLE;
+    std::shared_ptr<respv::Shader> builtin_ps_ffp_respv;
+    std::unordered_map<uint32_t, VkShaderModule> builtin_ps_ffp_spec_modules;
     VkShaderModule builtin_ps_vcol = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_white = VK_NULL_HANDLE;
     VkShaderModule builtin_ps_hexdof = VK_NULL_HANDLE;
@@ -972,6 +993,14 @@ struct AdrenoBackend {
     uint32_t active_pass_last_ps_h32 = 0;
     uint64_t last_hitch_pso_misses = 0;
     uint64_t frame_draw_count = 0;
+    uint64_t sync_spec_variants_compiled = 0;
+    uint64_t sync_spec_total_us = 0;
+    uint64_t sync_spec_max_us = 0;
+    uint64_t sync_pso_total_us = 0;
+    uint64_t sync_pso_max_us = 0;
+    uint64_t lrz_load_op_clear_promotions = 0;
+    uint64_t lrz_identity_blend_elisions = 0;
+    uint64_t lrz_depthwrite_blend_hazards = 0;
 
     /* Current bound D3D9 pipeline state */
     uint32_t bound_vs = 0;
@@ -1033,7 +1062,7 @@ void flush_enc_worker(AdrenoBackend &b);
 void start_enc_worker(AdrenoBackend &b);
 void stop_enc_worker(AdrenoBackend &b);
 VkCommandBuffer ensure_frame_cmd_begun(AdrenoBackend &b);
-void ensure_rendering_started(AdrenoBackend &b);
+void ensure_rendering_started(AdrenoBackend &b, const PassEntryClearInfo *entry_clear = nullptr);
 void end_rendering_if_active(AdrenoBackend &b);
 VkDescriptorPool create_frame_desc_pool(AdrenoBackend &b);
 void transition_image_barrier(AdrenoBackend &b, VkCommandBuffer cmd, VkImage img,
@@ -1092,7 +1121,11 @@ inline VkImageAspectFlags vk_depth_aspect_for_format(VkFormat fmt) {
 }
 void apply_drs_resize_now(AdrenoBackend &b, int target_level, int want_drs, bool force_recreate_rt);
 bool spv_strict_options_enabled();
-dw8_vk_spv_options_t make_runtime_spv_options(bool sim_q16, uint32_t *out_opt_hash32 = nullptr);
+dw8_vk_spv_options_t make_runtime_spv_options(uint32_t *out_opt_hash32 = nullptr);
+bool specialize_respv_ps_words(const respv::Shader &parsed,
+                               uint32_t alpha_func,
+                               uint32_t ps_srgb_write,
+                               std::vector<uint32_t> &out_words);
 CachedSpvEntry *find_prewarm_spv_entry(AdrenoBackend &b, uint64_t bytecode_hash64,
                                        uint32_t expected_opt_hash32, bool strict_opts);
 

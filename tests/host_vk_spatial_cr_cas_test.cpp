@@ -2,7 +2,7 @@
  * tests/host_vk_spatial_cr_cas_test.cpp
  *
  * Wave 1 M1.2.4 + M1.2.5a verification harness for WP-A2 / Vulkan hooks:
- *   1. Pure FP32 SPIR-V check: zero OpTypeFloat 16, zero OpQuantizeToF16 in
+ *   1. Pure FP32 SPIR-V check: zero OpTypeFloat 16, zero RelaxedPrecision, zero OpKill in
  *      DW8_VK_BUILTIN_FS_SPATIAL_CR_CAS (14) and DW8_VK_BUILTIN_FS_CAS (13).
  *   2. Zero VK_AMD_* extensions in allowlist check.
  *   3. M1.2.4: DRS 0->1->2->3->4->0 sweep, thermal=3 + DW8_VK_ENABLE_DRS=0 (RC-03),
@@ -391,7 +391,8 @@ int test_spv_pure_fp32(const char *dump_spv_path) {
         return 1;
     }
     uint32_t f16 = dw8_vk_spv_count_float16_types(words, wc);
-    uint32_t q16 = dw8_vk_spv_count_quantize_f16(words, wc);
+    uint32_t rel = dw8_vk_spv_count_relaxed_precision(words, wc);
+    uint32_t kil = dw8_vk_spv_count_op_kill(words, wc);
     if (dump_spv_path && dump_spv_path[0]) {
         FILE *fp = std::fopen(dump_spv_path, "wb");
         if (fp) {
@@ -399,7 +400,8 @@ int test_spv_pure_fp32(const char *dump_spv_path) {
             std::fclose(fp);
         }
     }
-    std::printf("[SPIR-V] SPATIAL_CR_CAS(14): words=%u OpTypeFloat16=%u OpQuantizeToF16=%u\n", wc, f16, q16);
+    std::printf("[SPIR-V] SPATIAL_CR_CAS(14): words=%u OpTypeFloat16=%u RelaxedPrecision=%u OpKill=%u\n",
+                wc, f16, rel, kil);
     dw8_vk_free_spv_words(words);
 
     uint32_t *cas_w = nullptr;
@@ -409,12 +411,14 @@ int test_spv_pure_fp32(const char *dump_spv_path) {
         return 1;
     }
     uint32_t cas_f16 = dw8_vk_spv_count_float16_types(cas_w, cas_wc);
-    uint32_t cas_q16 = dw8_vk_spv_count_quantize_f16(cas_w, cas_wc);
-    std::printf("[SPIR-V] CAS(13): words=%u OpTypeFloat16=%u OpQuantizeToF16=%u\n", cas_wc, cas_f16, cas_q16);
+    uint32_t cas_rel = dw8_vk_spv_count_relaxed_precision(cas_w, cas_wc);
+    uint32_t cas_kil = dw8_vk_spv_count_op_kill(cas_w, cas_wc);
+    std::printf("[SPIR-V] CAS(13): words=%u OpTypeFloat16=%u RelaxedPrecision=%u OpKill=%u\n",
+                cas_wc, cas_f16, cas_rel, cas_kil);
     dw8_vk_free_spv_words(cas_w);
 
-    if (f16 != 0 || q16 != 0 || cas_f16 != 0 || cas_q16 != 0) {
-        std::fprintf(stderr, "[FAIL] FP16 type/quantize violation detected\n");
+    if (f16 != 0 || rel != 0 || kil != 0 || cas_f16 != 0 || cas_rel != 0 || cas_kil != 0) {
+        std::fprintf(stderr, "[FAIL] FP16/RelaxedPrecision/OpKill violation detected\n");
         return 1;
     }
     if (dw8_vk_is_extension_allowed("VK_AMD_buffer_marker") != 0) {
